@@ -172,7 +172,9 @@ func (f *Filer) DeleteEntryMetaAndData(ctx context.Context, p util.FullPath, isR
 			// the same, or a master that is down parks this handler indefinitely and
 			// every client retry behind it parks another
 			collectionCtx, cancelCollection := context.WithTimeout(context.WithoutCancel(ctx), collectionDeleteTimeout)
-			f.DoDeleteCollection(collectionCtx, collectionName)
+			if err := f.DoDeleteCollection(collectionCtx, collectionName); err != nil {
+				glog.Warningf("bucket %s is deleted but the deletion of its collection %s is not confirmed: %v", entry.Name(), collectionName, err)
+			}
 			cancelCollection()
 		}
 		// drop bucket-labeled series held by this process; the S3 gateway
@@ -336,11 +338,9 @@ func (f *Filer) bucketCollection(ctx context.Context, bucket string) (collection
 
 	// Rule-less writes outside buckets fall back to the filer's default
 	// collection, so a bucket resolving there shares it with them. The
-	// system metadata-log collection (when explicitly redirected via
-	// filer.options.metaLog.collection) is in the same boat: it backs internal
-	// log volumes, so a bucket that resolves there must never drop it
-	// either.
-	if collection == f.metaLogCollection {
+	// metadata-log collections back internal log volumes, and the default one
+	// can serve other filers even when this one logs elsewhere.
+	if collection == f.metaLogCollection || collection == defaultMetaLogCollection {
 		return ""
 	}
 	if f.metaLogTargetCollection != "" && collection == f.metaLogTargetCollection {

@@ -15,15 +15,41 @@ import (
 )
 
 func (fs *FilerServer) metadataSubscriptionScope(ctx context.Context, method string) (*security.MetadataSubscriptionScope, error) {
+	switch sc := ctx.Value(scopeSubscriptionContextKey{}).(type) {
+	case *scope:
+		if sc.expired() {
+			return nil, scopeExpiredError(sc)
+		}
+		prefixes := make([]string, 0, len(sc.grants))
+		for _, grant := range sc.grants {
+			prefixes = append(prefixes, grant.path)
+		}
+		return &security.MetadataSubscriptionScope{Prefixes: prefixes, ExpiresAt: sc.exp}, nil
+	case *security.MetadataSubscriptionScope:
+		if !time.Now().Before(sc.ExpiresAt) {
+			return nil, errMetadataSubscriptionExpired
+		}
+		return sc, nil
+	}
 	var adminKey, previousAdminKey security.SigningKey
 	if fs.filerGuard != nil {
 		adminKey, previousAdminKey = fs.filerGuard.VerificationKeys(true)
 	}
-	return security.CheckGrpcMetadataSubscription(ctx,
-		security.SigningKey(util.GetViper().GetString("jwt.filer_signing.subscribe.key")),
-		adminKey,
-		previousAdminKey,
-		method)
+	subscribeKey := security.SigningKey(util.GetViper().GetString("jwt.filer_signing.subscribe.key"))
+	settings := fs.grpcScopeSettings.Load()
+	var leeway time.Duration
+	if settings != nil {
+		leeway = settings.leeway
+	}
+	subscription, err := security.CheckGrpcMetadataSubscription(ctx, subscribeKey, adminKey, previousAdminKey, method, leeway)
+	if err != nil && settings != nil && len(settings.key) > 0 {
+		// An unscoped grpc_key token already has full filer gRPC access, and
+		// peers without the shared key sign their subscriptions with it.
+		if grpcSubscription, grpcErr := security.CheckGrpcMetadataSubscription(ctx, subscribeKey, settings.key, settings.previousKey, method, leeway); grpcErr == nil {
+			return grpcSubscription, nil
+		}
+	}
+	return subscription, err
 }
 
 // scopeMetadataResponse keeps only what a scoped subscriber may see: events
@@ -75,9 +101,10 @@ var errMetadataSubscriptionExpired = status.Error(codes.Unauthenticated, "metada
 // scopedMetadataStream ends its context when the token expires, so an open
 // subscription stops there.
 type scopedMetadataStream struct {
-	ctx      context.Context
-	scope    *security.MetadataSubscriptionScope
-	withheld *int64
+	ctx        context.Context
+	scope      *security.MetadataSubscriptionScope
+	withheld   *int64
+	filerScope *scope
 }
 
 // scopedClientEpoch is below every other epoch, so a scoped registration
@@ -99,9 +126,10 @@ func (fs *FilerServer) unusedClientId() int32 {
 	}
 }
 
-func newScopedMetadataStream(parent context.Context, scope *security.MetadataSubscriptionScope) (scopedMetadataStream, context.CancelFunc) {
-	ctx, cancel := context.WithDeadline(parent, scope.ExpiresAt)
-	return scopedMetadataStream{ctx: ctx, scope: scope, withheld: new(int64)}, cancel
+func newScopedMetadataStream(parent context.Context, subscription *security.MetadataSubscriptionScope) (scopedMetadataStream, context.CancelFunc) {
+	ctx, cancel := context.WithDeadline(parent, subscription.ExpiresAt)
+	filerScope, _ := parent.Value(scopeSubscriptionContextKey{}).(*scope)
+	return scopedMetadataStream{ctx: ctx, scope: subscription, withheld: new(int64), filerScope: filerScope}, cancel
 }
 
 func (s scopedMetadataStream) Context() context.Context { return s.ctx }
@@ -110,7 +138,14 @@ func (s scopedMetadataStream) send(resp *filer_pb.SubscribeMetadataResponse, sen
 	if !time.Now().Before(s.scope.ExpiresAt) {
 		return errMetadataSubscriptionExpired
 	}
-	if scoped := scopeMetadataResponse(resp, s.scope.Prefixes); scoped != nil {
+	var scoped *filer_pb.SubscribeMetadataResponse
+	if s.filerScope != nil {
+		scoped = s.filerScope.filterEvent(resp)
+	} else {
+		scoped = scopeMetadataResponse(resp, s.scope.Prefixes)
+	}
+	if scoped != nil {
+		scoped = scopeRedactMetadataResponse(scoped)
 		if err := send(scoped); err != nil {
 			return err
 		}

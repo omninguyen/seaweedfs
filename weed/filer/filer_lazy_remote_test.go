@@ -44,6 +44,21 @@ type stubFilerStore struct {
 	deleteErrByPath map[string]error
 	updateErr       error
 	deleteFolderErr error
+	finds           int // FindEntry calls, for tests counting what a write reads
+}
+
+// findCount is how many times the store was read, since the last reset.
+func (s *stubFilerStore) findCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.finds
+}
+
+// resetFindCount starts the count of reads over.
+func (s *stubFilerStore) resetFindCount() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.finds = 0
 }
 
 func newStubFilerStore() *stubFilerStore {
@@ -91,6 +106,10 @@ func (s *stubFilerStore) KvGet(_ context.Context, key []byte) ([]byte, error) {
 		return nil, ErrKvNotFound
 	}
 	return append([]byte(nil), value...), nil
+}
+
+func (s *stubFilerStore) KvBatchGet(ctx context.Context, keys [][]byte) (map[string][]byte, error) {
+	return KvGetEach(ctx, s.KvGet, keys, 1)
 }
 func (s *stubFilerStore) KvDelete(_ context.Context, key []byte) error {
 	s.mu.Lock()
@@ -207,6 +226,7 @@ func (s *stubFilerStore) UpdateEntry(_ context.Context, entry *Entry) error {
 func (s *stubFilerStore) FindEntry(_ context.Context, p util.FullPath) (*Entry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.finds++
 	if s.findErr != nil {
 		return nil, s.findErr
 	}

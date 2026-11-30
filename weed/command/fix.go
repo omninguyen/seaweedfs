@@ -1,9 +1,11 @@
 package command
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path"
 	"sort"
@@ -33,8 +35,9 @@ var cmdFix = &Command{
 	Long: `Fix runs the SeaweedFS fix command on local dat files ( or remote files) or whole folders to re-create the index .idx file. If fixing remote files, you need to synchronize master.toml to the same directory on the current node as on the master node.
   You Need to stop the volume server when running this command.
   Use -ecx to rebuild a lost EC index (.ecx) — and the .vif when missing — from the local .ec## shards.
-  On a damaged .dat, fix indexes only the needles before the first unreadable header or a record cut off by the end of the file, and exits non-zero; repair from a replica, or run fix on a copy, before compacting or loading the volume.
+  On a damaged .dat, fix indexes only the needles before the first unreadable header or a record cut off by the end of the file, and exits non-zero; repair from a replica, or run fix on a copy, before compacting or loading the volume. To recover the needles after the damage, use "weed fix.recover".
   With -ignoreError, fix keeps going and writes what it could index, but still exits non-zero if any volume failed.
+  With -verifyCrc, fix also reads every needle, indexes the ones whose data fails its CRC check as deleted, and exits non-zero if it found any.
 `,
 }
 
@@ -43,6 +46,7 @@ var (
 	fixVolumeId              = cmdFix.Flag.Int64("volumeId", 0, "an optional volume id, if not 0 (default) only it will be processed")
 	fixIncludeDeleted        = cmdFix.Flag.Bool("includeDeleted", true, "include deleted entries in the index file")
 	fixIgnoreError           = cmdFix.Flag.Bool("ignoreError", false, "an optional, if true will be processed despite errors")
+	fixVerifyCrc             = cmdFix.Flag.Bool("verifyCrc", false, "read every needle and index the ones whose data fails its CRC check as deleted")
 	fixRemoteFile            = cmdFix.Flag.Bool("remoteFile", false, "an optional, if true will not try to load the local .dat file, but only the remote file")
 	fixGenerateEcx           = cmdFix.Flag.Bool("ecx", false, "regenerate a lost EC index (.ecx) — and the .vif when missing — from the local .ec## shards (missing shards are reconstructed from parity when enough survive). Run with the volume server stopped.")
 	fixEcDataShards          = cmdFix.Flag.Int("ecDataShards", 0, "EC data shard count for -ecx (0 = read from .vif, otherwise default 10)")
@@ -53,6 +57,7 @@ var (
 type VolumeFileScanner4Fix struct {
 	version        needle.Version
 	datSize        int64
+	verifyDat      backend.BackendStorageFile
 	nm             *needle_map.MemDb
 	nmDeleted      *needle_map.MemDb
 	includeDeleted bool
@@ -78,7 +83,18 @@ func (scanner *VolumeFileScanner4Fix) VisitNeedle(n *needle.Needle, offset int64
 		}
 		return io.EOF
 	}
-	if n.Size.IsValid() {
+	live := n.Size.IsValid()
+	if live && scanner.verifyDat != nil {
+		if err := scanner.verifyNeedle(n, offset); err != nil {
+			if !errors.Is(err, needle.ErrorCorrupted) {
+				return fmt.Errorf("verify needle %v at offset %d: %w", n.Id, offset, err)
+			}
+			glog.Errorf("needle %v at offset %d: %v; indexing it as deleted", n.Id, offset, err)
+			SetCommandExitStatus(1)
+			live = false
+		}
+	}
+	if live {
 		if pe := scanner.nm.Set(n.Id, types.ToOffset(offset), n.Size); pe != nil {
 			return fmt.Errorf("saved %d with error %v", n.Size, pe)
 		}
@@ -97,27 +113,10 @@ func (scanner *VolumeFileScanner4Fix) VisitNeedle(n *needle.Needle, offset int64
 
 func runFix(cmd *Command, args []string) bool {
 	for _, arg := range args {
-		basePath, f := path.Split(util.ResolvePath(arg))
-		if util.FolderExists(arg) {
-			basePath = arg
-			f = ""
-		}
-
-		files := []fs.DirEntry{}
-		if f == "" {
-			fileInfo, err := os.ReadDir(basePath)
-			if err != nil {
-				fmt.Println(err)
-				return false
-			}
-			files = fileInfo
-		} else {
-			fileInfo, err := os.Stat(arg)
-			if err != nil {
-				fmt.Println(err)
-				return false
-			}
-			files = []fs.DirEntry{fs.FileInfoToDirEntry(fileInfo)}
+		basePath, files, err := listVolumeFiles(arg)
+		if err != nil {
+			fmt.Println(err)
+			return false
 		}
 
 		ext := ".dat"
@@ -128,29 +127,19 @@ func runFix(cmd *Command, args []string) bool {
 		}
 
 		for _, file := range files {
-			if !strings.HasSuffix(file.Name(), ext) {
-				continue
-			}
-			if *fixVolumeCollection != "" {
-				if !strings.HasPrefix(file.Name(), *fixVolumeCollection+"_") {
+			vf, ok, parseErr := selectVolumeFile(file.Name(), ext, *fixVolumeCollection, *fixVolumeId)
+			if parseErr != nil {
+				fmt.Printf("Failed to parse volume id from %s: %v\n", vf.baseFileName, parseErr)
+				if *fixIgnoreError {
+					SetCommandExitStatus(1)
 					continue
 				}
-			}
-			baseFileName := file.Name()[:len(file.Name())-4]
-			collection, volumeIdStr := "", baseFileName
-			if sepIndex := strings.LastIndex(baseFileName, "_"); sepIndex > 0 {
-				collection = baseFileName[:sepIndex]
-				volumeIdStr = baseFileName[sepIndex+1:]
-			}
-			volumeId, parseErr := strconv.ParseInt(volumeIdStr, 10, 64)
-			if parseErr != nil {
-				fmt.Printf("Failed to parse volume id from %s: %v\n", baseFileName, parseErr)
 				return false
 			}
-			if *fixVolumeId != 0 && *fixVolumeId != volumeId {
+			if !ok {
 				continue
 			}
-			doFixOneVolume(basePath, baseFileName, collection, volumeId, *fixIncludeDeleted)
+			doFixOneVolume(basePath, vf.baseFileName, vf.collection, vf.volumeId, *fixIncludeDeleted)
 		}
 
 		if *fixGenerateEcx {
@@ -160,6 +149,64 @@ func runFix(cmd *Command, args []string) bool {
 		}
 	}
 	return true
+}
+
+// listVolumeFiles returns the folder and the entries one command line
+// argument names: every entry of a folder, or the single file given.
+func listVolumeFiles(arg string) (basePath string, files []fs.DirEntry, err error) {
+	basePath, f := path.Split(util.ResolvePath(arg))
+	if util.FolderExists(arg) {
+		files, err = os.ReadDir(arg)
+		return arg, files, err
+	}
+	if f == "" {
+		files, err = os.ReadDir(basePath)
+		return basePath, files, err
+	}
+	fileInfo, err := os.Stat(arg)
+	if err != nil {
+		return basePath, nil, err
+	}
+	return basePath, []fs.DirEntry{fs.FileInfoToDirEntry(fileInfo)}, nil
+}
+
+// volumeFile is a volume file name split into its parts.
+type volumeFile struct {
+	baseFileName string
+	collection   string
+	volumeId     int64
+}
+
+// selectVolumeFile parses a [collection_]id<ext> file name. ok is false when
+// the name does not end in ext or the collection or volumeId filter (when
+// set) excludes it; the filter applies before the range check, so a file it
+// excludes is never an error. An id that is not a number or does not fit a
+// uint32 is an error.
+func selectVolumeFile(name, ext, collection string, volumeId int64) (vf volumeFile, ok bool, err error) {
+	if !strings.HasSuffix(name, ext) {
+		return vf, false, nil
+	}
+	if collection != "" && !strings.HasPrefix(name, collection+"_") {
+		return vf, false, nil
+	}
+	vf.baseFileName = name[:len(name)-len(ext)]
+	idStr := vf.baseFileName
+	if sepIndex := strings.LastIndex(vf.baseFileName, "_"); sepIndex > 0 {
+		vf.collection = vf.baseFileName[:sepIndex]
+		idStr = vf.baseFileName[sepIndex+1:]
+	}
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err == nil && volumeId != 0 && volumeId != id {
+		return vf, false, nil
+	}
+	if err == nil && (id < 0 || id > math.MaxUint32) {
+		err = fmt.Errorf("volume id %d out of range", id)
+	}
+	if err != nil {
+		return vf, false, err
+	}
+	vf.volumeId = id
+	return vf, true, nil
 }
 
 // fixEcxFromShardsInDir finds EC volumes in files (identified by their .ec00
@@ -251,6 +298,31 @@ func localDatSize(basepath, baseFileName string) int64 {
 	return 0
 }
 
+// openDatToVerify opens the local .dat that -verifyCrc reads each record from.
+func openDatToVerify(datPath string, datSize int64) (backend.BackendStorageFile, error) {
+	if datSize == 0 {
+		return nil, fmt.Errorf("-verifyCrc needs the local .dat, %s is empty or on a remote tier", datPath)
+	}
+	f, err := os.Open(datPath)
+	if err != nil {
+		return nil, fmt.Errorf("open %s to verify: %w", datPath, err)
+	}
+	return backend.NewDiskFile(f), nil
+}
+
+// verifyNeedle reads the record at offset and checks its data against its CRC.
+func (scanner *VolumeFileScanner4Fix) verifyNeedle(n *needle.Needle, offset int64) error {
+	record := new(needle.Needle)
+	if err := record.ReadData(scanner.verifyDat, offset, n.Size, scanner.version); err != nil {
+		return err
+	}
+	if len(record.Data) == 0 {
+		// A needle with no data is written with size 0, and the CRC covers only the data.
+		return fmt.Errorf("needle %v has size %d but no data: %w", n.Id, n.Size, needle.ErrorCorrupted)
+	}
+	return nil
+}
+
 func doFixOneVolume(basepath string, baseFileName string, collection string, volumeId int64, fixIncludeDeleted bool) {
 	indexFileName := path.Join(basepath, baseFileName+".idx")
 
@@ -279,6 +351,19 @@ func doFixOneVolume(basepath string, baseFileName string, collection string, vol
 		includeDeleted: fixIncludeDeleted,
 	}
 	scanner.datSize = localDatSize(basepath, baseFileName)
+	if *fixVerifyCrc {
+		dat, err := openDatToVerify(path.Join(basepath, baseFileName+".dat"), scanner.datSize)
+		if err != nil {
+			if *fixIgnoreError {
+				glog.Error(err)
+				SetCommandExitStatus(1)
+				return
+			}
+			glog.Fatal(err)
+		}
+		defer dat.Close()
+		scanner.verifyDat = dat
+	}
 
 	if err := storage.ScanVolumeFile(basepath, collection, vid, storage.NeedleMapInMemory, scanner); err != nil {
 		err := fmt.Errorf("scan .dat File: %w", err)

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/seaweedfs/seaweedfs/weed/pb/master_pb"
-	"github.com/seaweedfs/seaweedfs/weed/security"
 	"github.com/seaweedfs/seaweedfs/weed/util"
 
 	"google.golang.org/grpc"
@@ -56,6 +55,9 @@ type MetaAggregator struct {
 	// started failing to connect; see notePeerUnreachable. Guarded by
 	// peerChansLock, so a removed peer's exiting loop cannot recreate it.
 	peerUnreachableSinceNs map[pb.ServerAddress]int64
+	// peerSharesStore marks followed peers whose store signature matched this
+	// filer's when their subscription last connected. Guarded by peerChansLock.
+	peerSharesStore map[pb.ServerAddress]bool
 	// lowWatermarkTsNs and lowFlushWatermarkTsNs are the last minima signalled
 	// on deliveryAdvanced and flushAdvanced, each closed and replaced when its
 	// own minimum rises. Held readers park on the one that bounds them:
@@ -82,6 +84,9 @@ type MetaAggregator struct {
 	// peerSubscribeLoop is replaceable so a test can observe the subscribe
 	// start without a live peer.
 	peerSubscribeLoop func(f *Filer, self, peer pb.ServerAddress, startFrom time.Time, stopChan chan struct{})
+	// peerLogDirLister is replaceable so a test can serve a peer's log files
+	// without a live peer.
+	peerLogDirLister func(ctx context.Context, peer pb.ServerAddress, dir util.FullPath, startFileName string, inclusive bool) ([]*Entry, error)
 	// stopped is set under peerChansLock by Shutdown; OnPeerUpdate then
 	// rejects adds so no subscription can outlive the shutdown wait and run
 	// against a store Filer.Shutdown has already closed.
@@ -102,8 +107,10 @@ func NewMetaAggregator(filer *Filer, self pb.ServerAddress, grpcDialOption grpc.
 		peerResumeTsNs:      make(map[pb.ServerAddress]int64),
 
 		peerUnreachableSinceNs: make(map[pb.ServerAddress]int64),
+		peerSharesStore:        make(map[pb.ServerAddress]bool),
 	}
 	t.peerSubscribeLoop = t.loopSubscribeToOneFiler
+	t.peerLogDirLister = t.readPeerLogDir
 	// nil notifyFn: aggregated subscribers wake through the buffer's
 	// subscriber channels, not a cond.
 	t.MetaLogBuffer = log_buffer.NewLogBuffer("aggr", LogFlushInterval, nil, nil, nil)
@@ -148,6 +155,7 @@ func (ma *MetaAggregator) OnPeerUpdate(update *master_pb.ClusterNodeUpdate, star
 			delete(ma.peerChans, address)
 		}
 		delete(ma.peerUnreachableSinceNs, address)
+		delete(ma.peerSharesStore, address)
 		// Only mark: dropping the watermarks at once would let subscribers
 		// advance past a flapping peer's unflushed events (see peerRemovedAtNs).
 		ma.markPeerWatermarkRemoved(address)
@@ -202,6 +210,71 @@ func (ma *MetaAggregator) notePeerReachable(peer pb.ServerAddress, stopChan <-ch
 	}
 	delete(ma.peerUnreachableSinceNs, peer)
 	ma.initPeerWatermark(peer)
+}
+
+// notePeerStore records whether peer runs on this filer's store. A subscription
+// the master has removed meanwhile must not record it.
+func (ma *MetaAggregator) notePeerStore(peer pb.ServerAddress, stopChan <-chan struct{}, sharesStore bool) {
+	ma.peerChansLock.Lock()
+	defer ma.peerChansLock.Unlock()
+	if ma.peerChans[peer] == stopChan {
+		ma.peerSharesStore[peer] = sharesStore
+	}
+}
+
+// SharesStore reports whether peer is followed and runs on this filer's
+// store, so an entry missing here is missing there too. A peer not yet
+// connected reports false.
+func (ma *MetaAggregator) SharesStore(peer pb.ServerAddress) bool {
+	ma.peerChansLock.Lock()
+	defer ma.peerChansLock.Unlock()
+	return ma.peerSharesStore[peer]
+}
+
+// peerLogListTimeout bounds one peer's log directory listing.
+const peerLogListTimeout = 30 * time.Second
+
+// listPeerLogDir lists a metadata log directory on every followed peer not
+// known to share this filer's store, from the bound the caller chose for its
+// own store. A failed listing fails the read: the files it hides would be
+// skipped for good. Peers marked removed, or refusing connections for
+// peerUnreachableRemovalAfter even after their mark expired, are left out, as
+// their unflushed events are once the settled horizon passes.
+func (ma *MetaAggregator) listPeerLogDir(ctx context.Context, dir util.FullPath, startFileName string, inclusive bool) (entries []*Entry, err error) {
+	nowNs := time.Now().UnixNano()
+	ma.peerChansLock.Lock()
+	ma.peerWatermarksLock.Lock()
+	var peers []pb.ServerAddress
+	for peer := range ma.peerChans {
+		_, removed := ma.peerRemovedAtNs[peer]
+		since, failing := ma.peerUnreachableSinceNs[peer]
+		retired := removed || failing && nowNs-since >= int64(peerUnreachableRemovalAfter)
+		if peer != ma.self && !ma.peerSharesStore[peer] && !retired {
+			peers = append(peers, peer)
+		}
+	}
+	ma.peerWatermarksLock.Unlock()
+	ma.peerChansLock.Unlock()
+	for _, peer := range peers {
+		listCtx, cancel := context.WithTimeout(ctx, peerLogListTimeout)
+		peerEntries, listErr := ma.peerLogDirLister(listCtx, peer, dir, startFileName, inclusive)
+		cancel()
+		if listErr != nil {
+			return nil, fmt.Errorf("list %s on peer %s: %w", dir, peer, listErr)
+		}
+		entries = append(entries, peerEntries...)
+	}
+	return entries, nil
+}
+
+func (ma *MetaAggregator) readPeerLogDir(ctx context.Context, peer pb.ServerAddress, dir util.FullPath, startFileName string, inclusive bool) (entries []*Entry, err error) {
+	err = pb.WithFilerClient(false, 0, peer, ma.grpcDialOption, func(client filer_pb.SeaweedFilerClient) error {
+		return filer_pb.SeaweedList(ma.filer.peerCallContext(ctx), client, string(dir), "", func(entry *filer_pb.Entry, isLast bool) error {
+			entries = append(entries, FromPbEntry(string(dir), entry))
+			return nil
+		}, startFileName, inclusive, math.MaxInt32)
+	})
+	return entries, err
 }
 
 // initPeerWatermark adds the peer with a zero (unknown) watermark; a re-added
@@ -437,6 +510,15 @@ func (ma *MetaAggregator) PeersCaughtUpTo(peers []pb.ServerAddress, tsNs int64) 
 	return true
 }
 
+// PeerDeliveredThrough is PeersCaughtUpTo for one peer, except that a peer no
+// longer tracked has delivered nothing: its stream may reconnect and replay.
+func (ma *MetaAggregator) PeerDeliveredThrough(peer pb.ServerAddress, tsNs int64) bool {
+	ma.peerWatermarksLock.Lock()
+	defer ma.peerWatermarksLock.Unlock()
+	ts, found := ma.peerWatermarks[peer]
+	return found && ts >= tsNs
+}
+
 func (ma *MetaAggregator) HasRemotePeers() bool {
 	ma.peerChansLock.Lock()
 	defer ma.peerChansLock.Unlock()
@@ -611,11 +693,18 @@ func (ma *MetaAggregator) doSubscribeToOneFiler(f *Filer, self pb.ServerAddress,
 		}
 	}()
 
-	peerSignature, err := ma.readFilerStoreSignature(ctx, peer)
+	peerSignature, peerDigest, err := ma.readFilerStoreSignature(ctx, peer)
 	if err != nil {
 		return lastTsNs, fmt.Errorf("%w %s: %v", errPeerUnreachable, peer, err)
 	}
+	if err := checkPeerDigest(peer, peerDigest, peerSignature == f.Signature); err != nil {
+		glog.Errorf("%v", err)
+		// A refused peer counts as unreachable, so the loop retires it from the
+		// low watermarks instead of letting its zero hold every subscriber.
+		return lastTsNs, fmt.Errorf("%w %s: %v", errPeerUnreachable, peer, err)
+	}
 	ma.notePeerReachable(peer, stopChan)
+	ma.notePeerStore(peer, stopChan, peerSignature == f.Signature)
 
 	// when filer store is not shared by multiple filers
 	if peerSignature != f.Signature {
@@ -731,12 +820,12 @@ func (ma *MetaAggregator) doSubscribeToOneFiler(f *Filer, self pb.ServerAddress,
 		// below stops promptly on removal or shutdown.
 		atomic.AddInt32(&ma.filer.UniqueFilerEpoch, 1)
 		// Construct a log file reader that reads chunks via the peer filer's LookupVolume.
-		lookupFn := LookupFn(filerClient{client})
+		lookupFn := LookupFn(filerClient{peerLookupClient{client, ma.filer.peerCallContext}})
 		logFileReaderFn := func(chunks []*filer_pb.FileChunk) (io.ReadCloser, error) {
 			return NewChunkStreamReaderFromLookup(ctx, lookupFn, chunks), nil
 		}
 
-		stream, err := client.SubscribeLocalMetadata(security.WithMetadataSubscriptionCredentials(ctx, nil), &filer_pb.SubscribeMetadataRequest{
+		stream, err := client.SubscribeLocalMetadata(ma.filer.peerSubscriptionContext(ctx), &filer_pb.SubscribeMetadataRequest{
 			ClientName:                   "filer:" + string(self),
 			PathPrefix:                   "/",
 			SinceNs:                      lastTsNs,
@@ -896,7 +985,7 @@ var errPeerSubscriptionStopped = errors.New("peer subscription stopped")
 // out-wait a long traversal.
 func (ma *MetaAggregator) traversePeerMetadata(ctx context.Context, f *Filer, peer pb.ServerAddress) error {
 	return pb.WithFilerClient(true, 0, peer, ma.grpcDialOption, func(client filer_pb.SeaweedFilerClient) error {
-		stream, err := client.TraverseBfsMetadata(ctx, &filer_pb.TraverseBfsMetadataRequest{
+		stream, err := client.TraverseBfsMetadata(f.peerCallContext(ctx), &filer_pb.TraverseBfsMetadataRequest{
 			Directory:        "/",
 			ExcludedPrefixes: []string{SystemLogDir},
 		})
@@ -978,16 +1067,36 @@ func (f *Filer) applyTraversedEntry(ctx context.Context, entry *Entry, peerTsNs 
 	return nil
 }
 
-func (ma *MetaAggregator) readFilerStoreSignature(ctx context.Context, peer pb.ServerAddress) (sig int32, err error) {
+// readFilerStoreSignature returns a peer filer's store signature and the
+// digest it reports, empty for a filer that predates the setting.
+func (ma *MetaAggregator) readFilerStoreSignature(ctx context.Context, peer pb.ServerAddress) (sig int32, digest string, err error) {
 	err = pb.WithFilerClient(false, 0, peer, ma.grpcDialOption, func(client filer_pb.SeaweedFilerClient) error {
-		resp, err := client.GetFilerConfiguration(ctx, &filer_pb.GetFilerConfigurationRequest{})
+		resp, err := client.GetFilerConfiguration(ma.filer.peerCallContext(ctx), &filer_pb.GetFilerConfigurationRequest{})
 		if err != nil {
 			return err
 		}
 		sig = resp.Signature
+		digest = resp.Digest
 		return nil
 	})
 	return
+}
+
+// checkPeerDigest compares a peer filer's digest with this filer's. A peer
+// with a store of its own would replay entries holding the other kind of
+// digest into this filer's store, so its changes are refused. A peer on the
+// same store writes into it directly; refusing its stream would only starve
+// this filer's subscribers of its changes, so the mismatch is logged and the
+// stream kept. A peer that reports no digest predates the setting.
+func checkPeerDigest(peer pb.ServerAddress, peerDigest string, sharedStore bool) error {
+	if peerDigest == "" || peerDigest == util.Digest() {
+		return nil
+	}
+	if sharedStore {
+		glog.Errorf("peer filer %s on this filer's store uses digest %s and this filer uses digest %s; the store holds digests of both kinds", peer, peerDigest, util.Digest())
+		return nil
+	}
+	return fmt.Errorf("peer filer %s uses digest %s and this filer uses digest %s; not replaying its metadata, which would put digests of both kinds into this filer's store", peer, peerDigest, util.Digest())
 }
 
 const (

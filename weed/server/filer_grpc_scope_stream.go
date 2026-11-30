@@ -4,8 +4,9 @@ package weed_server
 // handler is wrapped so that every request message is checked as it is
 // received and every response message is filtered as it is sent. A stream
 // keeps the grants of the token it was opened with and enforces expiry at
-// each message boundary. Idle streams await client or transport cancellation;
-// a client whose token changed reconnects.
+// each message boundary. Subscription handlers also end idle streams at expiry;
+// other idle streams await client or transport cancellation. A client whose
+// token changed reconnects.
 
 import (
 	"context"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/seaweedfs/seaweedfs/weed/pb/filer_pb"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -30,8 +32,22 @@ func (s *filerGrpcScope) stream(srv any, ss grpc.ServerStream, info *grpc.Stream
 		// caller when no subscription key is set, whatever the bearer.
 		method := strings.TrimPrefix(info.FullMethod, scopeFilerMethodPrefix)
 		if s.cfg.subscriptionScope != nil && (method == "SubscribeMetadata" || method == "SubscribeLocalMetadata") {
-			if _, authErr := bearerFromMetadata(ss.Context()); authErr == nil {
-				if _, subErr := s.cfg.subscriptionScope(ss.Context(), method); subErr == nil {
+			requireToken := s.cfg.requireToken != nil && s.cfg.requireToken()
+			// Require-mode must not let a tokenless mTLS peer, an invalid bearer,
+			// or a permissive no-subscribe-key verifier bypass the gate. A dedicated
+			// subscription token returns a non-nil scope; general/admin tokens that
+			// this filer accepts already passed resolve above.
+			if raw, authErr := bearerFromMetadata(ss.Context()); authErr == nil && raw != "" {
+				verificationContext := ss.Context()
+				if requireToken {
+					// Verify the bearer independently of the subscription verifier's
+					// mTLS shortcut. Keep the handler's original transport authority.
+					verificationContext = peer.NewContext(verificationContext, &peer.Peer{})
+				}
+				if subScope, subErr := s.cfg.subscriptionScope(verificationContext, method); subErr == nil && (!requireToken || subScope != nil) {
+					if subScope != nil {
+						ss = &subscriptionStream{ServerStream: ss, ctx: context.WithValue(ss.Context(), scopeSubscriptionContextKey{}, subScope)}
+					}
 					return handler(srv, ss)
 				}
 			}
@@ -52,6 +68,18 @@ func (s *filerGrpcScope) stream(srv any, ss grpc.ServerStream, info *grpc.Stream
 	}
 	w := &scopedStream{ServerStream: ss, sc: sc, ctx: s.withWriteAuthority(ss.Context(), sc)}
 	switch info.FullMethod {
+	case filer_pb.SeaweedFiler_SubscribeMetadata_FullMethodName, filer_pb.SeaweedFiler_SubscribeLocalMetadata_FullMethodName:
+		// Preserve the verified authority for the handler, including on mTLS.
+		// Its scoped stream applies the deadline, registration isolation and
+		// event filter without verifying this token against a different key.
+		w.ctx = context.WithValue(w.Context(), scopeSubscriptionContextKey{}, sc)
+		w.onRecv = func(m any) (bool, error) {
+			req, ok := m.(*filer_pb.SubscribeMetadataRequest)
+			if !ok {
+				return false, sc.deny(info.FullMethod, fmt.Sprintf("unexpected request %T", m))
+			}
+			return false, sc.checkSubscribe(info.FullMethod, req)
+		}
 	case filer_pb.SeaweedFiler_ListEntries_FullMethodName:
 		w.ctx = context.WithValue(w.Context(), scopeListContextKey{}, true)
 		var listedDir string
@@ -179,6 +207,7 @@ func (w *scopedStream) SendMsg(m any) error {
 		}
 		m = out
 	}
+	m = scopeRedactResponse(m)
 	return w.sendRaw(m)
 }
 

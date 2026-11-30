@@ -289,6 +289,14 @@ func isCanceledStreamingError(err error) bool {
 	return errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled
 }
 
+// streamCanceled reports whether a stream failed because its request was
+// canceled. net/http cancels the request context once a write to the client
+// fails, so a client hanging up mid-body surfaces in err as a broken pipe or a
+// connection reset rather than as context.Canceled.
+func streamCanceled(ctx context.Context, err error) bool {
+	return isCanceledStreamingError(err) || ctx.Err() == context.Canceled
+}
+
 // writeStreamErrorResponse answers a stream failure unless the stream already
 // wrote a response. A canceled error is answered too: the idle timeout and a
 // shared lookup canceled by another request both cancel it while the client is
@@ -551,7 +559,7 @@ func (s3a *S3ApiServer) serveDirectoryContent(w http.ResponseWriter, r *http.Req
 	if r.Method != http.MethodHead && len(entry.Content) == 0 && len(entry.Chunks) > 0 {
 		sseType := s3a.detectPrimarySSEType(entry)
 		if err := s3a.streamFromVolumeServersWithSSE(w, r, entry, sseType, bucket, object, ""); err != nil {
-			if isCanceledStreamingError(err) {
+			if streamCanceled(r.Context(), err) {
 				logCanceledStream(r, "serveDirectoryContent", bucket, object, err)
 			} else {
 				glog.Errorf("serveDirectoryContent: failed to stream %s/%s: %v", bucket, object, err)
@@ -635,6 +643,7 @@ func (s3a *S3ApiServer) serveDirectoryContent(w http.ResponseWriter, r *http.Req
 	w.WriteHeader(statusCode)
 	if len(content) > 0 {
 		if _, err := w.Write(content); err != nil {
+			BucketReadAborted(err, r)
 			glog.Errorf("serveDirectoryContent: failed to write response: %v", err)
 		}
 	}
@@ -1189,7 +1198,7 @@ func (s3a *S3ApiServer) GetObjectHandler(w http.ResponseWriter, r *http.Request)
 	streamTime = time.Since(tStream)
 	if err != nil {
 		switch {
-		case isCanceledStreamingError(err):
+		case streamCanceled(r.Context(), err):
 			logCanceledStream(r, "GetObjectHandler", bucket, object, err)
 		case errors.Is(err, context.DeadlineExceeded):
 			glog.Warningf("GetObjectHandler: deadline exceeded while streaming %s/%s: %v", bucket, object, err)
@@ -1266,6 +1275,7 @@ func (s3a *S3ApiServer) streamFromVolumeServers(w http.ResponseWriter, r *http.R
 				BucketTrafficSent(int64(written), r)
 			}
 			if err != nil {
+				BucketReadAborted(err, r)
 				return newStreamErrorWithResponse(err)
 			}
 			return nil
@@ -1278,6 +1288,7 @@ func (s3a *S3ApiServer) streamFromVolumeServers(w http.ResponseWriter, r *http.R
 			BucketTrafficSent(int64(written), r)
 		}
 		if err != nil {
+			BucketReadAborted(err, r)
 			return newStreamErrorWithResponse(err)
 		}
 		return nil
@@ -1489,8 +1500,9 @@ func (s3a *S3ApiServer) streamFromVolumeServers(w http.ResponseWriter, r *http.R
 			s3err.WriteErrorResponse(w, r, s3err.ErrInternalError)
 			return newStreamErrorWithResponse(err)
 		}
+		BucketReadAborted(err, r)
 		switch {
-		case isCanceledStreamingError(err):
+		case streamCanceled(r.Context(), err):
 			// Client disconnected mid-stream (e.g. Nginx upstream timeout, browser cancel) - expected
 			glog.V(3).Infof("streamFromVolumeServers: client disconnected after writing %d bytes: %v", written, err)
 		case errors.Is(err, context.DeadlineExceeded):
@@ -1583,6 +1595,7 @@ func (s3a *S3ApiServer) serveObjectFromRemoteMount(w http.ResponseWriter, r *htt
 		BucketTrafficSent(cw.written, r)
 	}
 	if copyErr != nil {
+		BucketReadAborted(copyErr, r)
 		glog.V(2).Infof("streamFromVolumeServers: origin stream %s/%s ended after %d bytes: %v", bucket, object, cw.written, copyErr)
 		return true, copyErr
 	}
@@ -1774,6 +1787,7 @@ func (s3a *S3ApiServer) streamFromVolumeServersWithSSE(w http.ResponseWriter, r 
 				// nothing written yet -- the caller writes the S3 error response
 				return err
 			}
+			BucketReadAborted(err, r)
 			return newStreamErrorWithResponse(err)
 		}
 		body.Commit()
@@ -1921,11 +1935,14 @@ func (s3a *S3ApiServer) streamFromVolumeServersWithSSE(w http.ResponseWriter, r 
 		BucketTrafficSent(copied, r)
 	}
 	if copyErr != nil {
-		glog.Errorf("Failed to copy full object: copied %d bytes: %v", copied, copyErr)
+		if !streamCanceled(r.Context(), copyErr) {
+			glog.Errorf("Failed to copy full object: copied %d bytes: %v", copied, copyErr)
+		}
 		if !body.committed {
 			// nothing written yet -- the caller writes the S3 error response
 			return copyErr
 		}
+		BucketReadAborted(copyErr, r)
 		return newStreamErrorWithResponse(copyErr)
 	}
 	body.Commit()
@@ -1938,7 +1955,7 @@ func (s3a *S3ApiServer) streamFromVolumeServersWithSSE(w http.ResponseWriter, r 
 // Returns the number of bytes written and any error
 func (s3a *S3ApiServer) streamDecryptedRangeFromChunks(ctx context.Context, w io.Writer, entry *filer_pb.Entry, offset int64, size int64, sseType string, decryptionKey interface{}) (int64, error) {
 	lookupFileIdFn := s3a.createLookupFileIdFunction()
-	resolvedChunks, _, err := filer.ResolveChunkManifest(ctx, lookupFileIdFn, entry.GetChunks(), offset, offset+size, s3a.filerClient)
+	resolvedChunks, _, err := filer.ResolveChunkManifest(ctx, lookupFileIdFn, entry.GetChunks(), offset, offset+size, s3a.filerClient, true)
 	if err != nil {
 		return 0, err
 	}
@@ -2006,7 +2023,9 @@ func (s3a *S3ApiServer) streamDecryptedRangeFromChunks(ctx context.Context, w io
 			}
 		}
 		if copyErr != nil {
-			glog.Errorf("streamDecryptedRangeFromChunks: copy error after writing %d bytes (expected %d): %v", written, chunkView.ViewSize, copyErr)
+			if !streamCanceled(ctx, copyErr) {
+				glog.Errorf("streamDecryptedRangeFromChunks: copy error after writing %d bytes (expected %d): %v", written, chunkView.ViewSize, copyErr)
+			}
 			return totalWritten, fmt.Errorf("failed to copy decrypted chunk data: %w", copyErr)
 		}
 
@@ -2403,7 +2422,7 @@ func (s3a *S3ApiServer) getEncryptedStreamFromVolumes(ctx context.Context, entry
 	lookupFileIdFn := s3a.createLookupFileIdFunction()
 
 	// Resolve chunks
-	resolvedChunks, _, err := filer.ResolveChunkManifest(ctx, lookupFileIdFn, chunks, offset, offset+size, s3a.filerClient)
+	resolvedChunks, _, err := filer.ResolveChunkManifest(ctx, lookupFileIdFn, chunks, offset, offset+size, s3a.filerClient, true)
 	if err != nil {
 		return nil, err
 	}
@@ -3697,7 +3716,7 @@ func (s3a *S3ApiServer) doCacheRemoteObjectOnFiler(ctx context.Context, filer pb
 		return s3a.doCacheRemoteObject(ctx, dir, name)
 	}
 	var cachedEntry *filer_pb.Entry
-	err := pb.WithFilerClient(false, 0, filer, s3a.option.GrpcDialOption, func(client filer_pb.SeaweedFilerClient) error {
+	err := pb.WithGrpcFilerClient(false, 0, filer, s3a.option.GrpcDialOption, security.FilerAdminToken, func(client filer_pb.SeaweedFilerClient) error {
 		resp, cacheErr := client.CacheRemoteObjectToLocalCluster(ctx, &filer_pb.CacheRemoteObjectToLocalClusterRequest{
 			Directory: dir,
 			Name:      name,

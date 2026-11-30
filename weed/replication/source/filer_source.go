@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 
 	"google.golang.org/grpc"
 
@@ -30,15 +31,20 @@ var ErrVolumeNotFound = errors.New("volume not found")
 var ErrChunkNotFound = errors.New("chunk not found on any volume replica")
 
 type FilerSource struct {
-	grpcAddress    string
-	grpcDialOption grpc.DialOption
-	Dir            string
-	address        string
-	proxyByFiler   bool
-	dataCenter     string
-	signature      int32
-	httpClient     *util_http_client.HTTPClient
-	jwtForFiler    security.FilerJwtProvider
+	grpcAddress      string
+	grpcDialOption   grpc.DialOption
+	Dir              string
+	address          string
+	proxyByFiler     bool
+	dataCenter       string
+	signature        int32
+	httpClient       *util_http_client.HTTPClient
+	jwtForFiler      security.FilerJwtProvider
+	filerTokenSource security.FilerTokenSource
+
+	digestMu    sync.Mutex
+	digestKnown bool
+	digest      string
 }
 
 func (fs *FilerSource) Initialize(configuration util.Configuration, prefix string) error {
@@ -76,17 +82,69 @@ func (fs *FilerSource) SetFilerJwtProvider(provider security.FilerJwtProvider) {
 	fs.jwtForFiler = provider
 }
 
+// SetFilerTokenSource sets the per-RPC gRPC credential source for this filer.
+// It is separate from the HTTP filer JWT provider because each destination
+// may use a different gRPC signing key.
+func (fs *FilerSource) SetFilerTokenSource(source security.FilerTokenSource) {
+	fs.filerTokenSource = source
+}
+
 // FilerJwt returns the side-specific filer API credential, or nil when the
 // process-wide jwt.filer_signing configuration applies.
 // ProxyByFiler reports whether chunk reads are proxied through the source
 // filer. A proxied 404 can also mean the filer found no volume locations, so it
 // does not isolate a missing needle the way a direct volume read's 404 does.
+// GrpcAddress names the source filer.
+func (fs *FilerSource) GrpcAddress() string {
+	return fs.grpcAddress
+}
+
 func (fs *FilerSource) ProxyByFiler() bool {
 	return fs.proxyByFiler
 }
 
 func (fs *FilerSource) FilerJwt() security.FilerJwtProvider {
 	return fs.jwtForFiler
+}
+
+// Digest returns the digest the source filer reports, empty for a filer that
+// predates the setting. It asks the filer once and remembers the answer; a
+// failed query is not remembered, so the next call asks again.
+func (fs *FilerSource) Digest() (string, error) {
+	fs.digestMu.Lock()
+	defer fs.digestMu.Unlock()
+	if fs.digestKnown {
+		return fs.digest, nil
+	}
+	err := fs.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
+		resp, err := client.GetFilerConfiguration(context.Background(), &filer_pb.GetFilerConfigurationRequest{})
+		if err != nil {
+			return err
+		}
+		fs.digest = resp.Digest
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	fs.digestKnown = true
+	return fs.digest, nil
+}
+
+// DigestIsMd5 reports whether the source filer's entry digests are MD5s. A
+// filer that does not report its digest predates the setting and is taken to
+// use this process's digest mode. A filer that cannot be reached is taken not
+// to, so its digests are not sent where an MD5 is expected.
+func (fs *FilerSource) DigestIsMd5() bool {
+	digest, err := fs.Digest()
+	if err != nil {
+		glog.Warningf("read digest of source filer %s: %v", fs.grpcAddress, err)
+		return false
+	}
+	if digest == "" {
+		return !util.DigestIsSha256()
+	}
+	return digest == util.DigestMd5
 }
 
 func (fs *FilerSource) LookupFileId(ctx context.Context, part string) (fileUrls []string, err error) {
@@ -219,7 +277,7 @@ var _ = filer_pb.FilerClient(&FilerSource{})
 func (fs *FilerSource) WithFilerClient(streamingMode bool, fn func(filer_pb.SeaweedFilerClient) error) error {
 
 	return pb.WithGrpcClient(context.Background(), streamingMode, fs.signature, func(grpcConnection *grpc.ClientConn) error {
-		client := filer_pb.NewSeaweedFilerClient(grpcConnection)
+		client := filer_pb.NewSeaweedFilerClient(security.WithFilerClientAuth(grpcConnection, fs.filerTokenSource))
 		return fn(client)
 	}, fs.grpcAddress, false, fs.grpcDialOption)
 
