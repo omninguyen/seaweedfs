@@ -12,12 +12,13 @@ FILE_PKGS = ['s3tables', 'iceberg', 'lance', 's3vectors']
 EXTRA_NEIGH = [REPO / 'weed/worker/tasks/iceberg']
 # The filer the gateway stores everything in (lanes 12-19): the filer package's
 # top-level files, its empty-folder cleaner, the hand-written filer_pb client
-# code and the filer's gRPC server files (its handlers and, since #12904, the
-# token scope it enforces on them) are graphed file by file; abstract_sql and
+# code and the filer's gRPC server files (its handlers, the token scope it
+# enforces on them since #12904, and since #13011/#13107 its peer
+# authentication and request metrics) are graphed file by file; abstract_sql and
 # the code generated from filer.proto are collapsed by arrange.py.
 FILER_FILE_DIRS = [REPO / 'weed/filer', REPO / 'weed/filer/empty_folder_cleanup', REPO / 'weed/pb/filer_pb']
 FILER_COLLAPSED = [REPO / 'weed/filer/abstract_sql']
-FILER_SERVER_GLOBS = [(REPO / 'weed/server', 'filer_grpc_server*.go'), (REPO / 'weed/server', 'filer_grpc_scope*.go')]
+FILER_SERVER_GLOBS = [(REPO / 'weed/server', 'filer_grpc_*.go')]
 EXCLUDE = {'weed/s3api/kms_azure.go', 'weed/s3api/policy_engine/examples.go',
            # test-support hooks other packages' tests call; not production paths
            'weed/filer/filer_notify_read_testing.go', 'weed/filer/meta_aggregator_testing.go'}

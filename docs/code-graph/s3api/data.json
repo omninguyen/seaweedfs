@@ -8,7 +8,7 @@
    "layer": 15,
    "in": 0,
    "out": 3,
-   "symbols": 61
+   "symbols": 63
   },
   {
    "id": "weed/filer/configuration.go",
@@ -98,7 +98,7 @@
    "layer": 16,
    "in": 14,
    "out": 6,
-   "symbols": 25
+   "symbols": 29
   },
   {
    "id": "weed/filer/filechunk_manifest_cache.go",
@@ -109,6 +109,16 @@
    "in": 2,
    "out": 0,
    "symbols": 11
+  },
+  {
+   "id": "weed/filer/filechunk_manifest_reuse.go",
+   "label": "filer/filechunk_manifest_reuse.go",
+   "file": "weed/filer/filechunk_manifest_reuse.go",
+   "kind": "file",
+   "layer": 16,
+   "in": 1,
+   "out": 4,
+   "symbols": 5
   },
   {
    "id": "weed/filer/filechunk_section.go",
@@ -126,9 +136,9 @@
    "file": "weed/filer/filechunks.go",
    "kind": "file",
    "layer": 16,
-   "in": 26,
+   "in": 27,
    "out": 6,
-   "symbols": 29
+   "symbols": 31
   },
   {
    "id": "weed/filer/filechunks_read.go",
@@ -146,9 +156,9 @@
    "file": "weed/filer/filer.go",
    "kind": "file",
    "layer": 14,
-   "in": 15,
+   "in": 17,
    "out": 18,
-   "symbols": 45
+   "symbols": 49
   },
   {
    "id": "weed/filer/filer_buckets.go",
@@ -177,7 +187,7 @@
    "kind": "file",
    "layer": 14,
    "in": 7,
-   "out": 4,
+   "out": 3,
    "symbols": 24
   },
   {
@@ -197,8 +207,18 @@
    "kind": "file",
    "layer": 19,
    "in": 0,
-   "out": 1,
+   "out": 0,
    "symbols": 33
+  },
+  {
+   "id": "weed/filer/filer_expired_entry.go",
+   "label": "filer/filer_expired_entry.go",
+   "file": "weed/filer/filer_expired_entry.go",
+   "kind": "file",
+   "layer": 14,
+   "in": 0,
+   "out": 1,
+   "symbols": 4
   },
   {
    "id": "weed/filer/filer_hardlink.go",
@@ -278,7 +298,7 @@
    "layer": 17,
    "in": 0,
    "out": 3,
-   "symbols": 7
+   "symbols": 9
   },
   {
    "id": "weed/filer/filer_notify_read.go",
@@ -287,8 +307,8 @@
    "kind": "file",
    "layer": 17,
    "in": 1,
-   "out": 4,
-   "symbols": 38
+   "out": 5,
+   "symbols": 39
   },
   {
    "id": "weed/filer/filer_on_meta_event.go",
@@ -346,9 +366,9 @@
    "file": "weed/filer/filerstore.go",
    "kind": "file",
    "layer": 15,
-   "in": 6,
+   "in": 7,
    "out": 0,
-   "symbols": 35
+   "symbols": 37
   },
   {
    "id": "weed/filer/filerstore_hardlink.go",
@@ -356,9 +376,9 @@
    "file": "weed/filer/filerstore_hardlink.go",
    "kind": "file",
    "layer": 15,
-   "in": 1,
-   "out": 2,
-   "symbols": 6
+   "in": 2,
+   "out": 4,
+   "symbols": 28
   },
   {
    "id": "weed/filer/filerstore_translate_path.go",
@@ -368,7 +388,7 @@
    "layer": 15,
    "in": 1,
    "out": 1,
-   "symbols": 23
+   "symbols": 24
   },
   {
    "id": "weed/filer/filerstore_wrapper.go",
@@ -378,7 +398,7 @@
    "layer": 15,
    "in": 2,
    "out": 5,
-   "symbols": 45
+   "symbols": 52
   },
   {
    "id": "weed/filer/gateway_upload.go",
@@ -389,6 +409,16 @@
    "in": 1,
    "out": 2,
    "symbols": 6
+  },
+  {
+   "id": "weed/filer/grpc_peer.go",
+   "label": "filer/grpc_peer.go",
+   "file": "weed/filer/grpc_peer.go",
+   "kind": "file",
+   "layer": 17,
+   "in": 0,
+   "out": 1,
+   "symbols": 5
   },
   {
    "id": "weed/filer/interval_list.go",
@@ -427,8 +457,8 @@
    "kind": "file",
    "layer": 17,
    "in": 1,
-   "out": 7,
-   "symbols": 42
+   "out": 8,
+   "symbols": 48
   },
   {
    "id": "weed/filer/meta_path_ts.go",
@@ -446,7 +476,7 @@
    "file": "weed/filer/meta_replay.go",
    "kind": "file",
    "layer": 17,
-   "in": 3,
+   "in": 1,
    "out": 3,
    "symbols": 12
   },
@@ -456,9 +486,9 @@
    "file": "weed/filer/metadata_event_context.go",
    "kind": "file",
    "layer": 17,
-   "in": 3,
+   "in": 5,
    "out": 0,
-   "symbols": 7
+   "symbols": 10
   },
   {
    "id": "weed/filer/metadata_event_sink.go",
@@ -466,7 +496,7 @@
    "file": "weed/filer/metadata_event_sink.go",
    "kind": "file",
    "layer": 17,
-   "in": 3,
+   "in": 4,
    "out": 1,
    "symbols": 7
   },
@@ -486,8 +516,8 @@
    "file": "weed/filer/persisted_log_cache.go",
    "kind": "file",
    "layer": 17,
-   "in": 3,
-   "out": 3,
+   "in": 2,
+   "out": 2,
    "symbols": 15
   },
   {
@@ -538,7 +568,7 @@
    "layer": 16,
    "in": 9,
    "out": 4,
-   "symbols": 34
+   "symbols": 35
   },
   {
    "id": "weed/filer/reader_cache_budget.go",
@@ -568,7 +598,7 @@
    "layer": 18,
    "in": 3,
    "out": 3,
-   "symbols": 7
+   "symbols": 8
   },
   {
    "id": "weed/filer/remote_storage.go",
@@ -636,9 +666,9 @@
    "file": "weed/pb/filer.proto",
    "kind": "package",
    "layer": 12,
-   "in": 114,
+   "in": 123,
    "out": 0,
-   "symbols": 1773
+   "symbols": 1777
   },
   {
    "id": "weed/pb/filer_pb/chunk_auth.go",
@@ -657,8 +687,8 @@
    "kind": "file",
    "layer": 12,
    "in": 1,
-   "out": 0,
-   "symbols": 2
+   "out": 1,
+   "symbols": 4
   },
   {
    "id": "weed/pb/filer_pb/filer_client.go",
@@ -666,7 +696,7 @@
    "file": "weed/pb/filer_pb/filer_client.go",
    "kind": "file",
    "layer": 12,
-   "in": 23,
+   "in": 24,
    "out": 3,
    "symbols": 25
   },
@@ -691,6 +721,16 @@
    "symbols": 4
   },
   {
+   "id": "weed/pb/filer_pb/filer_digest.go",
+   "label": "pb/filer_pb/filer_digest.go",
+   "file": "weed/pb/filer_pb/filer_digest.go",
+   "kind": "file",
+   "layer": 12,
+   "in": 1,
+   "out": 1,
+   "symbols": 2
+  },
+  {
    "id": "weed/pb/filer_pb/filer_pb_event_scan.go",
    "label": "pb/filer_pb/filer_pb_event_scan.go",
    "file": "weed/pb/filer_pb/filer_pb_event_scan.go",
@@ -706,7 +746,7 @@
    "file": "weed/pb/filer_pb/filer_pb_helper.go",
    "kind": "file",
    "layer": 12,
-   "in": 32,
+   "in": 35,
    "out": 2,
    "symbols": 47
   },
@@ -726,9 +766,9 @@
    "file": "weed/s3api/auth_credentials.go",
    "kind": "file",
    "layer": 2,
-   "in": 26,
-   "out": 15,
-   "symbols": 133
+   "in": 28,
+   "out": 17,
+   "symbols": 135
   },
   {
    "id": "weed/s3api/auth_credentials_policy_document.go",
@@ -747,7 +787,7 @@
    "kind": "file",
    "layer": 2,
    "in": 3,
-   "out": 8,
+   "out": 9,
    "symbols": 10
   },
   {
@@ -759,6 +799,16 @@
    "in": 1,
    "out": 1,
    "symbols": 2
+  },
+  {
+   "id": "weed/s3api/auth_revoked_requests.go",
+   "label": "auth_revoked_requests.go",
+   "file": "weed/s3api/auth_revoked_requests.go",
+   "kind": "file",
+   "layer": 2,
+   "in": 5,
+   "out": 4,
+   "symbols": 22
   },
   {
    "id": "weed/s3api/auth_signature_v2.go",
@@ -777,8 +827,8 @@
    "kind": "file",
    "layer": 2,
    "in": 6,
-   "out": 8,
-   "symbols": 49
+   "out": 9,
+   "symbols": 51
   },
   {
    "id": "weed/s3api/bucket_metadata.go",
@@ -808,7 +858,7 @@
    "layer": 3,
    "in": 1,
    "out": 5,
-   "symbols": 8
+   "symbols": 9
   },
   {
    "id": "weed/s3api/chunked_reader_v4.go",
@@ -868,7 +918,7 @@
    "layer": 5,
    "in": 5,
    "out": 32,
-   "symbols": 67
+   "symbols": 68
   },
   {
    "id": "weed/s3api/filer_util.go",
@@ -896,9 +946,9 @@
    "file": "weed/s3api/fips140_only.go",
    "kind": "file",
    "layer": 0,
-   "in": 1,
-   "out": 0,
-   "symbols": 2
+   "in": 3,
+   "out": 2,
+   "symbols": 5
   },
   {
    "id": "weed/s3api/iceberg/commit_helpers.go",
@@ -1236,9 +1286,9 @@
    "file": "weed/s3api/policy_engine/",
    "kind": "package",
    "layer": 2,
-   "in": 12,
+   "in": 13,
    "out": 1,
-   "symbols": 150
+   "symbols": 155
   },
   {
    "id": "weed/s3api/request_body.go",
@@ -1246,7 +1296,7 @@
    "file": "weed/s3api/request_body.go",
    "kind": "file",
    "layer": 0,
-   "in": 11,
+   "in": 10,
    "out": 4,
    "symbols": 15
   },
@@ -1276,7 +1326,7 @@
    "file": "weed/s3api/s3_constants/",
    "kind": "package",
    "layer": 0,
-   "in": 108,
+   "in": 110,
    "out": 0,
    "symbols": 55
   },
@@ -1318,7 +1368,7 @@
    "layer": 5,
    "in": 2,
    "out": 2,
-   "symbols": 10
+   "symbols": 11
   },
   {
    "id": "weed/s3api/s3_sse_c.go",
@@ -1457,7 +1507,7 @@
    "kind": "file",
    "layer": 3,
    "in": 15,
-   "out": 28,
+   "out": 29,
    "symbols": 41
   },
   {
@@ -1518,7 +1568,7 @@
    "layer": 2,
    "in": 5,
    "out": 6,
-   "symbols": 12
+   "symbols": 13
   },
   {
    "id": "weed/s3api/s3api_bucket_policy_handlers.go",
@@ -1527,7 +1577,7 @@
    "kind": "file",
    "layer": 3,
    "in": 4,
-   "out": 13,
+   "out": 14,
    "symbols": 16
   },
   {
@@ -1567,8 +1617,18 @@
    "kind": "file",
    "layer": 1,
    "in": 2,
-   "out": 5,
-   "symbols": 10
+   "out": 7,
+   "symbols": 12
+  },
+  {
+   "id": "weed/s3api/s3api_content_location.go",
+   "label": "s3api_content_location.go",
+   "file": "weed/s3api/s3api_content_location.go",
+   "kind": "file",
+   "layer": 6,
+   "in": 3,
+   "out": 3,
+   "symbols": 5
   },
   {
    "id": "weed/s3api/s3api_copy_size_calculation.go",
@@ -1597,8 +1657,8 @@
    "kind": "file",
    "layer": 5,
    "in": 1,
-   "out": 9,
-   "symbols": 2
+   "out": 11,
+   "symbols": 3
   },
   {
    "id": "weed/s3api/s3api_embedded_iam.go",
@@ -1636,9 +1696,9 @@
    "file": "weed/s3api/s3api_handlers.go",
    "kind": "file",
    "layer": 6,
-   "in": 30,
+   "in": 29,
    "out": 5,
-   "symbols": 17
+   "symbols": 18
   },
   {
    "id": "weed/s3api/s3api_iceberg_credentials.go",
@@ -1676,9 +1736,9 @@
    "file": "weed/s3api/s3api_object_handlers.go",
    "kind": "file",
    "layer": 4,
-   "in": 19,
+   "in": 20,
    "out": 34,
-   "symbols": 98
+   "symbols": 99
   },
   {
    "id": "weed/s3api/s3api_object_handlers_acl.go",
@@ -1707,7 +1767,7 @@
    "kind": "file",
    "layer": 4,
    "in": 4,
-   "out": 38,
+   "out": 39,
    "symbols": 89
   },
   {
@@ -1737,7 +1797,7 @@
    "kind": "file",
    "layer": 4,
    "in": 1,
-   "out": 2,
+   "out": 3,
    "symbols": 5
   },
   {
@@ -1826,9 +1886,9 @@
    "file": "weed/s3api/s3api_object_handlers_put.go",
    "kind": "file",
    "layer": 4,
-   "in": 23,
-   "out": 42,
-   "symbols": 68
+   "in": 24,
+   "out": 43,
+   "symbols": 72
   },
   {
    "id": "weed/s3api/s3api_object_handlers_rename.go",
@@ -1906,7 +1966,7 @@
    "file": "weed/s3api/s3api_object_routed_write.go",
    "kind": "file",
    "layer": 6,
-   "in": 14,
+   "in": 15,
    "out": 13,
    "symbols": 18
   },
@@ -1937,8 +1997,8 @@
    "kind": "file",
    "layer": 5,
    "in": 16,
-   "out": 21,
-   "symbols": 76
+   "out": 20,
+   "symbols": 78
   },
   {
    "id": "weed/s3api/s3api_path_validation.go",
@@ -1976,9 +2036,9 @@
    "file": "weed/s3api/s3api_put_object_helper.go",
    "kind": "file",
    "layer": 4,
-   "in": 3,
+   "in": 4,
    "out": 4,
-   "symbols": 7
+   "symbols": 12
   },
   {
    "id": "weed/s3api/s3api_server.go",
@@ -1987,7 +2047,7 @@
    "kind": "file",
    "layer": 1,
    "in": 27,
-   "out": 53,
+   "out": 54,
    "symbols": 33
   },
   {
@@ -2078,7 +2138,7 @@
    "layer": 5,
    "in": 2,
    "out": 4,
-   "symbols": 19
+   "symbols": 21
   },
   {
    "id": "weed/s3api/s3api_xsd_generated.go",
@@ -2116,9 +2176,9 @@
    "file": "weed/s3api/s3err/",
    "kind": "package",
    "layer": 0,
-   "in": 73,
+   "in": 75,
    "out": 1,
-   "symbols": 43
+   "symbols": 44
   },
   {
    "id": "weed/s3api/s3lifecycle/",
@@ -2177,7 +2237,7 @@
    "kind": "file",
    "layer": 20,
    "in": 0,
-   "out": 6,
+   "out": 5,
    "symbols": 4
   },
   {
@@ -2458,7 +2518,7 @@
    "layer": 0,
    "in": 4,
    "out": 3,
-   "symbols": 16
+   "symbols": 18
   },
   {
    "id": "weed/s3api/tags.go",
@@ -2471,14 +2531,44 @@
    "symbols": 9
   },
   {
+   "id": "weed/server/filer_grpc_forward_auth.go",
+   "label": "server/filer_grpc_forward_auth.go",
+   "file": "weed/server/filer_grpc_forward_auth.go",
+   "kind": "file",
+   "layer": 13,
+   "in": 5,
+   "out": 0,
+   "symbols": 6
+  },
+  {
+   "id": "weed/server/filer_grpc_metrics.go",
+   "label": "server/filer_grpc_metrics.go",
+   "file": "weed/server/filer_grpc_metrics.go",
+   "kind": "file",
+   "layer": 13,
+   "in": 0,
+   "out": 0,
+   "symbols": 6
+  },
+  {
+   "id": "weed/server/filer_grpc_peer.go",
+   "label": "server/filer_grpc_peer.go",
+   "file": "weed/server/filer_grpc_peer.go",
+   "kind": "file",
+   "layer": 13,
+   "in": 3,
+   "out": 0,
+   "symbols": 4
+  },
+  {
    "id": "weed/server/filer_grpc_scope.go",
    "label": "server/filer_grpc_scope.go",
    "file": "weed/server/filer_grpc_scope.go",
    "kind": "file",
    "layer": 13,
-   "in": 3,
-   "out": 9,
-   "symbols": 38
+   "in": 6,
+   "out": 10,
+   "symbols": 40
   },
   {
    "id": "weed/server/filer_grpc_scope_context.go",
@@ -2486,7 +2576,7 @@
    "file": "weed/server/filer_grpc_scope_context.go",
    "kind": "file",
    "layer": 13,
-   "in": 7,
+   "in": 9,
    "out": 1,
    "symbols": 7
   },
@@ -2501,6 +2591,16 @@
    "symbols": 3
   },
   {
+   "id": "weed/server/filer_grpc_scope_redact.go",
+   "label": "server/filer_grpc_scope_redact.go",
+   "file": "weed/server/filer_grpc_scope_redact.go",
+   "kind": "file",
+   "layer": 13,
+   "in": 3,
+   "out": 1,
+   "symbols": 17
+  },
+  {
    "id": "weed/server/filer_grpc_scope_retention.go",
    "label": "server/filer_grpc_scope_retention.go",
    "file": "weed/server/filer_grpc_scope_retention.go",
@@ -2508,7 +2608,7 @@
    "layer": 13,
    "in": 3,
    "out": 8,
-   "symbols": 7
+   "symbols": 6
   },
   {
    "id": "weed/server/filer_grpc_scope_rules.go",
@@ -2516,7 +2616,7 @@
    "file": "weed/server/filer_grpc_scope_rules.go",
    "kind": "file",
    "layer": 13,
-   "in": 2,
+   "in": 4,
    "out": 2,
    "symbols": 9
   },
@@ -2537,8 +2637,18 @@
    "kind": "file",
    "layer": 13,
    "in": 2,
-   "out": 3,
+   "out": 5,
    "symbols": 10
+  },
+  {
+   "id": "weed/server/filer_grpc_scope_subscription.go",
+   "label": "server/filer_grpc_scope_subscription.go",
+   "file": "weed/server/filer_grpc_scope_subscription.go",
+   "kind": "file",
+   "layer": 13,
+   "in": 2,
+   "out": 4,
+   "symbols": 7
   },
   {
    "id": "weed/server/filer_grpc_scope_worm.go",
@@ -2557,8 +2667,8 @@
    "kind": "file",
    "layer": 13,
    "in": 5,
-   "out": 16,
-   "symbols": 34
+   "out": 21,
+   "symbols": 38
   },
   {
    "id": "weed/server/filer_grpc_server_admin.go",
@@ -2567,7 +2677,7 @@
    "kind": "file",
    "layer": 13,
    "in": 0,
-   "out": 1,
+   "out": 2,
    "symbols": 6
   },
   {
@@ -2577,7 +2687,7 @@
    "kind": "file",
    "layer": 13,
    "in": 1,
-   "out": 4,
+   "out": 5,
    "symbols": 13
   },
   {
@@ -2597,8 +2707,8 @@
    "kind": "file",
    "layer": 13,
    "in": 0,
-   "out": 2,
-   "symbols": 9
+   "out": 4,
+   "symbols": 10
   },
   {
    "id": "weed/server/filer_grpc_server_kv.go",
@@ -2627,8 +2737,8 @@
    "kind": "file",
    "layer": 13,
    "in": 0,
-   "out": 2,
-   "symbols": 7
+   "out": 6,
+   "symbols": 10
   },
   {
    "id": "weed/server/filer_grpc_server_remote.go",
@@ -2647,8 +2757,8 @@
    "kind": "file",
    "layer": 13,
    "in": 1,
-   "out": 9,
-   "symbols": 21
+   "out": 12,
+   "symbols": 22
   },
   {
    "id": "weed/server/filer_grpc_server_route.go",
@@ -2656,9 +2766,9 @@
    "file": "weed/server/filer_grpc_server_route.go",
    "kind": "file",
    "layer": 13,
-   "in": 4,
-   "out": 2,
-   "symbols": 11
+   "in": 5,
+   "out": 4,
+   "symbols": 16
   },
   {
    "id": "weed/server/filer_grpc_server_stream_mutate.go",
@@ -2686,8 +2796,8 @@
    "file": "weed/server/filer_grpc_server_sub_meta.go",
    "kind": "file",
    "layer": 13,
-   "in": 1,
-   "out": 5,
+   "in": 2,
+   "out": 6,
    "symbols": 54
   },
   {
@@ -2696,8 +2806,8 @@
    "file": "weed/server/filer_grpc_server_sub_meta_scope.go",
    "kind": "file",
    "layer": 13,
-   "in": 3,
-   "out": 2,
+   "in": 1,
+   "out": 5,
    "symbols": 19
   },
   {
@@ -2717,7 +2827,7 @@
    "kind": "file",
    "layer": 13,
    "in": 0,
-   "out": 4,
+   "out": 3,
    "symbols": 5
   },
   {
@@ -2928,9 +3038,10 @@
    "s": "weed/filer/filechunk_group.go",
    "t": "weed/filer/filechunk_manifest.go",
    "r": "calls",
-   "w": 1,
+   "w": 2,
    "via": [
-    ".SetChunks() \u2192 resolveOneChunkManifest()"
+    ".SetChunks() \u2192 resolveOneChunkManifest()",
+    ".SetChunks() \u2192 cutToManifestSpan()"
    ]
   },
   {
@@ -3054,7 +3165,7 @@
    "s": "weed/filer/filechunk_manifest.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 28,
+   "w": 37,
    "via": [
     "HasChunkManifest() \u2192 FileChunk",
     "SeparateManifestChunks() \u2192 FileChunk",
@@ -3070,6 +3181,47 @@
    "via": [
     "resolveOneChunkManifest() \u2192 AfterEntryDeserialization()",
     "mergeIntoManifest() \u2192 BeforeEntrySerialization()"
+   ]
+  },
+  {
+   "s": "weed/filer/filechunk_manifest_reuse.go",
+   "t": "weed/filer/filechunk_manifest.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "ReuseStoredManifests() \u2192 ResolveOneChunkManifest()"
+   ]
+  },
+  {
+   "s": "weed/filer/filechunk_manifest_reuse.go",
+   "t": "weed/filer/filechunks.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    "ReuseStoredManifests() \u2192 ChunkIdentity()",
+    "heldUnchanged() \u2192 ChunkIdentity()",
+    "comparableChunk() \u2192 ChunkIdentity()"
+   ]
+  },
+  {
+   "s": "weed/filer/filechunk_manifest_reuse.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 7,
+   "via": [
+    "ReuseStoredManifests() \u2192 FileChunk",
+    "ReuseStoredManifests() \u2192 FileChunk",
+    "heldUnchanged() \u2192 FileChunk",
+    "heldUnchanged() \u2192 FileChunk"
+   ]
+  },
+  {
+   "s": "weed/filer/filechunk_manifest_reuse.go",
+   "t": "weed/pb/filer_pb/filer_pb_helper.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "comparableChunk() \u2192 AfterEntryDeserialization()"
    ]
   },
   {
@@ -3218,7 +3370,7 @@
    "s": "weed/filer/filechunks.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 20,
+   "w": 21,
    "via": [
     "TotalSize() \u2192 FileChunk",
     "LatestModifiedTsNs() \u2192 FileChunk",
@@ -3349,7 +3501,7 @@
    "r": "calls",
    "w": 1,
    "via": [
-    ".UpdateEntry() \u2192 chunksEqual()"
+    ".updateEntry() \u2192 chunksEqual()"
    ]
   },
   {
@@ -3399,8 +3551,8 @@
    "w": 3,
    "via": [
     ".SetStore() \u2192 NewFilerStoreWrapper()",
-    ".FindEntry() \u2192 .DeleteOneEntry()",
-    ".doListDirectoryEntries() \u2192 .DeleteOneEntry()"
+    ".ReplaceFileForRename() \u2192 .InsertEntryReplaces()",
+    ".updateEntry() \u2192 .UpdateEntryReplaces()"
    ]
   },
   {
@@ -3416,11 +3568,12 @@
    "s": "weed/filer/filer.go",
    "t": "weed/filer/meta_aggregator.go",
    "r": "calls",
-   "w": 3,
+   "w": 5,
    "via": [
+    ".CheckPeerDigests() \u2192 checkPeerDigest()",
+    ".MaybeBootstrapFromOnePeer() \u2192 checkPeerDigest()",
     ".AggregateFromPeers() \u2192 NewMetaAggregator()",
-    ".AggregateFromPeers() \u2192 .OnPeerUpdate()",
-    ".Shutdown() \u2192 .Shutdown()"
+    ".AggregateFromPeers() \u2192 .OnPeerUpdate()"
    ]
   },
   {
@@ -3610,15 +3763,6 @@
   },
   {
    "s": "weed/filer/filer_delete_entry.go",
-   "t": "weed/filer/filechunk_manifest.go",
-   "r": "calls",
-   "w": 1,
-   "via": [
-    ".bucketCollection() \u2192 .resolve()"
-   ]
-  },
-  {
-   "s": "weed/filer/filer_delete_entry.go",
    "t": "weed/filer/filer.go",
    "r": "calls",
    "w": 2,
@@ -3695,12 +3839,15 @@
    ]
   },
   {
-   "s": "weed/filer/filer_deletion_persist.go",
-   "t": "weed/filer/meta_replay.go",
+   "s": "weed/filer/filer_expired_entry.go",
+   "t": "weed/filer/filer.go",
    "r": "calls",
-   "w": 1,
+   "w": 4,
    "via": [
-    ".writeDeletionLedger() \u2192 .flush()"
+    ".deleteIfExpired() \u2192 .RefusesConflictingCommits()",
+    ".deleteIfExpired() \u2192 .BeginTransaction()",
+    ".deleteIfExpired() \u2192 .CommitTransaction()",
+    ".deleteIfExpired() \u2192 .RollbackTransaction()"
    ]
   },
   {
@@ -3901,7 +4048,7 @@
    "via": [
     ".commitAppendedChunk() \u2192 .FindEntry()",
     ".commitAppendedChunk() \u2192 .CreateEntry()",
-    ".assignAndUpload() \u2192 .masterGrpcDialOption()"
+    ".assignMetaLogPiece() \u2192 .masterGrpcDialOption()"
    ]
   },
   {
@@ -3910,7 +4057,7 @@
    "r": "indirect_call",
    "w": 1,
    "via": [
-    ".assignAndUpload() \u2192 .GetMaster()"
+    ".assignMetaLogPiece() \u2192 .GetMaster()"
    ]
   },
   {
@@ -3930,6 +4077,15 @@
    "w": 1,
    "via": [
     ".getNext() \u2192 isChunkNotFoundError()"
+   ]
+  },
+  {
+   "s": "weed/filer/filer_notify_read.go",
+   "t": "weed/filer/metadata_event_context.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".listLogDir() \u2192 readsPeerLogFiles()"
    ]
   },
   {
@@ -4105,30 +4261,59 @@
    "s": "weed/filer/filerstore_hardlink.go",
    "t": "weed/filer/filer_hardlink.go",
    "r": "references",
-   "w": 3,
+   "w": 11,
    "via": [
     ".handleUpdateToHardLinks() \u2192 HardLinkId",
-    ".dropLink() \u2192 HardLinkId",
-    ".DeleteHardLink() \u2192 HardLinkId"
+    ".writeWithHardLink() \u2192 HardLinkId",
+    "linkNames \u2192 HardLinkId",
+    "linkNamesKey() \u2192 HardLinkId"
+   ]
+  },
+  {
+   "s": "weed/filer/filerstore_hardlink.go",
+   "t": "weed/filer/filerstore.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "hardLinkListing \u2192 ListEachEntryFunc",
+    ".newHardLinkListing() \u2192 ListEachEntryFunc"
    ]
   },
   {
    "s": "weed/filer/filerstore_hardlink.go",
    "t": "weed/filer/filerstore_wrapper.go",
    "r": "calls",
-   "w": 6,
+   "w": 16,
    "via": [
     ".handleUpdateToHardLinks() \u2192 .getActualStore()",
-    ".setHardLink() \u2192 .KvPut()",
-    ".maybeReadHardLink() \u2192 .KvGet()",
-    ".DeleteHardLink() \u2192 .KvGet()"
+    ".writeWithHardLink() \u2192 .getActualStore()",
+    ".readLinkNames() \u2192 .KvGet()",
+    ".writeLinkNames() \u2192 .KvPut()"
+   ]
+  },
+  {
+   "s": "weed/filer/filerstore_hardlink.go",
+   "t": "weed/filer/filerstore_wrapper.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "hardLinkListing \u2192 FilerStoreWrapper"
+   ]
+  },
+  {
+   "s": "weed/filer/filerstore_hardlink.go",
+   "t": "weed/pb/filer_pb/filer_pb_helper.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".handOn() \u2192 AfterEntryDeserialization()"
    ]
   },
   {
    "s": "weed/filer/filerstore_translate_path.go",
    "t": "weed/filer/filerstore.go",
    "r": "calls",
-   "w": 17,
+   "w": 18,
    "via": [
     "filerstore_translate_path.go \u2192 FilerStore",
     ".GetName() \u2192 .GetName()",
@@ -4192,12 +4377,12 @@
    "s": "weed/filer/filerstore_wrapper.go",
    "t": "weed/filer/filerstore_hardlink.go",
    "r": "calls",
-   "w": 11,
+   "w": 14,
    "via": [
-    ".InsertEntry() \u2192 .handleUpdateToHardLinks()",
-    ".InsertEntry() \u2192 .dropLink()",
-    ".InsertEntryKnownAbsent() \u2192 .setHardLink()",
-    ".UpdateEntry() \u2192 .handleUpdateToHardLinks()"
+    ".insertEntry() \u2192 .writeWithHardLink()",
+    ".insertEntry() \u2192 .dropLink()",
+    ".InsertEntryKnownAbsent() \u2192 .storeCountedName()",
+    ".InsertEntryKnownAbsent() \u2192 .changeLinkRecord()"
    ]
   },
   {
@@ -4213,11 +4398,11 @@
    "s": "weed/filer/filerstore_wrapper.go",
    "t": "weed/pb/filer_pb/filer_pb_helper.go",
    "r": "calls",
-   "w": 7,
+   "w": 5,
    "via": [
-    ".InsertEntry() \u2192 BeforeEntrySerialization()",
+    ".insertEntry() \u2192 BeforeEntrySerialization()",
     ".InsertEntryKnownAbsent() \u2192 BeforeEntrySerialization()",
-    ".UpdateEntry() \u2192 BeforeEntrySerialization()",
+    ".updateEntry() \u2192 BeforeEntrySerialization()",
     ".FindEntry() \u2192 AfterEntryDeserialization()"
    ]
   },
@@ -4242,11 +4427,31 @@
    ]
   },
   {
+   "s": "weed/filer/grpc_peer.go",
+   "t": "weed/pb/filer.proto",
+   "r": "embeds",
+   "w": 1,
+   "via": [
+    "peerLookupClient \u2192 SeaweedFilerClient"
+   ]
+  },
+  {
+   "s": "weed/filer/grpc_peer.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 2,
+   "via": [
+    ".LookupVolume() \u2192 LookupVolumeRequest",
+    ".LookupVolume() \u2192 LookupVolumeResponse"
+   ]
+  },
+  {
    "s": "weed/filer/meta_aggregator.go",
    "t": "weed/filer/entry.go",
    "r": "calls",
-   "w": 1,
+   "w": 2,
    "via": [
+    ".readPeerLogDir() \u2192 FromPbEntry()",
     ".traversePeerMetadata() \u2192 FromPbEntry()"
    ]
   },
@@ -4299,6 +4504,15 @@
     "filerClient \u2192 SeaweedFilerClient",
     ".WithFilerClient() \u2192 SeaweedFilerClient",
     ".AdjustedUrl() \u2192 Location"
+   ]
+  },
+  {
+   "s": "weed/filer/meta_aggregator.go",
+   "t": "weed/pb/filer_pb/filer_client.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".readPeerLogDir() \u2192 SeaweedList()"
    ]
   },
   {
@@ -4371,15 +4585,6 @@
     "logLoadResult \u2192 LogEntry",
     ".getOrLoad() \u2192 LogEntry",
     ".getOrLoad() \u2192 LogEntry"
-   ]
-  },
-  {
-   "s": "weed/filer/persisted_log_cache.go",
-   "t": "weed/s3api/request_body.go",
-   "r": "calls",
-   "w": 1,
-   "via": [
-    ".loadGuarded() \u2192 .load()"
    ]
   },
   {
@@ -4673,8 +4878,9 @@
    "s": "weed/filer/remote_storage.go",
    "t": "weed/filer/remote_mapping.go",
    "r": "calls",
-   "w": 2,
+   "w": 3,
    "via": [
+    "ReadRemoteStorageConf() \u2192 firstTokenSource()",
     "DetectMountInfo() \u2192 ReadMountMappings()",
     "DetectMountInfo() \u2192 FindMountedRemoteMapping()"
    ]
@@ -4844,6 +5050,16 @@
    ]
   },
   {
+   "s": "weed/pb/filer_pb/entry_scrub.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "ScrubEventCipherKeys() \u2192 EventNotification",
+    "ScrubEventCipherKeys() \u2192 EventNotification"
+   ]
+  },
+  {
    "s": "weed/pb/filer_pb/filer_client.go",
    "t": "weed/pb/filer.proto",
    "r": "calls",
@@ -4921,6 +5137,24 @@
    ]
   },
   {
+   "s": "weed/pb/filer_pb/filer_digest.go",
+   "t": "weed/pb/filer.proto",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "ReadFilerDigest() \u2192 .GetFilerConfiguration()"
+   ]
+  },
+  {
+   "s": "weed/pb/filer_pb/filer_digest.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "ReadFilerDigest() \u2192 SeaweedFilerClient"
+   ]
+  },
+  {
    "s": "weed/pb/filer_pb/filer_pb_event_scan.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
@@ -4980,6 +5214,27 @@
   },
   {
    "s": "weed/s3api/auth_credentials.go",
+   "t": "weed/s3api/auth_revoked_requests.go",
+   "r": "calls",
+   "w": 11,
+   "via": [
+    "NewIdentityAccessManagementWithStore() \u2192 newInFlightRequests()",
+    ".evaluateBucketPolicy() \u2192 servedObjectEntry()",
+    "NewIdentityAccessManagementWithStore() \u2192 .revalidateLoop()",
+    ".ReplaceS3ApiConfiguration() \u2192 .revalidateInFlight()"
+   ]
+  },
+  {
+   "s": "weed/s3api/auth_credentials.go",
+   "t": "weed/s3api/auth_revoked_requests.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "IdentityAccessManagement \u2192 inFlightRequests"
+   ]
+  },
+  {
+   "s": "weed/s3api/auth_credentials.go",
    "t": "weed/s3api/auth_signature_v2.go",
    "r": "calls",
    "w": 1,
@@ -4998,11 +5253,22 @@
   },
   {
    "s": "weed/s3api/auth_credentials.go",
+   "t": "weed/s3api/fips140_only.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".ReplaceS3ApiConfiguration() \u2192 warnFips140ShortSecrets()",
+    ".MergeS3ApiConfiguration() \u2192 warnFips140ShortSecrets()"
+   ]
+  },
+  {
+   "s": "weed/s3api/auth_credentials.go",
    "t": "weed/s3api/policy_engine/",
    "r": "calls",
-   "w": 3,
+   "w": 4,
    "via": [
     ".evaluateAttachedIAMPolicies() \u2192 OriginalGrantConditionsFromRequest()",
+    ".evaluateBucketPolicy() \u2192 WithExistingObjectTags()",
     ".ensureIAMPolicyEngine() \u2192 NewPolicyEngine()",
     ".rebuildIAMPolicyEngineLocked() \u2192 NewPolicyEngine()"
    ]
@@ -5104,8 +5370,8 @@
    "w": 3,
    "via": [
     ".evaluateAttachedIAMPolicies() \u2192 principalVariables()",
-    ".authRequestWithAuthType() \u2192 .EvaluatePolicy()",
-    ".authorizeObjectKeyAction() \u2192 .EvaluatePolicy()"
+    ".evaluateBucketPolicy() \u2192 .EvaluatePolicy()",
+    ".evaluateBucketPolicy() \u2192 .HasExistingObjectTagDeny()"
    ]
   },
   {
@@ -5123,7 +5389,7 @@
    "r": "calls",
    "w": 1,
    "via": [
-    ".authRequestWithAuthType() \u2192 putObjectACLPolicyRequest()"
+    ".authorizeRequest() \u2192 putObjectACLPolicyRequest()"
    ]
   },
   {
@@ -5183,7 +5449,7 @@
    "s": "weed/s3api/auth_credentials.go",
    "t": "weed/s3api/s3err/",
    "r": "references",
-   "w": 18,
+   "w": 19,
    "via": [
     "IdentityAccessManagement \u2192 ErrorCode",
     ".authenticateUnsigned() \u2192 ErrorCode",
@@ -5210,6 +5476,15 @@
    "w": 1,
    "via": [
     ".onIamConfigChange() \u2192 .scheduleReload()"
+   ]
+  },
+  {
+   "s": "weed/s3api/auth_credentials_subscribe.go",
+   "t": "weed/s3api/auth_revoked_requests.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".onBucketMetadataChange() \u2192 .revalidateBucketInFlight()"
    ]
   },
   {
@@ -5254,8 +5529,9 @@
    "s": "weed/s3api/auth_credentials_subscribe.go",
    "t": "weed/s3api/s3api_bucket_policy_handlers.go",
    "r": "calls",
-   "w": 1,
+   "w": 2,
    "via": [
+    ".onBucketMetadataChange() \u2192 bucketPolicyMirrorOps()",
     ".onBucketMetadataChange() \u2192 .mirrorBucketPolicyToIAM()"
    ]
   },
@@ -5276,6 +5552,70 @@
    "via": [
     ".ValidateTrustPolicyForPrincipal() \u2192 .ValidateTrustPolicyForPrincipal()"
    ]
+  },
+  {
+   "s": "weed/s3api/auth_revoked_requests.go",
+   "t": "weed/s3api/auth_credentials.go",
+   "r": "calls",
+   "w": 5,
+   "via": [
+    ".identitySource() \u2192 extractSessionToken()",
+    ".currentIdentity() \u2192 .lookupByAccessKey()",
+    ".currentIdentity() \u2192 .authenticateUnsigned()",
+    ".currentIdentity() \u2192 .lookupByIdentityName()"
+   ]
+  },
+  {
+   "s": "weed/s3api/auth_revoked_requests.go",
+   "t": "weed/s3api/auth_credentials.go",
+   "r": "references",
+   "w": 5,
+   "via": [
+    "inFlightRequest \u2192 Identity",
+    ".abortWhenRevoked() \u2192 Identity",
+    ".identitySource() \u2192 Identity",
+    ".identitySource() \u2192 Credential"
+   ]
+  },
+  {
+   "s": "weed/s3api/auth_revoked_requests.go",
+   "t": "weed/s3api/policy_engine/",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".abortWhenRevoked() \u2192 WithRequestTime()"
+   ]
+  },
+  {
+   "s": "weed/s3api/auth_revoked_requests.go",
+   "t": "weed/s3api/policy_engine/",
+   "r": "imports_from",
+   "w": 6,
+   "via": []
+  },
+  {
+   "s": "weed/s3api/auth_revoked_requests.go",
+   "t": "weed/s3api/s3_constants/",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".abortWhenRevoked() \u2192 GetBucketAndObject()",
+    ".identitySource() \u2192 GetAccessKeyIdFromContext()"
+   ]
+  },
+  {
+   "s": "weed/s3api/auth_revoked_requests.go",
+   "t": "weed/s3api/s3_constants/",
+   "r": "imports_from",
+   "w": 13,
+   "via": []
+  },
+  {
+   "s": "weed/s3api/auth_revoked_requests.go",
+   "t": "weed/s3api/s3err/",
+   "r": "imports_from",
+   "w": 4,
+   "via": []
   },
   {
    "s": "weed/s3api/auth_signature_v2.go",
@@ -5392,13 +5732,22 @@
   },
   {
    "s": "weed/s3api/auth_signature_v4.go",
+   "t": "weed/s3api/fips140_only.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".verifyV4Signature() \u2192 refuseFips140ShortSecret()",
+    ".doesPolicySignatureV4Match() \u2192 refuseFips140ShortSecret()"
+   ]
+  },
+  {
+   "s": "weed/s3api/auth_signature_v4.go",
    "t": "weed/s3api/request_body.go",
    "r": "calls",
-   "w": 3,
+   "w": 2,
    "via": [
     ".reqSignatureV4Verify() \u2192 bindSignedPayload()",
-    "streamHashRequestBody() \u2192 readRequestBody()",
-    ".verifyV4Signature() \u2192 .verify()"
+    "streamHashRequestBody() \u2192 readRequestBody()"
    ]
   },
   {
@@ -5457,6 +5806,15 @@
    "w": 1,
    "via": [
     "bucketFromVirtualHost() \u2192 classifyDomainNames()"
+   ]
+  },
+  {
+   "s": "weed/s3api/auth_signature_v4.go",
+   "t": "weed/s3api/s3err/",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".verifyV4Signature() \u2192 RemoteIP()"
    ]
   },
   {
@@ -6105,9 +6463,10 @@
    "s": "weed/s3api/filer_multipart.go",
    "t": "weed/s3api/s3api_object_handlers_put.go",
    "r": "embeds",
-   "w": 1,
+   "w": 2,
    "via": [
-    "CompleteMultipartUploadResult \u2192 ChecksumResult"
+    "CompleteMultipartUploadResult \u2192 ChecksumResult",
+    "ListPartsPart \u2192 ChecksumResult"
    ]
   },
   {
@@ -6382,6 +6741,32 @@
    "via": [
     ".setTags() \u2192 .withWriteOwnerFilerClient()",
     ".rmTags() \u2192 .withWriteOwnerFilerClient()"
+   ]
+  },
+  {
+   "s": "weed/s3api/fips140_only.go",
+   "t": "weed/s3api/auth_credentials.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "refuseFips140ShortSecret() \u2192 Identity",
+    "refuseFips140ShortSecret() \u2192 Credential"
+   ]
+  },
+  {
+   "s": "weed/s3api/fips140_only.go",
+   "t": "weed/s3api/s3err/",
+   "r": "imports_from",
+   "w": 4,
+   "via": []
+  },
+  {
+   "s": "weed/s3api/fips140_only.go",
+   "t": "weed/s3api/s3err/",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "refuseFips140ShortSecret() \u2192 ErrorCode"
    ]
   },
   {
@@ -8038,7 +8423,7 @@
    "s": "weed/s3api/s3_objectlock/",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 10,
+   "w": 11,
    "via": [
     "EntryHasActiveLock() \u2192 Entry",
     "HasObjectsWithActiveLocks() \u2192 SeaweedFilerClient",
@@ -8898,6 +9283,15 @@
   },
   {
    "s": "weed/s3api/s3api_bucket_handlers.go",
+   "t": "weed/s3api/auth_revoked_requests.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".DeleteBucketHandler() \u2192 .untrackInFlight()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_bucket_handlers.go",
    "t": "weed/s3api/bucket_paths.go",
    "r": "calls",
    "w": 3,
@@ -9620,6 +10014,16 @@
   },
   {
    "s": "weed/s3api/s3api_bucket_policy_handlers.go",
+   "t": "weed/s3api/auth_revoked_requests.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".PutBucketPolicyHandler() \u2192 .untrackInFlight()",
+    ".DeleteBucketPolicyHandler() \u2192 .untrackInFlight()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_bucket_policy_handlers.go",
    "t": "weed/s3api/bucket_paths.go",
    "r": "calls",
    "w": 6,
@@ -10033,6 +10437,26 @@
   },
   {
    "s": "weed/s3api/s3api_circuit_breaker.go",
+   "t": "weed/s3api/s3api_object_handlers_put.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".uploadCharge() \u2192 .uploadChunkSize()",
+    ".limit() \u2192 .uploadChunkSize()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_circuit_breaker.go",
+   "t": "weed/s3api/s3api_put_object_helper.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    "declaredUploadSize() \u2192 isAwsChunkedUpload()",
+    "declaredUploadSize() \u2192 decodedContentLength()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_circuit_breaker.go",
    "t": "weed/s3api/s3api_server.go",
    "r": "references",
    "w": 2,
@@ -10067,6 +10491,40 @@
     ".limit() \u2192 ErrorCode",
     ".loadCounterAndCompare() \u2192 ErrorCode",
     ".loadCounterAndCompare() \u2192 ErrorCode"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_content_location.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "copiedChunkContentLocation() \u2192 FileChunk"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_content_location.go",
+   "t": "weed/s3api/s3_constants/",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".objectContentLocation() \u2192 GetBucketAndObject()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_content_location.go",
+   "t": "weed/s3api/s3_constants/",
+   "r": "imports_from",
+   "w": 13,
+   "via": []
+  },
+  {
+   "s": "weed/s3api/s3api_content_location.go",
+   "t": "weed/s3api/s3api_object_handlers.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".objectContentLocation() \u2192 .toFilerPath()"
    ]
   },
   {
@@ -10193,6 +10651,24 @@
   },
   {
    "s": "weed/s3api/s3api_directory_marker.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".checkDirectoryMarker() \u2192 Entry"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_directory_marker.go",
+   "t": "weed/pb/filer_pb/filer_pb_helper.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".deleteDirectoryMarker() \u2192 LookupEntry()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_directory_marker.go",
    "t": "weed/s3api/bucket_paths.go",
    "r": "calls",
    "w": 1,
@@ -10218,20 +10694,11 @@
   },
   {
    "s": "weed/s3api/s3api_directory_marker.go",
-   "t": "weed/s3api/s3api_handlers.go",
-   "r": "calls",
-   "w": 1,
-   "via": [
-    ".deleteDirectoryMarker() \u2192 .WithFilerClient()"
-   ]
-  },
-  {
-   "s": "weed/s3api/s3api_directory_marker.go",
    "t": "weed/s3api/s3api_object_anonymous_read.go",
    "r": "calls",
    "w": 1,
    "via": [
-    ".deleteDirectoryMarker() \u2192 .isVersionFileKey()"
+    ".checkDirectoryMarker() \u2192 .isVersionFileKey()"
    ]
   },
   {
@@ -10247,22 +10714,34 @@
    "s": "weed/s3api/s3api_directory_marker.go",
    "t": "weed/s3api/s3api_object_retention.go",
    "r": "calls",
-   "w": 3,
+   "w": 4,
    "via": [
     ".deleteDirectoryMarker() \u2192 .evaluateGovernanceBypassRequest()",
     ".deleteDirectoryMarker() \u2192 .enforceObjectLockOnEntry()",
-    ".deleteDirectoryMarker() \u2192 .enforceObjectLockProtections()"
+    ".deleteDirectoryMarker() \u2192 .enforceObjectLockProtections()",
+    ".checkDirectoryMarker() \u2192 .enforceObjectLockOnEntry()"
    ]
   },
   {
    "s": "weed/s3api/s3api_directory_marker.go",
    "t": "weed/s3api/s3api_object_routed_read.go",
    "r": "calls",
-   "w": 3,
+   "w": 6,
    "via": [
     ".deleteDirectoryMarker() \u2192 .getObjectEntryRoutedByKey()",
-    ".deleteDirectoryMarker() \u2192 .getObjectScopedEntryRoutedByKey()",
-    ".deleteDirectoryMarker() \u2192 .listObjectScopedEntriesRoutedByKey()"
+    ".deleteDirectoryMarker() \u2192 .priorWriteOwner()",
+    ".deleteDirectoryMarker() \u2192 .routedProbeContext()",
+    ".deleteDirectoryMarker() \u2192 .lookupEntryOnFiler()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_directory_marker.go",
+   "t": "weed/s3api/s3api_object_routed_write.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".deleteDirectoryMarker() \u2192 .routableWriteOwner()",
+    ".deleteDirectoryMarker() \u2192 .withWriteOwnerFilerClient()"
    ]
   },
   {
@@ -10276,9 +10755,10 @@
    "s": "weed/s3api/s3api_directory_marker.go",
    "t": "weed/s3api/s3err/",
    "r": "references",
-   "w": 1,
+   "w": 2,
    "via": [
-    ".deleteDirectoryMarker() \u2192 ErrorCode"
+    ".deleteDirectoryMarker() \u2192 ErrorCode",
+    ".checkDirectoryMarker() \u2192 ErrorCode"
    ]
   },
   {
@@ -11320,12 +11800,12 @@
    "s": "weed/s3api/s3api_object_handlers.go",
    "t": "weed/s3api/stats.go",
    "r": "calls",
-   "w": 6,
+   "w": 10,
    "via": [
+    ".serveDirectoryContent() \u2192 BucketReadAborted()",
     ".streamFromVolumeServers() \u2192 BucketTrafficSent()",
-    ".streamFromVolumeServers() \u2192 TimeToFirstByte()",
-    ".serveObjectFromRemoteMount() \u2192 TimeToFirstByte()",
-    ".serveObjectFromRemoteMount() \u2192 BucketTrafficSent()"
+    ".streamFromVolumeServers() \u2192 BucketReadAborted()",
+    ".streamFromVolumeServers() \u2192 TimeToFirstByte()"
    ]
   },
   {
@@ -11855,6 +12335,18 @@
   },
   {
    "s": "weed/s3api/s3api_object_handlers_copy.go",
+   "t": "weed/s3api/s3api_content_location.go",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    ".copySingleChunk() \u2192 copiedChunkContentLocation()",
+    ".copySingleChunkForRange() \u2192 copiedChunkContentLocation()",
+    ".uploadTransformedChunkData() \u2192 contentLocationPairMap()",
+    "newChunkUploadOption() \u2192 contentLocationPairMap()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_copy.go",
    "t": "weed/s3api/s3api_copy_validation.go",
    "r": "calls",
    "w": 7,
@@ -12348,6 +12840,15 @@
    "via": [
     "canStreamCopyChunk() \u2192 FileChunk",
     ".streamCopyChunkRange() \u2192 AssignVolumeResponse"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_copy_stream.go",
+   "t": "weed/s3api/s3api_content_location.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".streamCopyChunkRange() \u2192 contentLocationPairMap()"
    ]
   },
   {
@@ -13572,9 +14073,10 @@
    "s": "weed/s3api/s3api_object_handlers_put.go",
    "t": "weed/filer/filechunks.go",
    "r": "calls",
-   "w": 2,
+   "w": 3,
    "via": [
     ".putToFiler() \u2192 ETag()",
+    "objectETag() \u2192 ETagOfInlineContent()",
     "objectETag() \u2192 ETagChunks()"
    ]
   },
@@ -13591,7 +14093,7 @@
    "s": "weed/s3api/s3api_object_handlers_put.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 25,
+   "w": 28,
    "via": [
     "putFinalize \u2192 ObjectMutation",
     "putFinalize \u2192 Entry",
@@ -13605,8 +14107,8 @@
    "r": "calls",
    "w": 2,
    "via": [
-    ".putToFiler() \u2192 AssignVolumeResponseError()",
-    "sameFileChunks() \u2192 ToFileIdObject()"
+    "sameFileChunks() \u2192 ToFileIdObject()",
+    ".assignUploadVolume() \u2192 AssignVolumeResponseError()"
    ]
   },
   {
@@ -13797,8 +14299,8 @@
    "w": 4,
    "via": [
     ".PutObjectHandler() \u2192 .getBucketConfig()",
-    ".PutObjectHandler() \u2192 .isObjectLockEnabled()",
     ".PutObjectHandler() \u2192 .getVersioningState()",
+    ".PutObjectHandler() \u2192 .isObjectLockEnabled()",
     ".applyBucketDefaultRetention() \u2192 .getBucketConfig()"
    ]
   },
@@ -13823,6 +14325,16 @@
   },
   {
    "s": "weed/s3api/s3api_object_handlers_put.go",
+   "t": "weed/s3api/s3api_content_location.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".newPutChunkedUploadOption() \u2192 contentLocationPairMap()",
+    ".newPutChunkedUploadOption() \u2192 .objectContentLocation()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_put.go",
    "t": "weed/s3api/s3api_copy_validation.go",
    "r": "calls",
    "w": 1,
@@ -13838,8 +14350,8 @@
    "via": [
     ".PutObjectHandler() \u2192 validateContentMd5()",
     ".PutObjectHandler() \u2192 writeSuccessResponseEmpty()",
-    ".putToFiler() \u2192 .WithFilerClient()",
-    ".putToFiler() \u2192 .withFilerClientFailover()"
+    ".putToFiler() \u2192 .withFilerClientFailover()",
+    ".putToFiler() \u2192 .withFilerClient()"
    ]
   },
   {
@@ -13976,9 +14488,11 @@
    "s": "weed/s3api/s3api_object_handlers_put.go",
    "t": "weed/s3api/s3api_put_object_helper.go",
    "r": "calls",
-   "w": 1,
+   "w": 3,
    "via": [
-    ".PutObjectHandler() \u2192 getRequestDataReader()"
+    ".PutObjectHandler() \u2192 getRequestDataReader()",
+    "directoryMarkerBodySize() \u2192 isAwsChunkedUpload()",
+    "directoryMarkerBodySize() \u2192 decodedContentLength()"
    ]
   },
   {
@@ -15261,19 +15775,9 @@
   },
   {
    "s": "weed/s3api/s3api_object_versioning.go",
-   "t": "weed/filer/persisted_log_cache.go",
-   "r": "calls",
-   "w": 2,
-   "via": [
-    ".deleteSpecificObjectVersion() \u2192 .lookup()",
-    "lookupVersionsEntryWithRetry() \u2192 .lookup()"
-   ]
-  },
-  {
-   "s": "weed/s3api/s3api_object_versioning.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 38,
+   "w": 40,
    "via": [
     "isDeleteMarkerEntry() \u2192 Entry",
     "setCachedListMetadata() \u2192 Entry",
@@ -15453,7 +15957,7 @@
    "s": "weed/s3api/s3api_object_versioning.go",
    "t": "weed/s3api/s3api_version_id.go",
    "r": "calls",
-   "w": 18,
+   "w": 19,
    "via": [
     ".createDeleteMarkerIf() \u2192 generateVersionId()",
     ".buildSortedCombinedList() \u2192 compareVersionIds()",
@@ -15730,7 +16234,7 @@
    "r": "calls",
    "w": 1,
    "via": [
-    "getRequestDataReader() \u2192 getRequestAuthType()"
+    "isAwsChunkedUpload() \u2192 getRequestAuthType()"
    ]
   },
   {
@@ -15814,6 +16318,15 @@
    "via": [
     "NewS3ApiServerWithStore() \u2192 .roleStoreDir()",
     "NewS3ApiServerWithStore() \u2192 .subscribeMetaEvents()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_server.go",
+   "t": "weed/s3api/auth_revoked_requests.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".recheckPolicyWithObjectEntry() \u2192 recordServedObjectEntry()"
    ]
   },
   {
@@ -16197,8 +16710,9 @@
    "s": "weed/s3api/s3api_server.go",
    "t": "weed/s3api/s3api_object_handlers.go",
    "r": "calls",
-   "w": 1,
+   "w": 2,
    "via": [
+    "NewS3ApiServerWithStore() \u2192 .resolveObjectEntry()",
     ".recheckTagConditionedPolicyWithLookup() \u2192 .resolveObjectEntry()"
    ]
   },
@@ -16862,8 +17376,9 @@
    "s": "weed/s3api/s3api_versioning_reconciler.go",
    "t": "weed/s3api/s3api_object_versioning.go",
    "r": "calls",
-   "w": 1,
+   "w": 2,
    "via": [
+    ".healVersionsPointer() \u2192 versionPointerGraceLeft()",
     ".healVersionsPointer() \u2192 .healStaleLatestVersionPointer()"
    ]
   },
@@ -17199,15 +17714,6 @@
     ".handleCreateTableBucket() \u2192 ValidateEncryptionConfiguration()",
     ".handleCreateTableBucket() \u2192 GetTableBucketPath()",
     ".handleCreateTableBucket() \u2192 IsTableBucketEntry()"
-   ]
-  },
-  {
-   "s": "weed/s3api/s3tables/handler_bucket_get_list_delete.go",
-   "t": "weed/pb/filer_pb/filer_pb_helper.go",
-   "r": "calls",
-   "w": 1,
-   "via": [
-    ".handleListTableBuckets() \u2192 LookupEntry()"
    ]
   },
   {
@@ -18332,7 +18838,7 @@
    "s": "weed/s3api/stats.go",
    "t": "weed/s3api/s3_constants/",
    "r": "calls",
-   "w": 6,
+   "w": 7,
    "via": [
     "track() \u2192 GetBucketAndObject()",
     "track() \u2192 EnsureIdentityHolder()",
@@ -18388,20 +18894,21 @@
    "s": "weed/server/filer_grpc_scope.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 8,
+   "w": 12,
    "via": [
     ".scopeFindEntry() \u2192 Entry",
-    ".checkClientEntry() \u2192 Entry",
-    ".checkCreate() \u2192 CreateEntryRequest",
-    ".checkUpdate() \u2192 UpdateEntryRequest"
+    "scopeEntryEqualRefusal() \u2192 WriteCondition",
+    "scopeNamesRemoteRenameSource() \u2192 WriteCondition",
+    "scopeHasEntryEqual() \u2192 WriteCondition"
    ]
   },
   {
    "s": "weed/server/filer_grpc_scope.go",
    "t": "weed/server/filer_grpc_scope_context.go",
    "r": "calls",
-   "w": 1,
+   "w": 2,
    "via": [
+    "scopeEntryEqualRefusal() \u2192 scopeKeepOnly()",
     ".unary() \u2192 .withWriteAuthority()"
    ]
   },
@@ -18412,6 +18919,15 @@
    "w": 1,
    "via": [
     ".checkClientEntry() \u2192 scopeWritesSharedHardLink()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_scope.go",
+   "t": "weed/server/filer_grpc_scope_redact.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".unary() \u2192 scopeRedactResponse()"
    ]
   },
   {
@@ -18522,6 +19038,18 @@
    ]
   },
   {
+   "s": "weed/server/filer_grpc_scope_redact.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 24,
+   "via": [
+    "scopeEntryNeedsRedaction() \u2192 Entry",
+    "redactScopeEntry() \u2192 Entry",
+    "redactScopeMetadataResponseInPlace() \u2192 SubscribeMetadataResponse",
+    "scopeRedactLookupResponse() \u2192 LookupDirectoryEntryResponse"
+   ]
+  },
+  {
    "s": "weed/server/filer_grpc_scope_retention.go",
    "t": "weed/filer/entry.go",
    "r": "references",
@@ -18534,8 +19062,9 @@
    "s": "weed/server/filer_grpc_scope_retention.go",
    "t": "weed/filer/filechunks.go",
    "r": "calls",
-   "w": 1,
+   "w": 2,
    "via": [
+    "scopeRetainsData() \u2192 ChunkIdentity()",
     "scopeCheckAppendState() \u2192 TotalSize()"
    ]
   },
@@ -18555,9 +19084,8 @@
    "s": "weed/server/filer_grpc_scope_retention.go",
    "t": "weed/server/filer_grpc_scope.go",
    "r": "calls",
-   "w": 2,
+   "w": 1,
    "via": [
-    "scopeRetainsData() \u2192 .proven()",
     "checkScopeRetainedData() \u2192 scopeExpiredError()"
    ]
   },
@@ -18674,6 +19202,66 @@
    ]
   },
   {
+   "s": "weed/server/filer_grpc_scope_stream.go",
+   "t": "weed/server/filer_grpc_scope_redact.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".SendMsg() \u2192 scopeRedactResponse()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_scope_stream.go",
+   "t": "weed/server/filer_grpc_scope_subscription.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".stream() \u2192 .checkSubscribe()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_scope_subscription.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 5,
+   "via": [
+    ".checkSubscribe() \u2192 SubscribeMetadataRequest",
+    ".filterEvent() \u2192 SubscribeMetadataResponse",
+    ".filterEvent() \u2192 SubscribeMetadataResponse",
+    ".filterSubscriptionEvent() \u2192 SubscribeMetadataResponse"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_scope_subscription.go",
+   "t": "weed/pb/filer_pb/filer_pb_helper.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".filterSubscriptionEvent() \u2192 MetadataEventTargetDirectory()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_scope_subscription.go",
+   "t": "weed/server/filer_grpc_scope.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".filterSubscriptionEvent() \u2192 isScopeFilerConf()",
+    ".checkSubscribe() \u2192 .deny()",
+    ".checkSubscribe() \u2192 .checkPath()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_scope_subscription.go",
+   "t": "weed/server/filer_grpc_scope_rules.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".filterSubscriptionEvent() \u2192 scopeFullPath()",
+    ".filterSubscriptionEvent() \u2192 scopePathAllowed()"
+   ]
+  },
+  {
    "s": "weed/server/filer_grpc_scope_worm.go",
    "t": "weed/server/filer_grpc_scope_context.go",
    "r": "calls",
@@ -18698,7 +19286,7 @@
    "s": "weed/server/filer_grpc_server.go",
    "t": "weed/filer/entry.go",
    "r": "references",
-   "w": 6,
+   "w": 9,
    "via": [
     ".fencedFindEntry() \u2192 Entry",
     ".latestVersionedConditionEntry() \u2192 Entry",
@@ -18719,9 +19307,10 @@
    "s": "weed/server/filer_grpc_server.go",
    "t": "weed/filer/filechunk_manifest.go",
    "r": "calls",
-   "w": 2,
+   "w": 3,
    "via": [
     ".cleanupChunks() \u2192 SeparateManifestChunks()",
+    "mayReuseManifests() \u2192 HasChunkManifest()",
     "maybeManifestizeChunks() \u2192 MaybeManifestize()"
    ]
   },
@@ -18736,23 +19325,33 @@
   },
   {
    "s": "weed/server/filer_grpc_server.go",
+   "t": "weed/filer/filechunk_manifest_reuse.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".cleanupChunks() \u2192 ReuseStoredManifests()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server.go",
    "t": "weed/filer/filechunks.go",
    "r": "calls",
-   "w": 6,
+   "w": 5,
    "via": [
     ".ListEntries() \u2192 FileSize()",
     ".updateEntry() \u2192 DoMinusChunks()",
-    ".cleanupChunks() \u2192 MinusChunks()",
-    ".cleanupChunks() \u2192 CompactFileChunks()"
+    ".cleanupChunks() \u2192 CompactFileChunks()",
+    ".cleanupChunks() \u2192 MinusChunks()"
    ]
   },
   {
    "s": "weed/server/filer_grpc_server.go",
    "t": "weed/filer/filer.go",
    "r": "calls",
-   "w": 1,
+   "w": 2,
    "via": [
-    ".CreateEntry() \u2192 WithSyncWrite()"
+    ".CreateEntry() \u2192 WithSyncWrite()",
+    ".updateEntry() \u2192 .findEntry()"
    ]
   },
   {
@@ -18780,7 +19379,7 @@
    "s": "weed/server/filer_grpc_server.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 44,
+   "w": 47,
    "via": [
     ".LookupDirectoryEntry() \u2192 LookupDirectoryEntryRequest",
     ".LookupDirectoryEntry() \u2192 LookupDirectoryEntryResponse",
@@ -18797,14 +19396,44 @@
   },
   {
    "s": "weed/server/filer_grpc_server.go",
+   "t": "weed/server/filer_grpc_forward_auth.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".CreateEntry() \u2192 withCallerAuthContext()",
+    ".ObjectTransaction() \u2192 withCallerAuthContext()",
+    ".UpdateEntry() \u2192 withCallerAuthContext()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server.go",
+   "t": "weed/server/filer_grpc_peer.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".AppendToEntry() \u2192 .newLockClient()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server.go",
+   "t": "weed/server/filer_grpc_scope.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".CreateEntry() \u2192 scopeEntryEqualRefusal()",
+    ".updateEntry() \u2192 scopeEntryEqualRefusal()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server.go",
    "t": "weed/server/filer_grpc_scope_context.go",
    "r": "calls",
-   "w": 6,
+   "w": 7,
    "via": [
     ".CreateEntry() \u2192 scopeKeepOnly()",
     ".UpdateEntry() \u2192 scopeKeepOnly()",
-    ".AppendToEntry() \u2192 scopeKeepOnly()",
-    "maybeManifestizeChunks() \u2192 scopeKeepOnly()"
+    "mayReuseManifests() \u2192 scopeKeepOnly()",
+    ".AppendToEntry() \u2192 scopeKeepOnly()"
    ]
   },
   {
@@ -18867,12 +19496,21 @@
    "s": "weed/server/filer_grpc_server.go",
    "t": "weed/server/filer_grpc_server_route.go",
    "r": "calls",
-   "w": 12,
+   "w": 13,
    "via": [
     ".CreateEntry() \u2192 entryRouteKey()",
     ".ObjectTransaction() \u2192 isNotWriteOwner()",
     ".UpdateEntry() \u2192 entryRouteKey()",
     ".DeleteEntry() \u2192 entryRouteKey()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server.go",
+   "t": "weed/server/filer_grpc_server_sub_meta.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".listSnapshotTsNs() \u2192 resolveAggReadHoldTsNs()"
    ]
   },
   {
@@ -18888,6 +19526,15 @@
    ]
   },
   {
+   "s": "weed/server/filer_grpc_server_admin.go",
+   "t": "weed/server/filer_grpc_forward_auth.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".Ping() \u2192 withCallerAuthContext()"
+   ]
+  },
+  {
    "s": "weed/server/filer_grpc_server_batch_lookup.go",
    "t": "weed/filer/filechunk_manifest.go",
    "r": "calls",
@@ -18895,6 +19542,15 @@
    "via": [
     "resolveFidsBehindManifests() \u2192 HasChunkManifest()",
     "resolveFidsBehindManifests() \u2192 ResolveChunkManifest()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_batch_lookup.go",
+   "t": "weed/filer/filer.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "lookupDirectoryEntries() \u2192 .findEntry()"
    ]
   },
   {
@@ -18962,8 +19618,9 @@
    "s": "weed/server/filer_grpc_server_condition.go",
    "t": "weed/filer/filechunks.go",
    "r": "calls",
-   "w": 1,
+   "w": 2,
    "via": [
+    "storedEntryETag() \u2192 ETagOfInlineContent()",
     "storedEntryETag() \u2192 ETagChunks()"
    ]
   },
@@ -19008,6 +19665,26 @@
   },
   {
    "s": "weed/server/filer_grpc_server_dlm.go",
+   "t": "weed/server/filer_grpc_forward_auth.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".DistributedLock() \u2192 withCallerAuthContext()",
+    ".DistributedUnlock() \u2192 withCallerAuthContext()",
+    ".FindLockOwner() \u2192 withCallerAuthContext()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_dlm.go",
+   "t": "weed/server/filer_grpc_peer.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".SetupDlmReplication() \u2192 .peerContext()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_dlm.go",
    "t": "weed/server/filer_grpc_server_route.go",
    "r": "calls",
    "w": 3,
@@ -19045,12 +19722,48 @@
    "s": "weed/server/filer_grpc_server_posix_lock.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 5,
+   "w": 6,
    "via": [
     ".PosixLock() \u2192 PosixLockRequest",
     ".PosixLock() \u2192 PosixLockResponse",
-    ".posixCoolingOrWarmup() \u2192 PosixLockRange",
-    "posixRangeFromPb() \u2192 PosixLockRange"
+    "checkScopedPosixLockRanges() \u2192 PosixLockRequest",
+    ".posixCoolingOrWarmup() \u2192 PosixLockRange"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_posix_lock.go",
+   "t": "weed/server/filer_grpc_forward_auth.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".PosixLock() \u2192 withCallerAuthContext()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_posix_lock.go",
+   "t": "weed/server/filer_grpc_peer.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".posixCoolingOrWarmup() \u2192 .peerContext()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_posix_lock.go",
+   "t": "weed/server/filer_grpc_scope_context.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".PosixLock() \u2192 scopeKeepOnly()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_posix_lock.go",
+   "t": "weed/server/filer_grpc_scope_rules.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "scopeGrantFingerprint() \u2192 scopeGrant"
    ]
   },
   {
@@ -19215,12 +19928,30 @@
   },
   {
    "s": "weed/server/filer_grpc_server_rename.go",
+   "t": "weed/filer/filerstore_hardlink.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".moveSelfEntry() \u2192 WithMovedLink()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_rename.go",
    "t": "weed/filer/metadata_event_context.go",
    "r": "calls",
    "w": 2,
    "via": [
     ".moveSelfEntry() \u2192 WithSuppressedMetadataEvents()",
     ".moveSelfEntry() \u2192 WithCreatedParents()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_rename.go",
+   "t": "weed/filer/metadata_event_sink.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".finishRename() \u2192 WithMetadataEventSink()"
    ]
   },
   {
@@ -19236,7 +19967,7 @@
    "s": "weed/server/filer_grpc_server_rename.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 14,
+   "w": 16,
    "via": [
     ".AtomicRenameEntry() \u2192 AtomicRenameEntryRequest",
     ".AtomicRenameEntry() \u2192 AtomicRenameEntryResponse",
@@ -19257,8 +19988,9 @@
    "s": "weed/server/filer_grpc_server_rename.go",
    "t": "weed/server/filer_grpc_scope_context.go",
    "r": "calls",
-   "w": 2,
+   "w": 3,
    "via": [
+    ".AtomicRenameEntry() \u2192 scopeKeepOnly()",
     ".StreamRenameEntry() \u2192 scopeKeepOnly()",
     ".StreamRenameEntry() \u2192 withScopeKeepOnly()"
    ]
@@ -19276,6 +20008,30 @@
    ]
   },
   {
+   "s": "weed/server/filer_grpc_server_rename.go",
+   "t": "weed/server/filer_grpc_server_route.go",
+   "r": "calls",
+   "w": 8,
+   "via": [
+    ".AtomicRenameEntry() \u2192 entryRouteKey()",
+    ".StreamRenameEntry() \u2192 entryRouteKey()",
+    ".AtomicRenameEntry() \u2192 .checkForwardedWrite()",
+    ".AtomicRenameEntry() \u2192 .ownerKeepsOwnStore()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_route.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 6,
+   "via": [
+    ".forwardDeleteEntry() \u2192 DeleteEntryRequest",
+    ".forwardDeleteEntry() \u2192 DeleteEntryResponse",
+    ".forwardAtomicRenameEntry() \u2192 AtomicRenameEntryRequest",
+    ".forwardAtomicRenameEntry() \u2192 AtomicRenameEntryResponse"
+   ]
+  },
+  {
    "s": "weed/server/filer_grpc_server_route.go",
    "t": "weed/s3api/s3_constants/",
    "r": "imports_from",
@@ -19284,11 +20040,22 @@
   },
   {
    "s": "weed/server/filer_grpc_server_route.go",
-   "t": "weed/server/filer_grpc_server_sub_meta_scope.go",
+   "t": "weed/server/filer_grpc_forward_auth.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".forwardDeleteEntry() \u2192 withCallerAuthContext()",
+    ".forwardAtomicRenameEntry() \u2192 withCallerAuthContext()",
+    ".forwardStreamRenameEntry() \u2192 withCallerAuthContext()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_route.go",
+   "t": "weed/server/filer_grpc_scope_context.go",
    "r": "calls",
    "w": 1,
    "via": [
-    ".forwardToWriteOwner() \u2192 .send()"
+    ".forwardDeleteEntry() \u2192 scopeKeepOnly()"
    ]
   },
   {
@@ -19353,6 +20120,15 @@
   },
   {
    "s": "weed/server/filer_grpc_server_sub_meta.go",
+   "t": "weed/filer/metadata_event_context.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".SubscribeMetadata() \u2192 WithPeerLogFiles()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_sub_meta.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
    "w": 22,
@@ -19389,12 +20165,12 @@
    "s": "weed/server/filer_grpc_server_sub_meta.go",
    "t": "weed/server/filer_grpc_server_sub_meta_scope.go",
    "r": "calls",
-   "w": 7,
+   "w": 6,
    "via": [
-    ".sendLoop() \u2192 .send()",
     ".SubscribeMetadata() \u2192 newScopedMetadataStream()",
     ".SubscribeLocalMetadata() \u2192 newScopedMetadataStream()",
-    ".SubscribeMetadata() \u2192 .metadataSubscriptionScope()"
+    ".SubscribeMetadata() \u2192 .metadataSubscriptionScope()",
+    ".SubscribeMetadata() \u2192 .unusedClientId()"
    ]
   },
   {
@@ -19428,6 +20204,42 @@
     "metadataEventInScope() \u2192 IsEmpty()",
     "metadataEventInScope() \u2192 MetadataEventSourceFullPath()",
     "metadataEventInScope() \u2192 MetadataEventTargetFullPath()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_sub_meta_scope.go",
+   "t": "weed/server/filer_grpc_scope.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".metadataSubscriptionScope() \u2192 scopeExpiredError()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_sub_meta_scope.go",
+   "t": "weed/server/filer_grpc_scope.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "scopedMetadataStream \u2192 scope"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_sub_meta_scope.go",
+   "t": "weed/server/filer_grpc_scope_redact.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".send() \u2192 scopeRedactMetadataResponse()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_sub_meta_scope.go",
+   "t": "weed/server/filer_grpc_scope_subscription.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".send() \u2192 .filterEvent()"
    ]
   },
   {
@@ -19471,30 +20283,12 @@
    ]
   },
   {
-   "s": "weed/server/filer_grpc_server_traverse_meta.go",
-   "t": "weed/server/filer_grpc_server_sub_meta_scope.go",
-   "r": "calls",
-   "w": 1,
-   "via": [
-    ".TraverseBfsMetadata() \u2192 .send()"
-   ]
-  },
-  {
    "s": "weed/worker/tasks/iceberg/",
    "t": "weed/filer/filechunks.go",
    "r": "calls",
    "w": 1,
    "via": [
     "metadataEntrySize() \u2192 FileSize()"
-   ]
-  },
-  {
-   "s": "weed/worker/tasks/iceberg/",
-   "t": "weed/filer/meta_replay.go",
-   "r": "calls",
-   "w": 1,
-   "via": [
-    "splitOrderedBin() \u2192 .flush()"
    ]
   },
   {
@@ -19537,6 +20331,15 @@
    "w": 1,
    "via": [
     "deleteFilerFile() \u2192 DoRemove()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/",
+   "t": "weed/pb/filer_pb/filer_digest.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "uploadFilerChunks() \u2192 ReadFilerDigest()"
    ]
   },
   {

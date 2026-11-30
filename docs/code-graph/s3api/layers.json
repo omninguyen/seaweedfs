@@ -271,5 +271,16 @@
  "weed/server/filer_grpc_scope_rules.go": 13,
  "weed/server/filer_grpc_scope_sse.go": 13,
  "weed/server/filer_grpc_scope_stream.go": 13,
- "weed/server/filer_grpc_scope_worm.go": 13
+ "weed/server/filer_grpc_scope_worm.go": 13,
+ "weed/filer/filechunk_manifest_reuse.go": 16,
+ "weed/filer/filer_expired_entry.go": 14,
+ "weed/filer/grpc_peer.go": 17,
+ "weed/pb/filer_pb/filer_digest.go": 12,
+ "weed/s3api/auth_revoked_requests.go": 2,
+ "weed/s3api/s3api_content_location.go": 6,
+ "weed/server/filer_grpc_forward_auth.go": 13,
+ "weed/server/filer_grpc_metrics.go": 13,
+ "weed/server/filer_grpc_peer.go": 13,
+ "weed/server/filer_grpc_scope_redact.go": 13,
+ "weed/server/filer_grpc_scope_subscription.go": 13
 }

@@ -10,7 +10,7 @@ FILE_PKGS = ('s3tables/', 'iceberg/', 'lance/', 's3vectors/')     # graphed file
 COLLAPSED_EXTRA = ('weed/worker/tasks/iceberg/', 'weed/filer/abstract_sql/')  # outside s3api, one node
 # Filer files graphed one node per file (lanes 12-19).
 FILER_FILE_DIRS = ('weed/filer/', 'weed/filer/empty_folder_cleanup/', 'weed/pb/filer_pb/')
-FILER_SERVER_PREFIXES = ('weed/server/filer_grpc_server', 'weed/server/filer_grpc_scope')
+FILER_SERVER_PREFIXES = ('weed/server/filer_grpc_',)
 # Code generated from weed/pb/filer.proto: one node, named after its source.
 GENERATED = {'weed/pb/filer_pb/filer.pb.go', 'weed/pb/filer_pb/filer_grpc.pb.go',
              'weed/pb/filer_pb/filer_vtproto.pb.go'}
@@ -42,6 +42,41 @@ NAME_COLLISIONS = {
     # a closure named load, local to checkClientEntry, not signedPayloadBody.load
     ('weed/server/filer_grpc_scope.go', '.checkClientEntry()',
      'weed/s3api/request_body.go', '.load()'),
+    # func-typed parameters named write and store in the hard link wrapper
+    # (#13006), not copyKeepAlive.write or persistedLogCache.store
+    ('weed/filer/filerstore_hardlink.go', '.writeWithHardLink()',
+     'weed/s3api/s3api_object_handlers_copy_keepalive.go', '.write()'),
+    ('weed/filer/filerstore_hardlink.go', '.storeCountedName()',
+     'weed/s3api/s3api_object_handlers_copy_keepalive.go', '.write()'),
+    ('weed/filer/filerstore_hardlink.go', '.changeLinkRecord()',
+     'weed/filer/persisted_log_cache.go', '.store()'),
+    ('weed/filer/filerstore_hardlink.go', '.lockLinkRecord()',
+     'weed/filer/persisted_log_cache.go', '.store()'),
+    # local closures or func-typed parameters that share a method's name,
+    # found at df59c81a by matching every INFERRED call against the caller's
+    # own declarations; each was read in the caller
+    ('weed/filer/filer_delete_entry.go', '.bucketCollection()',
+     'weed/filer/filechunk_manifest.go', '.resolve()'),           # resolve :=
+    ('weed/filer/filer_deletion_persist.go', '.writeDeletionLedger()',
+     'weed/filer/meta_replay.go', '.flush()'),                    # flush :=
+    ('weed/filer/persisted_log_cache.go', '.loadGuarded()',
+     'weed/s3api/request_body.go', '.load()'),                    # parameter load
+    ('weed/s3api/auth_signature_v4.go', '.verifyV4Signature()',
+     'weed/s3api/request_body.go', '.verify()'),                  # verify :=
+    ('weed/s3api/s3api_object_versioning.go', '.deleteSpecificObjectVersion()',
+     'weed/filer/persisted_log_cache.go', '.lookup()'),           # lookup :=
+    ('weed/s3api/s3api_object_versioning.go', 'lookupVersionsEntryWithRetry()',
+     'weed/filer/persisted_log_cache.go', '.lookup()'),           # parameter lookup
+    ('weed/server/filer_grpc_scope_retention.go', 'scopeRetainsData()',
+     'weed/server/filer_grpc_scope.go', '.proven()'),             # parameter proven
+    ('weed/server/filer_grpc_server_route.go', '.forwardToWriteOwner()',
+     'weed/server/filer_grpc_server_sub_meta_scope.go', '.send()'),  # parameter send
+    ('weed/server/filer_grpc_server_sub_meta.go', '.sendLoop()',
+     'weed/server/filer_grpc_server_sub_meta_scope.go', '.send()'),  # send :=
+    ('weed/server/filer_grpc_server_traverse_meta.go', '.TraverseBfsMetadata()',
+     'weed/server/filer_grpc_server_sub_meta_scope.go', '.send()'),  # send :=
+    ('weed/worker/tasks/iceberg/compact_order.go', 'splitOrderedBin()',
+     'weed/filer/meta_replay.go', '.flush()'),                    # flush :=
 }
 # Types defined outside the graphed files. graphify pins such a type to the
 # first input file that mentions it, so a reference to it would point at a file
