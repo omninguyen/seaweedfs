@@ -1937,7 +1937,7 @@
   "gotchas": [
    "Detection đọc table entry thô, nên các record mà một thao tác s3tables đã ẩn (một create chưa xong) hoặc đã claim (một delete hay rename đang diễn ra) được đề xuất và xử lý như mọi record khác.",
    "updateTableMetadataXattr, persistPlanningIndex và recordJobStatus không bao giờ kiểm tra ExtendedKeyDeleting, nên chúng ghi vào các record mà một rename hay delete đã claim (xem issue note).",
-   "Một commit thất bại vì bất kỳ lý do nào khác version conflict sẽ xoá metadata file nó vừa ghi, kể cả khi lần cập nhật record có thể đã được áp.",
+   "Từ #13256, một commit mà UpdateEntry không có câu trả lời (errCommitOutcomeUnknown) giữ lại metadata file và các file đã ghi cho orphan removal quyết định, vì filer có thể đã áp lần ghi đó; conflict và các lỗi xác định khác vẫn xoá chúng.",
    "Node bị thu gọn: compaction, viết lại delete, row lineage và xử lý geometry nằm trong ~20 file không được vẽ riêng."
   ],
   "if_broken": "File nhỏ và snapshot tích tụ, dung lượng không được thu hồi, hoặc một maintenance commit làm hỏng table hay làm nó kẹt với các bên ghi catalog.",
