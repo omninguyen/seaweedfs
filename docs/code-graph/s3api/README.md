@@ -143,7 +143,7 @@ Run these from the repository root:
 python3 docs/code-graph/s3api/tools/extract.py <graphify-cache-dir> <ast-raw.json>
 ```
 
-`extract.py` needs graphify installed, and it hardcodes `REPO = /home/user/seaweedfs`; change that line when you run it from another checkout. Run it without `-I`, because it imports the installed `graphify` module. Its seed lists (`NEIGH`, `FILE_PKGS`, `EXTRA_NEIGH`, `FILER_FILE_DIRS`, `FILER_COLLAPSED`, `FILER_SERVER_GLOBS`) and `arrange.py`'s `FILE_PKGS` / `COLLAPSED_EXTRA` / `FILER_FILE_DIRS` / `FILER_SERVER_PREFIXES` / `GENERATED` must agree.
+`extract.py` needs graphify 0.9.100 (`pip install graphifyy==0.9.100`) and refuses any other release: later releases extract more edges from the same code (file-level type references from 0.9.101, Go dispatch edges from 0.9.102). It hardcodes `REPO = /home/user/seaweedfs`; change that line when you run it from another checkout. Run it without `-I`, because it imports the installed `graphify` module. Its seed lists (`NEIGH`, `FILE_PKGS`, `WORKER_FILE_DIRS`, `FILER_FILE_DIRS`, `FILER_COLLAPSED`, `FILER_SERVER_GLOBS`) and `arrange.py`'s `FILE_PKGS` / `COLLAPSED_EXTRA` / `WORKER_FILE_DIRS` / `FILER_FILE_DIRS` / `FILER_SERVER_PREFIXES` / `GENERATED` must agree.
 
 ```bash
 python3 -I docs/code-graph/s3api/tools/arrange.py <ast-raw.json> docs/code-graph/s3api/layers.json docs/code-graph/s3api/data.json

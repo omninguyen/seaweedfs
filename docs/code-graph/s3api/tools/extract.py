@@ -1,6 +1,13 @@
-import sys, json
+import sys, json, importlib.metadata
 from pathlib import Path
 import graphify
+# data.json was extracted with this graphify release. Later releases extract
+# more edges from the same code (file-level type references from 0.9.101, Go
+# dispatch edges from 0.9.102), so another release would change the graph
+# without any change to the code.
+GRAPHIFY_VERSION = '0.9.100'
+if importlib.metadata.version('graphifyy') != GRAPHIFY_VERSION:
+    sys.exit(f'extract.py needs graphifyy {GRAPHIFY_VERSION}: pip install graphifyy=={GRAPHIFY_VERSION}')
 REPO = Path('/home/user/seaweedfs')
 S3 = REPO / 'weed/s3api'
 NEIGH = ['s3err','s3_constants','policy_engine','s3lifecycle','lifecycle_xml','s3bucket','cors','s3lifecycle/scheduler','s3_objectlock','policy','s3notification']
