@@ -306,14 +306,14 @@ function renderPanel(n,outs,ins){
   h+=`<div class="p-file" style="margin-top:10px">${esc(n.file)}${n.symbols?` · ${n.symbols} symbol`:''}</div>`;
   if(c.character) h+=`<div class="p-char">${esc(c.character)}</div>`;
   h+=`<div class="p-deg"><span><b>${n.in}</b> được dùng bởi</span><span><b>${n.out}</b> dùng</span></div>`;
-  if(!c.what){ h+=`<div class="warn">Not curated yet. Its description is written by reading the file.</div>`; }
+  if(!c.what){ h+=`<div class="warn">Chưa mô tả. Mô tả chỉ được viết sau khi đọc trọn file.</div>`; }
   FIELDS.forEach(([k,label])=>{ if(c[k]) h+=`<div class="p-lbl">${label}</div><div class="p-val">${esc(c[k])}</div>`; });
   if(c.issue && c.issue_note) h+=`<div class="issue"><b>${esc(c.issue)}:</b> ${esc(c.issue_note)}</div>`;
   const g = c.gotchas ? (Array.isArray(c.gotchas)?c.gotchas:[c.gotchas]) : [];
   if(g.length) h+=`<div class="warn"><b>⚠ Lưu ý</b><ul>${g.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>`;
   if(c.protected) h+=`<div class="p-lbl">Được bảo vệ</div><div class="p-val">${esc(c.protected)}</div>`;
   if(c.cases) h+=`<div class="p-lbl">Trường hợp</div><div class="p-val">${esc(Array.isArray(c.cases)?c.cases.join('\n'):c.cases)}</div>`;
-  if(c.curated_at) h+=`<div class="p-file" style="margin-top:14px">curated against ${esc(c.curated_at)}</div>`;
+  if(c.curated_at) h+=`<div class="p-file" style="margin-top:14px">mô tả theo ${esc(c.curated_at)}</div>`;
   if(outs.length){ h+=`<div class="p-lbl">Dùng (${outs.length})</div>`+outs.sort((a,b)=>b.rels.length-a.rels.length).map(p=>relRow(p,p.t,'→')).join(''); }
   if(ins.length){ h+=`<div class="p-lbl">Được dùng bởi (${ins.length})</div>`+ins.map(p=>relRow(p,p.s,'←')).join(''); }
   document.getElementById('panel').innerHTML=h;
