@@ -77,6 +77,25 @@ NAME_COLLISIONS = {
      'weed/server/filer_grpc_server_sub_meta_scope.go', '.send()'),  # send :=
     ('weed/worker/tasks/iceberg/compact_order.go', 'splitOrderedBin()',
      'weed/filer/meta_replay.go', '.flush()'),                    # flush :=
+    # found the same way at 960230f8
+    ('weed/s3api/bucket_metadata.go', '.LoadBucketMetadataFromFiler()',
+     'weed/s3api/s3api_bucket_config.go', '.loadBucketMetadataFromFiler()'),  # package func var
+    ('weed/server/filer_grpc_server.go', '.updateEntry()',
+     'weed/filer/filer.go', '.findEntry()'),                      # findEntry := fs.filer.FindEntry
+    ('weed/worker/tasks/iceberg/deletion_vector.go', 'buildDeleteHeavyBins()',
+     'weed/filer/meta_replay.go', '.flush()'),                    # flush :=
+    ('weed/worker/tasks/iceberg/topic_table_copy.go', '.copyPartition()',
+     'weed/filer/meta_replay.go', '.flush()'),                    # flush :=
+    ('weed/worker/tasks/iceberg/topic_table_copy.go', '.copyTopicTable()',
+     'weed/filer/filechunk_manifest.go', '.held()'),              # parameter held
+    # a bare call onto a method: the caller never writes .name(, so the
+    # callee is local
+    ('weed/server/filer_grpc_server_batch_lookup.go', 'lookupDirectoryEntries()',
+     'weed/filer/filer.go', '.findEntry()'),                      # parameter findEntry
+    ('weed/server/filer_grpc_server_sub_meta.go', '.subscriptionContext()',
+     'weed/s3api/s3notification/publisher.go', '.stop()'),        # stop := context.AfterFunc
+    ('weed/worker/tasks/iceberg/topic_table_copy.go', '.copyPartition()',
+     'weed/worker/tasks/iceberg/deletion_vector.go', '.read()'),  # read := GenMergedReadFunc
 }
 # Types defined outside the graphed files. graphify pins such a type to the
 # first input file that mentions it, so a reference to it would point at a file

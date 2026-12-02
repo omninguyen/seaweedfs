@@ -3,7 +3,7 @@ from pathlib import Path
 import graphify
 REPO = Path('/home/user/seaweedfs')
 S3 = REPO / 'weed/s3api'
-NEIGH = ['s3err','s3_constants','policy_engine','s3lifecycle','lifecycle_xml','s3bucket','cors','s3lifecycle/scheduler','s3_objectlock','policy']
+NEIGH = ['s3err','s3_constants','policy_engine','s3lifecycle','lifecycle_xml','s3bucket','cors','s3lifecycle/scheduler','s3_objectlock','policy','s3notification']
 # Satellite packages graphed file by file (the S3 Tables catalog, lane 20, and
 # lanes 8-10), and the Iceberg maintenance worker, which arrange.py collapses to
 # one node (lane 11). s3tables/s3tablestest is test support and stays out: only

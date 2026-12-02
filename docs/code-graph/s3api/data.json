@@ -136,9 +136,9 @@
    "file": "weed/filer/filechunks.go",
    "kind": "file",
    "layer": 16,
-   "in": 27,
+   "in": 28,
    "out": 6,
-   "symbols": 31
+   "symbols": 32
   },
   {
    "id": "weed/filer/filechunks_read.go",
@@ -156,9 +156,9 @@
    "file": "weed/filer/filer.go",
    "kind": "file",
    "layer": 14,
-   "in": 17,
+   "in": 16,
    "out": 18,
-   "symbols": 49
+   "symbols": 51
   },
   {
    "id": "weed/filer/filer_buckets.go",
@@ -198,7 +198,7 @@
    "layer": 19,
    "in": 1,
    "out": 5,
-   "symbols": 42
+   "symbols": 44
   },
   {
    "id": "weed/filer/filer_deletion_persist.go",
@@ -288,7 +288,7 @@
    "layer": 17,
    "in": 3,
    "out": 6,
-   "symbols": 27
+   "symbols": 31
   },
   {
    "id": "weed/filer/filer_notify_append.go",
@@ -359,6 +359,16 @@
    "in": 0,
    "out": 2,
    "symbols": 7
+  },
+  {
+   "id": "weed/filer/filer_sync_cursor.go",
+   "label": "filer/filer_sync_cursor.go",
+   "file": "weed/filer/filer_sync_cursor.go",
+   "kind": "file",
+   "layer": 17,
+   "in": 0,
+   "out": 0,
+   "symbols": 2
   },
   {
    "id": "weed/filer/filerstore.go",
@@ -556,9 +566,9 @@
    "file": "weed/filer/reader_at.go",
    "kind": "file",
    "layer": 16,
-   "in": 5,
+   "in": 6,
    "out": 6,
-   "symbols": 14
+   "symbols": 15
   },
   {
    "id": "weed/filer/reader_cache.go",
@@ -618,7 +628,7 @@
    "layer": 15,
    "in": 3,
    "out": 0,
-   "symbols": 4
+   "symbols": 5
   },
   {
    "id": "weed/filer/stream.go",
@@ -626,7 +636,7 @@
    "file": "weed/filer/stream.go",
    "kind": "file",
    "layer": 16,
-   "in": 15,
+   "in": 16,
    "out": 8,
    "symbols": 37
   },
@@ -666,9 +676,9 @@
    "file": "weed/pb/filer.proto",
    "kind": "package",
    "layer": 12,
-   "in": 123,
+   "in": 128,
    "out": 0,
-   "symbols": 1777
+   "symbols": 1778
   },
   {
    "id": "weed/pb/filer_pb/chunk_auth.go",
@@ -746,7 +756,7 @@
    "file": "weed/pb/filer_pb/filer_pb_helper.go",
    "kind": "file",
    "layer": 12,
-   "in": 35,
+   "in": 39,
    "out": 2,
    "symbols": 47
   },
@@ -768,7 +778,7 @@
    "layer": 2,
    "in": 28,
    "out": 17,
-   "symbols": 135
+   "symbols": 136
   },
   {
    "id": "weed/s3api/auth_credentials_policy_document.go",
@@ -787,7 +797,7 @@
    "kind": "file",
    "layer": 2,
    "in": 3,
-   "out": 9,
+   "out": 10,
    "symbols": 10
   },
   {
@@ -837,7 +847,7 @@
    "kind": "file",
    "layer": 3,
    "in": 6,
-   "out": 9,
+   "out": 8,
    "symbols": 13
   },
   {
@@ -847,8 +857,8 @@
    "kind": "file",
    "layer": 6,
    "in": 31,
-   "out": 8,
-   "symbols": 14
+   "out": 11,
+   "symbols": 15
   },
   {
    "id": "weed/s3api/bucket_size_metrics.go",
@@ -916,9 +926,9 @@
    "file": "weed/s3api/filer_multipart.go",
    "kind": "file",
    "layer": 5,
-   "in": 5,
-   "out": 32,
-   "symbols": 68
+   "in": 6,
+   "out": 33,
+   "symbols": 69
   },
   {
    "id": "weed/s3api/filer_util.go",
@@ -956,9 +966,9 @@
    "file": "weed/s3api/iceberg/commit_helpers.go",
    "kind": "file",
    "layer": 8,
-   "in": 4,
-   "out": 9,
-   "symbols": 16
+   "in": 6,
+   "out": 10,
+   "symbols": 18
   },
   {
    "id": "weed/s3api/iceberg/commit_updates.go",
@@ -977,7 +987,7 @@
    "kind": "file",
    "layer": 8,
    "in": 0,
-   "out": 11,
+   "out": 12,
    "symbols": 2
   },
   {
@@ -1017,8 +1027,8 @@
    "kind": "file",
    "layer": 8,
    "in": 2,
-   "out": 14,
-   "symbols": 22
+   "out": 16,
+   "symbols": 30
   },
   {
    "id": "weed/s3api/iceberg/handlers_transaction.go",
@@ -1026,9 +1036,9 @@
    "file": "weed/s3api/iceberg/handlers_transaction.go",
    "kind": "file",
    "layer": 8,
-   "in": 0,
+   "in": 1,
    "out": 12,
-   "symbols": 13
+   "symbols": 14
   },
   {
    "id": "weed/s3api/iceberg/handlers_view.go",
@@ -1071,12 +1081,22 @@
    "symbols": 28
   },
   {
+   "id": "weed/s3api/iceberg/metadata_cache.go",
+   "label": "iceberg/metadata_cache.go",
+   "file": "weed/s3api/iceberg/metadata_cache.go",
+   "kind": "file",
+   "layer": 8,
+   "in": 2,
+   "out": 1,
+   "symbols": 11
+  },
+  {
    "id": "weed/s3api/iceberg/metadata_compliance.go",
    "label": "iceberg/metadata_compliance.go",
    "file": "weed/s3api/iceberg/metadata_compliance.go",
    "kind": "file",
    "layer": 8,
-   "in": 5,
+   "in": 6,
    "out": 0,
    "symbols": 4
   },
@@ -1086,9 +1106,9 @@
    "file": "weed/s3api/iceberg/metadata_files.go",
    "kind": "file",
    "layer": 8,
-   "in": 1,
-   "out": 6,
-   "symbols": 8
+   "in": 2,
+   "out": 10,
+   "symbols": 12
   },
   {
    "id": "weed/s3api/iceberg/name_mapping.go",
@@ -1137,8 +1157,8 @@
    "kind": "file",
    "layer": 8,
    "in": 2,
-   "out": 3,
-   "symbols": 11
+   "out": 5,
+   "symbols": 13
   },
   {
    "id": "weed/s3api/iceberg/types.go",
@@ -1147,7 +1167,7 @@
    "kind": "file",
    "layer": 8,
    "in": 5,
-   "out": 1,
+   "out": 2,
    "symbols": 32
   },
   {
@@ -1157,8 +1177,8 @@
    "kind": "file",
    "layer": 8,
    "in": 14,
-   "out": 3,
-   "symbols": 23
+   "out": 4,
+   "symbols": 27
   },
   {
    "id": "weed/s3api/lance/errors.go",
@@ -1197,7 +1217,7 @@
    "kind": "file",
    "layer": 9,
    "in": 0,
-   "out": 5,
+   "out": 8,
    "symbols": 21
   },
   {
@@ -1216,9 +1236,9 @@
    "file": "weed/s3api/lance/markers.go",
    "kind": "file",
    "layer": 9,
-   "in": 0,
-   "out": 3,
-   "symbols": 6
+   "in": 1,
+   "out": 4,
+   "symbols": 7
   },
   {
    "id": "weed/s3api/lance/server.go",
@@ -1326,9 +1346,9 @@
    "file": "weed/s3api/s3_constants/",
    "kind": "package",
    "layer": 0,
-   "in": 110,
+   "in": 114,
    "out": 0,
-   "symbols": 55
+   "symbols": 57
   },
   {
    "id": "weed/s3api/s3_error_utils.go",
@@ -1336,7 +1356,7 @@
    "file": "weed/s3api/s3_error_utils.go",
    "kind": "file",
    "layer": 0,
-   "in": 6,
+   "in": 7,
    "out": 1,
    "symbols": 4
   },
@@ -1476,8 +1496,8 @@
    "file": "weed/s3api/s3api_bucket_config.go",
    "kind": "file",
    "layer": 3,
-   "in": 34,
-   "out": 18,
+   "in": 36,
+   "out": 19,
    "symbols": 62
   },
   {
@@ -1506,7 +1526,7 @@
    "file": "weed/s3api/s3api_bucket_handlers.go",
    "kind": "file",
    "layer": 3,
-   "in": 15,
+   "in": 16,
    "out": 29,
    "symbols": 41
   },
@@ -1517,7 +1537,7 @@
    "kind": "file",
    "layer": 3,
    "in": 2,
-   "out": 7,
+   "out": 11,
    "symbols": 19
   },
   {
@@ -1551,13 +1571,23 @@
    "symbols": 4
   },
   {
+   "id": "weed/s3api/s3api_bucket_notification.go",
+   "label": "s3api_bucket_notification.go",
+   "file": "weed/s3api/s3api_bucket_notification.go",
+   "kind": "file",
+   "layer": 3,
+   "in": 4,
+   "out": 5,
+   "symbols": 6
+  },
+  {
    "id": "weed/s3api/s3api_bucket_owner_index.go",
    "label": "s3api_bucket_owner_index.go",
    "file": "weed/s3api/s3api_bucket_owner_index.go",
    "kind": "file",
    "layer": 3,
    "in": 3,
-   "out": 8,
+   "out": 7,
    "symbols": 16
   },
   {
@@ -1696,7 +1726,7 @@
    "file": "weed/s3api/s3api_handlers.go",
    "kind": "file",
    "layer": 6,
-   "in": 29,
+   "in": 30,
    "out": 5,
    "symbols": 18
   },
@@ -1708,7 +1738,7 @@
    "layer": 2,
    "in": 1,
    "out": 1,
-   "symbols": 10
+   "symbols": 13
   },
   {
    "id": "weed/s3api/s3api_internal_lifecycle.go",
@@ -1719,6 +1749,16 @@
    "in": 0,
    "out": 21,
    "symbols": 23
+  },
+  {
+   "id": "weed/s3api/s3api_notification_publish.go",
+   "label": "s3api_notification_publish.go",
+   "file": "weed/s3api/s3api_notification_publish.go",
+   "kind": "file",
+   "layer": 5,
+   "in": 9,
+   "out": 5,
+   "symbols": 17
   },
   {
    "id": "weed/s3api/s3api_object_anonymous_read.go",
@@ -1736,7 +1776,7 @@
    "file": "weed/s3api/s3api_object_handlers.go",
    "kind": "file",
    "layer": 4,
-   "in": 20,
+   "in": 21,
    "out": 34,
    "symbols": 99
   },
@@ -1767,8 +1807,18 @@
    "kind": "file",
    "layer": 4,
    "in": 4,
-   "out": 39,
+   "out": 42,
    "symbols": 89
+  },
+  {
+   "id": "weed/s3api/s3api_object_handlers_copy_cleanup.go",
+   "label": "s3api_object_handlers_copy_cleanup.go",
+   "file": "weed/s3api/s3api_object_handlers_copy_cleanup.go",
+   "kind": "file",
+   "layer": 4,
+   "in": 1,
+   "out": 4,
+   "symbols": 10
   },
   {
    "id": "weed/s3api/s3api_object_handlers_copy_keepalive.go",
@@ -1817,8 +1867,8 @@
    "kind": "file",
    "layer": 4,
    "in": 3,
-   "out": 19,
-   "symbols": 16
+   "out": 21,
+   "symbols": 17
   },
   {
    "id": "weed/s3api/s3api_object_handlers_extract.go",
@@ -1829,6 +1879,16 @@
    "in": 2,
    "out": 15,
    "symbols": 8
+  },
+  {
+   "id": "weed/s3api/s3api_object_handlers_get_part.go",
+   "label": "s3api_object_handlers_get_part.go",
+   "file": "weed/s3api/s3api_object_handlers_get_part.go",
+   "kind": "file",
+   "layer": 4,
+   "in": 1,
+   "out": 12,
+   "symbols": 10
   },
   {
    "id": "weed/s3api/s3api_object_handlers_legal_hold.go",
@@ -1866,8 +1926,8 @@
    "file": "weed/s3api/s3api_object_handlers_multipart.go",
    "kind": "file",
    "layer": 4,
-   "in": 10,
-   "out": 20,
+   "in": 11,
+   "out": 22,
    "symbols": 22
   },
   {
@@ -1877,7 +1937,7 @@
    "kind": "file",
    "layer": 4,
    "in": 1,
-   "out": 13,
+   "out": 15,
    "symbols": 9
   },
   {
@@ -1886,8 +1946,8 @@
    "file": "weed/s3api/s3api_object_handlers_put.go",
    "kind": "file",
    "layer": 4,
-   "in": 24,
-   "out": 43,
+   "in": 26,
+   "out": 45,
    "symbols": 72
   },
   {
@@ -1956,7 +2016,7 @@
    "file": "weed/s3api/s3api_object_routed_upload.go",
    "kind": "file",
    "layer": 6,
-   "in": 6,
+   "in": 7,
    "out": 10,
    "symbols": 13
   },
@@ -1967,7 +2027,7 @@
    "kind": "file",
    "layer": 6,
    "in": 15,
-   "out": 13,
+   "out": 14,
    "symbols": 18
   },
   {
@@ -2046,8 +2106,8 @@
    "file": "weed/s3api/s3api_server.go",
    "kind": "file",
    "layer": 1,
-   "in": 27,
-   "out": 54,
+   "in": 30,
+   "out": 58,
    "symbols": 33
   },
   {
@@ -2176,7 +2236,7 @@
    "file": "weed/s3api/s3err/",
    "kind": "package",
    "layer": 0,
-   "in": 75,
+   "in": 78,
    "out": 1,
    "symbols": 44
   },
@@ -2201,14 +2261,24 @@
    "symbols": 5
   },
   {
+   "id": "weed/s3api/s3notification/",
+   "label": "s3notification/",
+   "file": "weed/s3api/s3notification/",
+   "kind": "package",
+   "layer": 5,
+   "in": 10,
+   "out": 1,
+   "symbols": 88
+  },
+  {
    "id": "weed/s3api/s3tables/filer_ops.go",
    "label": "s3tables/filer_ops.go",
    "file": "weed/s3api/s3tables/filer_ops.go",
    "kind": "file",
    "layer": 20,
-   "in": 11,
+   "in": 14,
    "out": 7,
-   "symbols": 70
+   "symbols": 74
   },
   {
    "id": "weed/s3api/s3tables/handler.go",
@@ -2277,8 +2347,8 @@
    "kind": "file",
    "layer": 20,
    "in": 0,
-   "out": 7,
-   "symbols": 28
+   "out": 8,
+   "symbols": 30
   },
   {
    "id": "weed/s3api/s3tables/handler_view.go",
@@ -2687,7 +2757,7 @@
    "kind": "file",
    "layer": 13,
    "in": 1,
-   "out": 5,
+   "out": 4,
    "symbols": 13
   },
   {
@@ -2838,7 +2908,7 @@
    "layer": 11,
    "in": 0,
    "out": 11,
-   "symbols": 290
+   "symbols": 362
   }
  ],
  "edges": [
@@ -3370,7 +3440,7 @@
    "s": "weed/filer/filechunks.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 21,
+   "w": 23,
    "via": [
     "TotalSize() \u2192 FileChunk",
     "LatestModifiedTsNs() \u2192 FileChunk",
@@ -4660,24 +4730,22 @@
    "s": "weed/filer/reader_at.go",
    "t": "weed/filer/filechunks.go",
    "r": "calls",
-   "w": 4,
+   "w": 2,
    "via": [
-    ".readChunkSliceAt() \u2192 .CanRangeFetch()",
-    ".readChunkSliceAt() \u2192 .IsFullChunk()",
-    ".readChunkSliceAtForParallel() \u2192 .CanRangeFetch()",
-    ".readChunkSliceAtForParallel() \u2192 .IsFullChunk()"
+    ".readsRange() \u2192 .CanRangeFetch()",
+    ".readsRange() \u2192 .IsFullChunk()"
    ]
   },
   {
    "s": "weed/filer/reader_at.go",
    "t": "weed/filer/filechunks.go",
    "r": "references",
-   "w": 6,
+   "w": 7,
    "via": [
     "ChunkReadAt \u2192 ChunkView",
     "NewChunkReaderAtFromClient() \u2192 ChunkView",
     "chunkReadTask \u2192 ChunkView",
-    ".readChunkSliceAt() \u2192 ChunkView"
+    ".readsRange() \u2192 ChunkView"
    ]
   },
   {
@@ -5307,7 +5375,7 @@
    "r": "calls",
    "w": 10,
    "via": [
-    "refineDenialForBucketName() \u2192 GetBucketAndObject()",
+    ".refineDenialForBucketName() \u2192 GetBucketAndObject()",
     "recordIdentityInContext() \u2192 SetIdentityNameInContext()",
     "recordIdentityInContext() \u2192 SetPrincipalArnInContext()",
     "recordIdentityInContext() \u2192 SetIdentityClaimInContext()"
@@ -5419,7 +5487,7 @@
    "r": "calls",
    "w": 1,
    "via": [
-    "refineDenialForBucketName() \u2192 VerifyS3BucketName()"
+    ".refineDenialForBucketName() \u2192 VerifyS3BucketName()"
    ]
   },
   {
@@ -5453,8 +5521,8 @@
    "via": [
     "IdentityAccessManagement \u2192 ErrorCode",
     ".authenticateUnsigned() \u2192 ErrorCode",
-    "refineDenialForBucketName() \u2192 ErrorCode",
-    "refineDenialForBucketName() \u2192 ErrorCode"
+    ".refineDenialForBucketName() \u2192 ErrorCode",
+    ".refineDenialForBucketName() \u2192 ErrorCode"
    ]
   },
   {
@@ -5518,6 +5586,15 @@
   },
   {
    "s": "weed/s3api/auth_credentials_subscribe.go",
+   "t": "weed/s3api/s3api_bucket_notification.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".subscribeMetaEvents() \u2192 .onNotificationTargetsChange()"
+   ]
+  },
+  {
+   "s": "weed/s3api/auth_credentials_subscribe.go",
    "t": "weed/s3api/s3api_bucket_owner_index.go",
    "r": "calls",
    "w": 1,
@@ -5539,8 +5616,9 @@
    "s": "weed/s3api/auth_credentials_subscribe.go",
    "t": "weed/s3api/s3api_circuit_breaker.go",
    "r": "calls",
-   "w": 1,
+   "w": 2,
    "via": [
+    ".onCircuitBreakerConfigChange() \u2192 .loadCircuitBreakerConfig()",
     ".onCircuitBreakerConfigChange() \u2192 .LoadS3ApiConfigurationFromBytes()"
    ]
   },
@@ -5569,11 +5647,8 @@
    "s": "weed/s3api/auth_revoked_requests.go",
    "t": "weed/s3api/auth_credentials.go",
    "r": "references",
-   "w": 5,
+   "w": 1,
    "via": [
-    "inFlightRequest \u2192 Identity",
-    ".abortWhenRevoked() \u2192 Identity",
-    ".identitySource() \u2192 Identity",
     ".identitySource() \u2192 Credential"
    ]
   },
@@ -5633,12 +5708,10 @@
    "s": "weed/s3api/auth_signature_v2.go",
    "t": "weed/s3api/auth_credentials.go",
    "r": "references",
-   "w": 6,
+   "w": 2,
    "via": [
-    ".isReqAuthenticatedV2() \u2192 Identity",
-    ".doesPolicySignatureV2Match() \u2192 Identity",
-    ".doesSignV2Match() \u2192 Identity",
-    ".doesPresignV2SignatureMatch() \u2192 Identity"
+    "signatureV2() \u2192 Credential",
+    "preSignatureV2() \u2192 Credential"
    ]
   },
   {
@@ -5722,12 +5795,10 @@
    "s": "weed/s3api/auth_signature_v4.go",
    "t": "weed/s3api/auth_credentials.go",
    "r": "references",
-   "w": 8,
+   "w": 2,
    "via": [
-    ".reqSignatureV4Verify() \u2192 Identity",
-    ".verifyV4Signature() \u2192 Identity",
     ".verifyV4Signature() \u2192 Credential",
-    ".validateSTSSessionToken() \u2192 Identity"
+    ".validateSTSSessionToken() \u2192 Credential"
    ]
   },
   {
@@ -5754,7 +5825,7 @@
    "s": "weed/s3api/auth_signature_v4.go",
    "t": "weed/s3api/s3_constants/",
    "r": "calls",
-   "w": 9,
+   "w": 10,
    "via": [
     ".verifyV4Signature() \u2192 IgnoreSessionTokenInContext()",
     ".verifyV4Signature() \u2192 GetBucketAndObject()",
@@ -5905,15 +5976,6 @@
   },
   {
    "s": "weed/s3api/bucket_metadata.go",
-   "t": "weed/s3api/s3api_bucket_config.go",
-   "r": "calls",
-   "w": 1,
-   "via": [
-    ".LoadBucketMetadataFromFiler() \u2192 .loadBucketMetadataFromFiler()"
-   ]
-  },
-  {
-   "s": "weed/s3api/bucket_metadata.go",
    "t": "weed/s3api/s3api_server.go",
    "r": "references",
    "w": 2,
@@ -5980,6 +6042,13 @@
   },
   {
    "s": "weed/s3api/bucket_paths.go",
+   "t": "weed/s3api/s3_constants/",
+   "r": "imports_from",
+   "w": 13,
+   "via": []
+  },
+  {
+   "s": "weed/s3api/bucket_paths.go",
    "t": "weed/s3api/s3_metadata_util.go",
    "r": "calls",
    "w": 1,
@@ -5989,11 +6058,40 @@
   },
   {
    "s": "weed/s3api/bucket_paths.go",
+   "t": "weed/s3api/s3api_bucket_config.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".writeTableLayoutDenied() \u2192 .getBucketConfig()"
+   ]
+  },
+  {
+   "s": "weed/s3api/bucket_paths.go",
    "t": "weed/s3api/s3api_object_handlers_extract.go",
    "r": "calls",
    "w": 1,
    "via": [
     "volumeVerifyPutAllowed() \u2192 isExtractZip()"
+   ]
+  },
+  {
+   "s": "weed/s3api/bucket_paths.go",
+   "t": "weed/s3api/s3api_server.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".writeTableLayoutDenied() \u2192 .checkPolicyWithEntry()",
+    ".writeTableLayoutDenied() \u2192 .recheckTagConditionedPolicyWithLookup()"
+   ]
+  },
+  {
+   "s": "weed/s3api/bucket_paths.go",
+   "t": "weed/s3api/s3err/",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".writeTableLayoutDenied() \u2192 WriteErrorResponse()",
+    ".writeTableLayoutDenied() \u2192 WriteErrorResponseWithMessage()"
    ]
   },
   {
@@ -6209,8 +6307,9 @@
    "s": "weed/s3api/filer_multipart.go",
    "t": "weed/filer/filechunks.go",
    "r": "calls",
-   "w": 3,
+   "w": 4,
    "via": [
+    ".prepareMultipartCompletionState() \u2192 FileSize()",
     ".listObjectParts() \u2192 FileSize()",
     "computeFullObjectChecksum() \u2192 FileSize()",
     "getEtagFromEntry() \u2192 ETag()"
@@ -6220,7 +6319,7 @@
    "s": "weed/s3api/filer_multipart.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 30,
+   "w": 32,
    "via": [
     "copySSEHeadersFromFirstPart() \u2192 Entry",
     "copySSEHeadersFromFirstPart() \u2192 Entry",
@@ -6397,6 +6496,15 @@
   },
   {
    "s": "weed/s3api/filer_multipart.go",
+   "t": "weed/s3api/s3api_notification_publish.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".completeMultipartUpload() \u2192 noteObjectCommit()"
+   ]
+  },
+  {
+   "s": "weed/s3api/filer_multipart.go",
    "t": "weed/s3api/s3api_object_anonymous_read.go",
    "r": "calls",
    "w": 1,
@@ -6483,12 +6591,12 @@
    "s": "weed/s3api/filer_multipart.go",
    "t": "weed/s3api/s3api_object_routed_upload.go",
    "r": "calls",
-   "w": 9,
+   "w": 10,
    "via": [
     ".createMultipartUpload() \u2192 .uploadFiler()",
+    ".listUploadEntries() \u2192 .uploadFiler()",
     ".prepareMultipartCompletionState() \u2192 .uploadFiler()",
-    ".completeMultipartUpload() \u2192 .uploadFiler()",
-    ".deleteUnusedPartEntries() \u2192 .uploadFiler()"
+    ".completeMultipartUpload() \u2192 .uploadFiler()"
    ]
   },
   {
@@ -6747,9 +6855,8 @@
    "s": "weed/s3api/fips140_only.go",
    "t": "weed/s3api/auth_credentials.go",
    "r": "references",
-   "w": 2,
+   "w": 1,
    "via": [
-    "refuseFips140ShortSecret() \u2192 Identity",
     "refuseFips140ShortSecret() \u2192 Credential"
    ]
   },
@@ -6836,6 +6943,15 @@
   },
   {
    "s": "weed/s3api/iceberg/commit_helpers.go",
+   "t": "weed/s3api/s3tables/filer_ops.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".finalizeCreateOnCommit() \u2192 WithCatalogAssignedLocation()"
+   ]
+  },
+  {
+   "s": "weed/s3api/iceberg/commit_helpers.go",
    "t": "weed/s3api/s3tables/manager.go",
    "r": "calls",
    "w": 4,
@@ -6877,12 +6993,12 @@
    "s": "weed/s3api/iceberg/handlers_commit.go",
    "t": "weed/s3api/iceberg/commit_helpers.go",
    "r": "calls",
-   "w": 5,
+   "w": 6,
    "via": [
     ".handleUpdateTable() \u2192 isS3TablesNotFound()",
     ".handleUpdateTable() \u2192 hasAssertCreateRequirement()",
-    ".handleUpdateTable() \u2192 fitUpdateTableRequest()",
-    ".handleUpdateTable() \u2192 isS3TablesConflict()"
+    ".handleUpdateTable() \u2192 keepsLocation()",
+    ".handleUpdateTable() \u2192 fitUpdateTableRequest()"
    ]
   },
   {
@@ -6902,6 +7018,15 @@
    "w": 1,
    "via": [
     ".handleUpdateTable() \u2192 newTableMetadata()"
+   ]
+  },
+  {
+   "s": "weed/s3api/iceberg/handlers_commit.go",
+   "t": "weed/s3api/iceberg/handlers_transaction.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".handleUpdateTable() \u2192 refuseCatalogOnlyCommit()"
    ]
   },
   {
@@ -6982,9 +7107,10 @@
    "s": "weed/s3api/iceberg/handlers_commit.go",
    "t": "weed/s3api/s3tables/manager.go",
    "r": "calls",
-   "w": 1,
+   "w": 2,
    "via": [
-    ".handleUpdateTable() \u2192 NewManagerClient()"
+    ".handleUpdateTable() \u2192 NewManagerClient()",
+    ".handleUpdateTable() \u2192 WithTableStagedAt()"
    ]
   },
   {
@@ -7085,8 +7211,28 @@
    "r": "calls",
    "w": 2,
    "via": [
-    ".handleCreateTable() \u2192 registrationRefused()",
-    ".handleCreateTable() \u2192 isS3TablesAlreadyExists()"
+    ".registerCreateTable() \u2192 registrationRefused()",
+    ".registerCreateTable() \u2192 isS3TablesAlreadyExists()"
+   ]
+  },
+  {
+   "s": "weed/s3api/iceberg/handlers_table.go",
+   "t": "weed/s3api/iceberg/commit_helpers.go",
+   "r": "references",
+   "w": 3,
+   "via": [
+    ".planCreateTable() \u2192 icebergRequestError",
+    ".registerCreateTable() \u2192 icebergRequestError",
+    "tableAlreadyExists() \u2192 icebergRequestError"
+   ]
+  },
+  {
+   "s": "weed/s3api/iceberg/handlers_table.go",
+   "t": "weed/s3api/iceberg/metadata_cache.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".loadTableMetadata() \u2192 cachedMetadata"
    ]
   },
   {
@@ -7095,7 +7241,16 @@
    "r": "calls",
    "w": 1,
    "via": [
-    ".handleCreateTable() \u2192 ensureMetadataSpecCompliance()"
+    ".planCreateTable() \u2192 ensureMetadataSpecCompliance()"
+   ]
+  },
+  {
+   "s": "weed/s3api/iceberg/handlers_table.go",
+   "t": "weed/s3api/iceberg/metadata_files.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".handleRegisterTable() \u2192 metadataLocationPath()"
    ]
   },
   {
@@ -7111,10 +7266,9 @@
    "s": "weed/s3api/iceberg/handlers_table.go",
    "t": "weed/s3api/iceberg/path_validation.go",
    "r": "calls",
-   "w": 2,
+   "w": 1,
    "via": [
-    ".handleCreateTable() \u2192 isValidTablePath()",
-    ".handleRegisterTable() \u2192 isValidTablePath()"
+    ".planCreateTable() \u2192 isValidTablePath()"
    ]
   },
   {
@@ -7131,8 +7285,10 @@
    "s": "weed/s3api/iceberg/handlers_table.go",
    "t": "weed/s3api/iceberg/types.go",
    "r": "references",
-   "w": 2,
+   "w": 4,
    "via": [
+    ".CreateTable() \u2192 CreateTableRequest",
+    ".planCreateTable() \u2192 CreateTableRequest",
     ".buildLoadTableResult() \u2192 LoadTableResult",
     ".buildFileIOConfig() \u2192 StorageCredential"
    ]
@@ -7141,7 +7297,7 @@
    "s": "weed/s3api/iceberg/handlers_table.go",
    "t": "weed/s3api/iceberg/utils.go",
    "r": "calls",
-   "w": 51,
+   "w": 54,
    "via": [
     ".handleListTables() \u2192 parseNamespace()",
     ".handleListTables() \u2192 writeError()",
@@ -7172,8 +7328,9 @@
    "s": "weed/s3api/iceberg/handlers_table.go",
    "t": "weed/s3api/s3tables/filer_ops.go",
    "r": "calls",
-   "w": 3,
+   "w": 4,
    "via": [
+    ".registerCreateTable() \u2192 WithCatalogAssignedLocation()",
     ".handleDropTable() \u2192 DirHoldsFiles()",
     ".cleanupStaleTableLocation() \u2192 CatalogRecordRoots()",
     ".cleanupStaleTableLocation() \u2192 RootClaimed()"
@@ -7183,21 +7340,32 @@
    "s": "weed/s3api/iceberg/handlers_table.go",
    "t": "weed/s3api/s3tables/manager.go",
    "r": "calls",
-   "w": 10,
+   "w": 11,
    "via": [
     ".handleListTables() \u2192 NewManagerClient()",
     ".authorizeCreateTable() \u2192 NewManagerClient()",
-    ".handleCreateTable() \u2192 NewManagerClient()",
-    ".handleRegisterTable() \u2192 NewManagerClient()"
+    ".planCreateTable() \u2192 NewManagerClient()",
+    ".registerCreateTable() \u2192 NewManagerClient()"
+   ]
+  },
+  {
+   "s": "weed/s3api/iceberg/handlers_table.go",
+   "t": "weed/s3api/s3tables/types.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".buildLoadTableResult() \u2192 IsCatalogOnlyFormat()"
    ]
   },
   {
    "s": "weed/s3api/iceberg/handlers_table.go",
    "t": "weed/s3api/s3tables/types.go",
    "r": "references",
-   "w": 1,
+   "w": 3,
    "via": [
-    ".buildLoadTableResult() \u2192 GetTableResponse"
+    ".getTable() \u2192 GetTableResponse",
+    ".buildLoadTableResult() \u2192 GetTableResponse",
+    ".loadTableMetadata() \u2192 GetTableResponse"
    ]
   },
   {
@@ -7206,29 +7374,30 @@
    "r": "calls",
    "w": 1,
    "via": [
-    ".handleCreateTable() \u2192 ValidateMetadataLocation()"
+    ".planCreateTable() \u2192 ValidateMetadataLocation()"
    ]
   },
   {
    "s": "weed/s3api/iceberg/handlers_transaction.go",
    "t": "weed/s3api/iceberg/commit_helpers.go",
    "r": "calls",
-   "w": 4,
+   "w": 5,
    "via": [
     ".handleCommitTransaction() \u2192 isS3TablesConflict()",
     ".prepareTableCommit() \u2192 isS3TablesNotFound()",
-    ".flipTablePointer() \u2192 fitUpdateTableRequest()",
-    ".rollbackTablePointers() \u2192 fitUpdateTableRequest()"
+    ".prepareTableCommit() \u2192 keepsLocation()",
+    ".flipTablePointer() \u2192 fitUpdateTableRequest()"
    ]
   },
   {
    "s": "weed/s3api/iceberg/handlers_transaction.go",
    "t": "weed/s3api/iceberg/commit_helpers.go",
    "r": "references",
-   "w": 2,
+   "w": 3,
    "via": [
     ".prepareTableCommit() \u2192 icebergRequestError",
-    "parseTableChange() \u2192 icebergRequestError"
+    "parseTableChange() \u2192 icebergRequestError",
+    "refuseCatalogOnlyCommit() \u2192 icebergRequestError"
    ]
   },
   {
@@ -7346,8 +7515,17 @@
   {
    "s": "weed/s3api/iceberg/handlers_transaction.go",
    "t": "weed/s3api/s3tables/types.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "refuseCatalogOnlyCommit() \u2192 IsCatalogOnlyFormat()"
+   ]
+  },
+  {
+   "s": "weed/s3api/iceberg/handlers_transaction.go",
+   "t": "weed/s3api/s3tables/types.go",
    "r": "references",
-   "w": 4,
+   "w": 5,
    "via": [
     "preparedTableCommit \u2192 TableMetadata",
     "cloneTableMetadata() \u2192 TableMetadata",
@@ -7408,8 +7586,9 @@
    "s": "weed/s3api/iceberg/handlers_view.go",
    "t": "weed/s3api/s3tables/filer_ops.go",
    "r": "calls",
-   "w": 1,
+   "w": 2,
    "via": [
+    ".handleCreateView() \u2192 WithCatalogAssignedLocation()",
     ".handleDropView() \u2192 ViewHoldsFiles()"
    ]
   },
@@ -7556,6 +7735,51 @@
    ]
   },
   {
+   "s": "weed/s3api/iceberg/metadata_cache.go",
+   "t": "weed/s3api/iceberg/metadata_compliance.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".render() \u2192 ensureMetadataSpecCompliance()"
+   ]
+  },
+  {
+   "s": "weed/s3api/iceberg/metadata_files.go",
+   "t": "weed/filer/filechunks.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".readMetadataDirFile() \u2192 FileSize()"
+   ]
+  },
+  {
+   "s": "weed/s3api/iceberg/metadata_files.go",
+   "t": "weed/filer/reader_at.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".readMetadataDirFile() \u2192 LookupFn()"
+   ]
+  },
+  {
+   "s": "weed/s3api/iceberg/metadata_files.go",
+   "t": "weed/filer/stream.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".readMetadataDirFile() \u2192 StreamContent()"
+   ]
+  },
+  {
+   "s": "weed/s3api/iceberg/metadata_files.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "remoteOnlyEntry() \u2192 Entry"
+   ]
+  },
+  {
    "s": "weed/s3api/iceberg/metadata_files.go",
    "t": "weed/pb/filer_pb/filer_client.go",
    "r": "calls",
@@ -7573,7 +7797,7 @@
    "via": [
     ".saveMetadataBlob() \u2192 LookupEntry()",
     ".saveMetadataBlob() \u2192 FilerErrorToSentinel()",
-    ".loadMetadataFile() \u2192 LookupEntry()"
+    ".readMetadataDirFile() \u2192 LookupEntry()"
    ]
   },
   {
@@ -7582,7 +7806,7 @@
    "r": "calls",
    "w": 1,
    "via": [
-    ".currentMetadataBytes() \u2192 confineMetadataLocation()"
+    "metadataLocationPath() \u2192 confineMetadataLocation()"
    ]
   },
   {
@@ -7591,8 +7815,8 @@
    "r": "calls",
    "w": 2,
    "via": [
-    ".currentMetadataBytes() \u2192 parseS3Location()",
-    ".currentMetadataBytes() \u2192 tableLocationFromMetadataLocation()"
+    "metadataLocationPath() \u2192 parseS3Location()",
+    "metadataLocationPath() \u2192 tableLocationFromMetadataLocation()"
    ]
   },
   {
@@ -7601,6 +7825,15 @@
    "r": "imports_from",
    "w": 13,
    "via": []
+  },
+  {
+   "s": "weed/s3api/iceberg/metadata_files.go",
+   "t": "weed/s3api/s3tables/types.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".currentMetadataBytes() \u2192 IsCatalogOnlyFormat()"
+   ]
   },
   {
    "s": "weed/s3api/iceberg/metadata_files.go",
@@ -7724,26 +7957,67 @@
    "w": 2,
    "via": [
     ".pruneExpiredStageCreateMarkers() \u2192 DoRemove()",
-    ".deleteStageCreateMarkers() \u2192 DoRemove()"
+    ".deleteStageCreate() \u2192 DoRemove()"
    ]
   },
   {
    "s": "weed/s3api/iceberg/stage_create.go",
    "t": "weed/pb/filer_pb/filer_pb_helper.go",
    "r": "calls",
-   "w": 2,
+   "w": 3,
    "via": [
     ".writeStageCreateMarker() \u2192 LookupEntry()",
-    ".writeStageCreateMarker() \u2192 FilerErrorToSentinel()"
+    ".writeStageCreateMarker() \u2192 FilerErrorToSentinel()",
+    ".checkFreshLocation() \u2192 LookupEntry()"
+   ]
+  },
+  {
+   "s": "weed/s3api/iceberg/stage_create.go",
+   "t": "weed/s3api/iceberg/commit_helpers.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".checkFreshLocation() \u2192 icebergRequestError"
    ]
   },
   {
    "s": "weed/s3api/iceberg/stage_create.go",
    "t": "weed/s3api/iceberg/utils.go",
    "r": "calls",
+   "w": 3,
+   "via": [
+    "stageCreateMarkerNamespaceKey() \u2192 encodeNamespace()",
+    ".deleteStageCreateMarkers() \u2192 parseS3Location()",
+    ".checkFreshLocation() \u2192 flattenNamespacePath()"
+   ]
+  },
+  {
+   "s": "weed/s3api/iceberg/stage_create.go",
+   "t": "weed/s3api/s3tables/filer_ops.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".checkFreshLocation() \u2192 CatalogRecordRoots()",
+    ".checkFreshLocation() \u2192 RootClaimed()"
+   ]
+  },
+  {
+   "s": "weed/s3api/iceberg/types.go",
+   "t": "weed/s3api/iceberg/metadata_cache.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".MarshalJSON() \u2192 .renders()",
+    ".MarshalJSON() \u2192 .render()"
+   ]
+  },
+  {
+   "s": "weed/s3api/iceberg/types.go",
+   "t": "weed/s3api/iceberg/metadata_cache.go",
+   "r": "references",
    "w": 1,
    "via": [
-    "stageCreateMarkerNamespaceKey() \u2192 encodeNamespace()"
+    "LoadTableResult \u2192 cachedMetadata"
    ]
   },
   {
@@ -7754,6 +8028,15 @@
    "via": [
     ".MarshalJSON() \u2192 ensureMetadataSpecCompliance()",
     ".MarshalJSON() \u2192 ensureMetadataSpecCompliance()"
+   ]
+  },
+  {
+   "s": "weed/s3api/iceberg/utils.go",
+   "t": "weed/s3api/iceberg/commit_helpers.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "managerRequestError() \u2192 icebergRequestError"
    ]
   },
   {
@@ -7853,6 +8136,15 @@
   },
   {
    "s": "weed/s3api/lance/handlers_table.go",
+   "t": "weed/s3api/lance/markers.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".handleRegisterTable() \u2192 datasetDir()"
+   ]
+  },
+  {
+   "s": "weed/s3api/lance/handlers_table.go",
    "t": "weed/s3api/lance/storage.go",
    "r": "calls",
    "w": 40,
@@ -7865,11 +8157,45 @@
   },
   {
    "s": "weed/s3api/lance/handlers_table.go",
+   "t": "weed/s3api/s3_constants/",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".handleRegisterTable() \u2192 GetIdentityNameFromContext()"
+   ]
+  },
+  {
+   "s": "weed/s3api/lance/handlers_table.go",
+   "t": "weed/s3api/s3_constants/",
+   "r": "imports_from",
+   "w": 13,
+   "via": []
+  },
+  {
+   "s": "weed/s3api/lance/handlers_table.go",
+   "t": "weed/s3api/s3tables/filer_ops.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".createTable() \u2192 WithCatalogAssignedLocation()"
+   ]
+  },
+  {
+   "s": "weed/s3api/lance/handlers_table.go",
    "t": "weed/s3api/s3tables/types.go",
    "r": "references",
    "w": 1,
    "via": [
     ".lanceTableIDs() \u2192 TableSummary"
+   ]
+  },
+  {
+   "s": "weed/s3api/lance/markers.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".lookupEntry() \u2192 Entry"
    ]
   },
   {
@@ -7887,7 +8213,7 @@
    "r": "calls",
    "w": 1,
    "via": [
-    ".entryExists() \u2192 LookupEntry()"
+    ".lookupEntry() \u2192 LookupEntry()"
    ]
   },
   {
@@ -9047,6 +9373,31 @@
   },
   {
    "s": "weed/s3api/s3api_bucket_config.go",
+   "t": "weed/s3api/s3notification/",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".newBucketConfigFromEntry() \u2192 ParseConfiguration()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_bucket_config.go",
+   "t": "weed/s3api/s3notification/",
+   "r": "imports_from",
+   "w": 6,
+   "via": []
+  },
+  {
+   "s": "weed/s3api/s3api_bucket_config.go",
+   "t": "weed/s3api/s3notification/",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "BucketConfig \u2192 Configuration"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_bucket_config.go",
    "t": "weed/s3api/s3tables/utils.go",
    "r": "calls",
    "w": 1,
@@ -9252,24 +9603,12 @@
    "s": "weed/s3api/s3api_bucket_handlers.go",
    "t": "weed/s3api/auth_credentials.go",
    "r": "calls",
-   "w": 18,
+   "w": 15,
    "via": [
     ".verifyBucketAdmin() \u2192 objectKeyPolicyRequest()",
     ".ListBucketsHandler() \u2192 .isEnabled()",
     ".ListBucketsHandler() \u2192 .lookupByIdentityName()",
     ".ListBucketsHandler() \u2192 .canListBucketsFromOwnerIndex()"
-   ]
-  },
-  {
-   "s": "weed/s3api/s3api_bucket_handlers.go",
-   "t": "weed/s3api/auth_credentials.go",
-   "r": "references",
-   "w": 6,
-   "via": [
-    ".bucketVisibleToIdentity() \u2192 Identity",
-    ".scanVisibleBuckets() \u2192 Identity",
-    "isBucketOwnedByIdentity() \u2192 Identity",
-    ".setBucketOwner() \u2192 Identity"
    ]
   },
   {
@@ -9627,6 +9966,16 @@
   },
   {
    "s": "weed/s3api/s3api_bucket_handlers_misc.go",
+   "t": "weed/s3api/s3api_bucket_config.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".PutBucketNotificationConfigurationHandler() \u2192 .updateBucketConfig()",
+    ".GetBucketNotificationConfigurationHandler() \u2192 .getBucketConfig()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_bucket_handlers_misc.go",
    "t": "weed/s3api/s3api_bucket_handlers.go",
    "r": "calls",
    "w": 9,
@@ -9635,6 +9984,15 @@
     ".PutBucketRequestPaymentHandler() \u2192 .checkBucket()",
     ".GetBucketAccelerateConfigurationHandler() \u2192 .checkBucket()",
     ".PutBucketAccelerateConfigurationHandler() \u2192 .checkBucket()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_bucket_handlers_misc.go",
+   "t": "weed/s3api/s3api_bucket_notification.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".PutBucketNotificationConfigurationHandler() \u2192 .notificationTargetRegistry()"
    ]
   },
   {
@@ -9650,7 +10008,7 @@
    "s": "weed/s3api/s3api_bucket_handlers_misc.go",
    "t": "weed/s3api/s3api_handlers.go",
    "r": "calls",
-   "w": 7,
+   "w": 8,
    "via": [
     ".GetBucketPolicyStatusHandler() \u2192 writeSuccessResponseXML()",
     ".PutBucketRequestPaymentHandler() \u2192 writeSuccessResponseEmpty()",
@@ -9660,9 +10018,18 @@
   },
   {
    "s": "weed/s3api/s3api_bucket_handlers_misc.go",
+   "t": "weed/s3api/s3api_notification_publish.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".PutBucketNotificationConfigurationHandler() \u2192 .sendNotificationTestEvents()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_bucket_handlers_misc.go",
    "t": "weed/s3api/s3err/",
    "r": "calls",
-   "w": 9,
+   "w": 10,
    "via": [
     ".GetBucketPolicyStatusHandler() \u2192 WriteErrorResponse()",
     ".PutBucketRequestPaymentHandler() \u2192 WriteErrorResponse()",
@@ -9675,6 +10042,22 @@
    "t": "weed/s3api/s3err/",
    "r": "imports_from",
    "w": 4,
+   "via": []
+  },
+  {
+   "s": "weed/s3api/s3api_bucket_handlers_misc.go",
+   "t": "weed/s3api/s3notification/",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".PutBucketNotificationConfigurationHandler() \u2192 ParseConfiguration()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_bucket_handlers_misc.go",
+   "t": "weed/s3api/s3notification/",
+   "r": "imports_from",
+   "w": 6,
    "via": []
   },
   {
@@ -9838,6 +10221,70 @@
    ]
   },
   {
+   "s": "weed/s3api/s3api_bucket_notification.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 3,
+   "via": [
+    ".loadNotificationTargetsFromEntry() \u2192 Entry",
+    ".onNotificationTargetsChange() \u2192 Entry",
+    ".onNotificationTargetsChange() \u2192 Entry"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_bucket_notification.go",
+   "t": "weed/pb/filer_pb/filer_pb_helper.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".loadNotificationTargets() \u2192 LookupEntry()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_bucket_notification.go",
+   "t": "weed/s3api/s3api_handlers.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".loadNotificationTargets() \u2192 .WithFilerClient()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_bucket_notification.go",
+   "t": "weed/s3api/s3api_notification_publish.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".loadNotificationTargetsFromBytes() \u2192 .syncNotificationPublisher()",
+    ".onNotificationTargetsChange() \u2192 .syncNotificationPublisher()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_bucket_notification.go",
+   "t": "weed/s3api/s3notification/",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".loadNotificationTargetsFromBytes() \u2192 ParseTargets()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_bucket_notification.go",
+   "t": "weed/s3api/s3notification/",
+   "r": "imports_from",
+   "w": 6,
+   "via": []
+  },
+  {
+   "s": "weed/s3api/s3api_bucket_notification.go",
+   "t": "weed/s3api/s3notification/",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".notificationTargetRegistry() \u2192 Registry"
+   ]
+  },
+  {
    "s": "weed/s3api/s3api_bucket_owner_index.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
@@ -9846,16 +10293,6 @@
     "bucketEntryOwner() \u2192 Entry",
     ".maintainBucketOwnerIndex() \u2192 Entry",
     ".dropVanishedFromOwnerIndex() \u2192 Entry"
-   ]
-  },
-  {
-   "s": "weed/s3api/s3api_bucket_owner_index.go",
-   "t": "weed/s3api/auth_credentials.go",
-   "r": "references",
-   "w": 2,
-   "via": [
-    ".listBucketsFromOwnerIndex() \u2192 Identity",
-    ".resolveGrantedBuckets() \u2192 Identity"
    ]
   },
   {
@@ -10765,23 +11202,21 @@
    "s": "weed/s3api/s3api_embedded_iam.go",
    "t": "weed/s3api/auth_credentials.go",
    "r": "calls",
-   "w": 4,
+   "w": 3,
    "via": [
     ".AuthIamManagement() \u2192 recordIdentityInContext()",
     ".refreshIAMConfiguration() \u2192 .LoadS3ApiConfigurationFromCredentialManager()",
-    ".ReloadConfiguration() \u2192 .LoadS3ApiConfigurationFromCredentialManager()",
-    ".AuthorizeIamAction() \u2192 .isAdmin()"
+    ".ReloadConfiguration() \u2192 .LoadS3ApiConfigurationFromCredentialManager()"
    ]
   },
   {
    "s": "weed/s3api/s3api_embedded_iam.go",
    "t": "weed/s3api/auth_credentials.go",
    "r": "references",
-   "w": 3,
+   "w": 2,
    "via": [
     "EmbeddedIamApi \u2192 IdentityAccessManagement",
-    "NewEmbeddedIamApi() \u2192 IdentityAccessManagement",
-    ".AuthorizeIamAction() \u2192 Identity"
+    "NewEmbeddedIamApi() \u2192 IdentityAccessManagement"
    ]
   },
   {
@@ -11011,11 +11446,12 @@
    "s": "weed/s3api/s3api_iceberg_credentials.go",
    "t": "weed/s3api/s3_constants/",
    "r": "calls",
-   "w": 3,
+   "w": 4,
    "via": [
     ".VendTableCredentials() \u2192 AccessKeyIdFromContext()",
     ".VendTableCredentials() \u2192 StoredCredentialFromContext()",
-    ".VendTableCredentials() \u2192 StoredCredentialFingerprint()"
+    ".VendTableCredentials() \u2192 StoredCredentialFingerprint()",
+    ".VendTableCredentials() \u2192 CredentialExpirationFromContext()"
    ]
   },
   {
@@ -11265,6 +11701,87 @@
    "via": []
   },
   {
+   "s": "weed/s3api/s3api_notification_publish.go",
+   "t": "weed/s3api/s3_constants/",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "notificationPrincipal() \u2192 GetIdentityNameFromContext()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_notification_publish.go",
+   "t": "weed/s3api/s3_constants/",
+   "r": "imports_from",
+   "w": 13,
+   "via": []
+  },
+  {
+   "s": "weed/s3api/s3api_notification_publish.go",
+   "t": "weed/s3api/s3api_bucket_config.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".publishObjectEvent() \u2192 .getBucketConfig()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_notification_publish.go",
+   "t": "weed/s3api/s3api_bucket_notification.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".publishObjectEvent() \u2192 .notificationTargetRegistry()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_notification_publish.go",
+   "t": "weed/s3api/s3err/",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".publishObjectEvent() \u2192 RemoteIP()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_notification_publish.go",
+   "t": "weed/s3api/s3err/",
+   "r": "imports_from",
+   "w": 4,
+   "via": []
+  },
+  {
+   "s": "weed/s3api/s3api_notification_publish.go",
+   "t": "weed/s3api/s3notification/",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    ".newNotificationPublisher() \u2192 NewPublisher()",
+    ".sendNotificationTestEvents() \u2192 TestEventRecord()",
+    ".sendNotificationTestEvents() \u2192 MessageKey()",
+    ".publishObjectEvent() \u2192 MessageKey()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_notification_publish.go",
+   "t": "weed/s3api/s3notification/",
+   "r": "imports_from",
+   "w": 6,
+   "via": []
+  },
+  {
+   "s": "weed/s3api/s3api_notification_publish.go",
+   "t": "weed/s3api/s3notification/",
+   "r": "references",
+   "w": 4,
+   "via": [
+    ".Sync() \u2192 Registry",
+    ".Publish() \u2192 Message",
+    ".sendNotificationTestEvents() \u2192 Configuration",
+    ".syncNotificationPublisher() \u2192 Registry"
+   ]
+  },
+  {
    "s": "weed/s3api/s3api_object_anonymous_read.go",
    "t": "weed/s3api/auth_credentials.go",
    "r": "calls",
@@ -11273,7 +11790,7 @@
     ".deferAnonymousObjectRead() \u2192 recordIdentityInContext()",
     ".authorizeAnonymousObjectRead() \u2192 buildPrincipalARN()",
     ".authorizeAnonymousBucketList() \u2192 buildPrincipalARN()",
-    ".writeAnonymousAwareNotFound() \u2192 refineDenialForBucketName()"
+    ".deferAnonymousObjectRead() \u2192 .isEnabled()"
    ]
   },
   {
@@ -12106,8 +12623,9 @@
    "s": "weed/s3api/s3api_object_handlers_copy.go",
    "t": "weed/filer/filechunks.go",
    "r": "calls",
-   "w": 1,
+   "w": 2,
    "via": [
+    ".CopyObjectHandler() \u2192 FileSize()",
     ".CopyObjectPartHandler() \u2192 FileSize()"
    ]
   },
@@ -12156,12 +12674,12 @@
    "s": "weed/s3api/s3api_object_handlers_copy.go",
    "t": "weed/s3api/bucket_paths.go",
    "r": "calls",
-   "w": 7,
+   "w": 8,
    "via": [
     ".CopyObjectHandler() \u2192 .validateTableBucketObjectPath()",
+    ".CopyObjectHandler() \u2192 .writeTableLayoutDenied()",
     ".CopyObjectHandler() \u2192 .bucketDir()",
-    ".finalizeCopyDestination() \u2192 .bucketDir()",
-    ".rollbackCopyVersion() \u2192 .bucketDir()"
+    ".finalizeCopyDestination() \u2192 .bucketDir()"
    ]
   },
   {
@@ -12370,6 +12888,15 @@
   },
   {
    "s": "weed/s3api/s3api_object_handlers_copy.go",
+   "t": "weed/s3api/s3api_notification_publish.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".CopyObjectHandler() \u2192 .publishObjectEvent()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_copy.go",
    "t": "weed/s3api/s3api_object_handlers.go",
    "r": "calls",
    "w": 4,
@@ -12378,6 +12905,18 @@
     "resolveCopySourceVersionId() \u2192 resolvedSourceVersionId()",
     ".CopyObjectPartHandler() \u2192 .toFilerPath()",
     ".copiedRangeMd5() \u2192 .getEncryptedStreamFromVolumes()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_copy.go",
+   "t": "weed/s3api/s3api_object_handlers_copy_cleanup.go",
+   "r": "calls",
+   "w": 10,
+   "via": [
+    ".CopyObjectHandler() \u2192 copyOwnedChunks()",
+    ".CopyObjectHandler() \u2192 .deleteCopiedChunks()",
+    ".copyChunks() \u2192 .copyChunksConcurrently()",
+    ".copyChunksForRange() \u2192 .copyChunksConcurrently()"
    ]
   },
   {
@@ -12432,12 +12971,12 @@
    "s": "weed/s3api/s3api_object_handlers_copy.go",
    "t": "weed/s3api/s3api_object_handlers_multipart.go",
    "r": "calls",
-   "w": 4,
+   "w": 5,
    "via": [
     ".copyPartLocation() \u2192 .genUploadsFolder()",
+    ".copyPartLocation() \u2192 .genPartUploadPath()",
     ".CopyObjectPartHandler() \u2192 .checkUploadId()",
-    ".CopyObjectPartHandler() \u2192 .genUploadsFolder()",
-    ".CopyObjectPartHandler() \u2192 .uploadStillOpen()"
+    ".CopyObjectPartHandler() \u2192 .genUploadsFolder()"
    ]
   },
   {
@@ -12598,12 +13137,58 @@
   },
   {
    "s": "weed/s3api/s3api_object_handlers_copy.go",
+   "t": "weed/s3api/s3notification/",
+   "r": "imports_from",
+   "w": 6,
+   "via": []
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_copy.go",
    "t": "weed/s3api/tags.go",
    "r": "calls",
    "w": 2,
    "via": [
     "processMetadataBytes() \u2192 parseTagsHeader()",
     "processMetadataBytes() \u2192 ValidateTags()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_copy_cleanup.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 8,
+   "via": [
+    ".copyChunksConcurrently() \u2192 FileChunk",
+    ".copyChunksConcurrently() \u2192 FileChunk",
+    ".deleteCopiedChunks() \u2192 FileChunk",
+    "chunkCopyRollback \u2192 FileChunk"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_copy_cleanup.go",
+   "t": "weed/pb/filer_pb/filer_pb_helper.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "chunkFidKey() \u2192 ToFileIdObject()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_copy_cleanup.go",
+   "t": "weed/s3api/s3api_object_handlers_put.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".deleteCopiedChunks() \u2192 .deleteOrphanedChunks()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_copy_cleanup.go",
+   "t": "weed/s3api/s3api_server.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "chunkCopyRollback \u2192 S3ApiServer"
    ]
   },
   {
@@ -13074,6 +13659,16 @@
   },
   {
    "s": "weed/s3api/s3api_object_handlers_delete.go",
+   "t": "weed/s3api/s3api_notification_publish.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".DeleteObjectHandler() \u2192 .publishObjectEvent()",
+    ".DeleteMultipleObjectsHandler() \u2192 .publishObjectEvent()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_delete.go",
    "t": "weed/s3api/s3api_object_handlers.go",
    "r": "calls",
    "w": 1,
@@ -13203,6 +13798,22 @@
     "validateDeleteObjectIdentifier() \u2192 ErrorCode",
     ".validateDeleteIfMatch() \u2192 ErrorCode",
     ".validateDeleteIfMatch() \u2192 ErrorCode"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_delete.go",
+   "t": "weed/s3api/s3notification/",
+   "r": "imports_from",
+   "w": 6,
+   "via": []
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_delete.go",
+   "t": "weed/s3api/s3notification/",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "removedEvent() \u2192 Event"
    ]
   },
   {
@@ -13374,6 +13985,153 @@
    "w": 1,
    "via": [
     "verifyArchiveChecksums() \u2192 ErrorCode"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_get_part.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 2,
+   "via": [
+    ".streamPart() \u2192 Entry",
+    ".latestPartAttempt() \u2192 Entry"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_get_part.go",
+   "t": "weed/s3api/auth_credentials.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".checkIncompleteUploadGrant() \u2192 .VerifyActionPermission()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_get_part.go",
+   "t": "weed/s3api/filer_multipart.go",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    ".getOpenUploadPart() \u2192 getEtagFromEntry()",
+    ".latestPartAttempt() \u2192 compareLatestPartAttempt()",
+    ".getCompletedUploadPart() \u2192 .uploadCompleted()",
+    ".latestPartAttempt() \u2192 .scanPartAttempts()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_get_part.go",
+   "t": "weed/s3api/s3_constants/",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".GetPartHandler() \u2192 GetBucketAndObject()",
+    ".checkIncompleteUploadGrant() \u2192 GetIdentityFromContext()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_get_part.go",
+   "t": "weed/s3api/s3_constants/",
+   "r": "imports_from",
+   "w": 13,
+   "via": []
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_get_part.go",
+   "t": "weed/s3api/s3_error_utils.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".GetPartHandler() \u2192 isFilerNotFound()",
+    ".getOpenUploadPart() \u2192 isFilerNotFound()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_get_part.go",
+   "t": "weed/s3api/s3api_bucket_handlers.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".GetPartHandler() \u2192 .checkBucket()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_get_part.go",
+   "t": "weed/s3api/s3api_object_handlers.go",
+   "r": "calls",
+   "w": 9,
+   "via": [
+    ".getCompletedUploadPart() \u2192 partRange()",
+    ".getCompletedUploadPart() \u2192 adjustRangeForPart()",
+    ".streamPart() \u2192 streamCanceled()",
+    ".streamPart() \u2192 logCanceledStream()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_get_part.go",
+   "t": "weed/s3api/s3api_object_handlers_multipart.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".GetPartHandler() \u2192 isMultipartUploadEntry()",
+    ".GetPartHandler() \u2192 .checkUploadId()",
+    ".GetPartHandler() \u2192 .genUploadsFolder()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_get_part.go",
+   "t": "weed/s3api/s3api_object_handlers_put.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".getOpenUploadPart() \u2192 setEtag()",
+    ".getCompletedUploadPart() \u2192 setEtag()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_get_part.go",
+   "t": "weed/s3api/s3api_object_routed_upload.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".GetPartHandler() \u2192 .uploadFiler()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_get_part.go",
+   "t": "weed/s3api/s3api_server.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".getCompletedUploadPart() \u2192 .checkVersionReadGrant()",
+    ".getCompletedUploadPart() \u2192 .recheckPolicyWithObjectEntry()",
+    ".checkIncompleteUploadGrant() \u2192 .recheckPolicyWithObjectEntry()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_get_part.go",
+   "t": "weed/s3api/s3err/",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".GetPartHandler() \u2192 WriteErrorResponse()",
+    ".getOpenUploadPart() \u2192 WriteErrorResponse()",
+    ".getCompletedUploadPart() \u2192 WriteErrorResponse()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_get_part.go",
+   "t": "weed/s3api/s3err/",
+   "r": "imports_from",
+   "w": 4,
+   "via": []
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_get_part.go",
+   "t": "weed/s3api/s3err/",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".checkIncompleteUploadGrant() \u2192 ErrorCode"
    ]
   },
   {
@@ -13655,12 +14413,12 @@
    "s": "weed/s3api/s3api_object_handlers_multipart.go",
    "t": "weed/s3api/bucket_paths.go",
    "r": "calls",
-   "w": 4,
+   "w": 5,
    "via": [
     ".NewMultipartUploadHandler() \u2192 .validateTableBucketObjectPath()",
+    ".NewMultipartUploadHandler() \u2192 .writeTableLayoutDenied()",
     ".CompleteMultipartUploadHandler() \u2192 .validateTableBucketObjectPath()",
-    ".AbortMultipartUploadHandler() \u2192 .validateTableBucketObjectPath()",
-    ".genUploadsFolder() \u2192 .bucketDir()"
+    ".AbortMultipartUploadHandler() \u2192 .validateTableBucketObjectPath()"
    ]
   },
   {
@@ -13777,6 +14535,16 @@
   },
   {
    "s": "weed/s3api/s3api_object_handlers_multipart.go",
+   "t": "weed/s3api/s3api_notification_publish.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".CompleteMultipartUploadHandler() \u2192 withObjectCommit()",
+    ".CompleteMultipartUploadHandler() \u2192 .publishObjectEvent()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_multipart.go",
    "t": "weed/s3api/s3api_object_handlers.go",
    "r": "calls",
    "w": 2,
@@ -13887,24 +14655,22 @@
    ]
   },
   {
+   "s": "weed/s3api/s3api_object_handlers_multipart.go",
+   "t": "weed/s3api/s3notification/",
+   "r": "imports_from",
+   "w": 6,
+   "via": []
+  },
+  {
    "s": "weed/s3api/s3api_object_handlers_postpolicy.go",
    "t": "weed/s3api/auth_credentials.go",
    "r": "calls",
    "w": 6,
    "via": [
-    ".PostPolicyBucketHandler() \u2192 refineDenialForBucketName()",
     ".PostPolicyBucketHandler() \u2192 recordIdentityInContext()",
     ".PostPolicyBucketHandler() \u2192 objectKeyPolicyRequest()",
-    ".PostPolicyBucketHandler() \u2192 .isEnabled()"
-   ]
-  },
-  {
-   "s": "weed/s3api/s3api_object_handlers_postpolicy.go",
-   "t": "weed/s3api/auth_credentials.go",
-   "r": "references",
-   "w": 1,
-   "via": [
-    ".doesPolicySignatureMatch() \u2192 Identity"
+    ".PostPolicyBucketHandler() \u2192 .isEnabled()",
+    ".PostPolicyBucketHandler() \u2192 .refineDenialForBucketName()"
    ]
   },
   {
@@ -13990,6 +14756,16 @@
   },
   {
    "s": "weed/s3api/s3api_object_handlers_postpolicy.go",
+   "t": "weed/s3api/s3api_notification_publish.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".PostPolicyBucketHandler() \u2192 withObjectCommit()",
+    ".PostPolicyBucketHandler() \u2192 .publishObjectEvent()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_postpolicy.go",
    "t": "weed/s3api/s3api_object_handlers_put.go",
    "r": "calls",
    "w": 7,
@@ -14059,6 +14835,13 @@
    ]
   },
   {
+   "s": "weed/s3api/s3api_object_handlers_postpolicy.go",
+   "t": "weed/s3api/s3notification/",
+   "r": "imports_from",
+   "w": 6,
+   "via": []
+  },
+  {
    "s": "weed/s3api/s3api_object_handlers_put.go",
    "t": "weed/filer/filechunk_manifest.go",
    "r": "calls",
@@ -14073,9 +14856,10 @@
    "s": "weed/s3api/s3api_object_handlers_put.go",
    "t": "weed/filer/filechunks.go",
    "r": "calls",
-   "w": 3,
+   "w": 4,
    "via": [
     ".putToFiler() \u2192 ETag()",
+    ".putToFiler() \u2192 FileSize()",
     "objectETag() \u2192 ETagOfInlineContent()",
     "objectETag() \u2192 ETagChunks()"
    ]
@@ -14105,8 +14889,9 @@
    "s": "weed/s3api/s3api_object_handlers_put.go",
    "t": "weed/pb/filer_pb/filer_pb_helper.go",
    "r": "calls",
-   "w": 2,
+   "w": 3,
    "via": [
+    ".putToFiler() \u2192 CreateEntryWithResponse()",
     "sameFileChunks() \u2192 ToFileIdObject()",
     ".assignUploadVolume() \u2192 AssignVolumeResponseError()"
    ]
@@ -14135,12 +14920,12 @@
    "s": "weed/s3api/s3api_object_handlers_put.go",
    "t": "weed/s3api/bucket_paths.go",
    "r": "calls",
-   "w": 8,
+   "w": 9,
    "via": [
     ".PutObjectHandler() \u2192 volumeVerifyPutAllowed()",
     ".putToFiler() \u2192 isVolumeVerifyKey()",
     ".PutObjectHandler() \u2192 .validateTableBucketObjectPathOrVerify()",
-    ".PutObjectHandler() \u2192 .bucketDir()"
+    ".PutObjectHandler() \u2192 .writeTableLayoutDenied()"
    ]
   },
   {
@@ -14356,6 +15141,18 @@
   },
   {
    "s": "weed/s3api/s3api_object_handlers_put.go",
+   "t": "weed/s3api/s3api_notification_publish.go",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    ".PutObjectHandler() \u2192 withObjectCommit()",
+    ".PutObjectHandler() \u2192 noteObjectCommit()",
+    ".putToFiler() \u2192 noteObjectCommit()",
+    ".PutObjectHandler() \u2192 .publishObjectEvent()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_put.go",
    "t": "weed/s3api/s3api_object_handlers.go",
    "r": "calls",
    "w": 14,
@@ -14554,6 +15351,13 @@
     ".withObjectWriteLock() \u2192 ErrorCode",
     "putFinalize \u2192 ErrorCode"
    ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers_put.go",
+   "t": "weed/s3api/s3notification/",
+   "r": "imports_from",
+   "w": 6,
+   "via": []
   },
   {
    "s": "weed/s3api/s3api_object_handlers_put.go",
@@ -15330,6 +16134,15 @@
     "buildWriteCondition() \u2192 WriteCondition",
     "buildDeleteCondition() \u2192 WriteCondition",
     "clause() \u2192 WriteCondition_Kind"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_routed_write.go",
+   "t": "weed/pb/filer_pb/filer_pb_helper.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".routedSelfCopy() \u2192 UpdateEntryWithResponse()"
    ]
   },
   {
@@ -16298,7 +17111,7 @@
     "NewS3ApiServerWithStore() \u2192 NewIdentityAccessManagementWithStore()",
     ".checkPolicyWithEntry() \u2192 Action",
     ".checkPolicyWithEntry() \u2192 buildPrincipalARN()",
-    ".recheckPolicyWithObjectEntry() \u2192 refineDenialForBucketName()"
+    ".recheckPolicyWithObjectEntry() \u2192 buildPrincipalARN()"
    ]
   },
   {
@@ -16582,6 +17395,15 @@
   },
   {
    "s": "weed/s3api/s3api_server.go",
+   "t": "weed/s3api/s3api_bucket_notification.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "NewS3ApiServerWithStore() \u2192 .loadNotificationTargets()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_server.go",
    "t": "weed/s3api/s3api_bucket_owner_index.go",
    "r": "calls",
    "w": 1,
@@ -16696,6 +17518,25 @@
   },
   {
    "s": "weed/s3api/s3api_server.go",
+   "t": "weed/s3api/s3api_notification_publish.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    "NewS3ApiServerWithStore() \u2192 .newNotificationPublisher()",
+    ".Shutdown() \u2192 .Close()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_server.go",
+   "t": "weed/s3api/s3api_notification_publish.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "S3ApiServer \u2192 notificationPublisher"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_server.go",
    "t": "weed/s3api/s3api_object_anonymous_read.go",
    "r": "calls",
    "w": 6,
@@ -16773,6 +17614,15 @@
    "via": [
     ".registerRouter() \u2192 .DeleteObjectHandler()",
     ".registerRouter() \u2192 .DeleteMultipleObjectsHandler()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_server.go",
+   "t": "weed/s3api/s3api_object_handlers_get_part.go",
+   "r": "indirect_call",
+   "w": 1,
+   "via": [
+    ".registerRouter() \u2192 .GetPartHandler()"
    ]
   },
   {
@@ -16980,6 +17830,22 @@
   },
   {
    "s": "weed/s3api/s3api_server.go",
+   "t": "weed/s3api/s3notification/",
+   "r": "imports_from",
+   "w": 6,
+   "via": []
+  },
+  {
+   "s": "weed/s3api/s3api_server.go",
+   "t": "weed/s3api/s3notification/",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "S3ApiServer \u2192 Registry"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_server.go",
    "t": "weed/s3api/stats.go",
    "r": "calls",
    "w": 1,
@@ -17072,7 +17938,7 @@
    "s": "weed/s3api/s3api_sts.go",
    "t": "weed/s3api/auth_credentials.go",
    "r": "calls",
-   "w": 10,
+   "w": 9,
    "via": [
     ".handleAssumeRole() \u2192 recordIdentityInContext()",
     ".handleAssumeRole() \u2192 Action",
@@ -17084,11 +17950,10 @@
    "s": "weed/s3api/s3api_sts.go",
    "t": "weed/s3api/auth_credentials.go",
    "r": "references",
-   "w": 3,
+   "w": 2,
    "via": [
     "STSHandlers \u2192 IdentityAccessManagement",
-    "NewSTSHandlers() \u2192 IdentityAccessManagement",
-    ".callerPrincipalArn() \u2192 Identity"
+    "NewSTSHandlers() \u2192 IdentityAccessManagement"
    ]
   },
   {
@@ -17495,6 +18360,31 @@
    ]
   },
   {
+   "s": "weed/s3api/s3notification/",
+   "t": "weed/s3api/s3err/",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".Error() \u2192 GetAPIError()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3notification/",
+   "t": "weed/s3api/s3err/",
+   "r": "imports_from",
+   "w": 4,
+   "via": []
+  },
+  {
+   "s": "weed/s3api/s3notification/",
+   "t": "weed/s3api/s3err/",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "ConfigError \u2192 ErrorCode"
+   ]
+  },
+  {
    "s": "weed/s3api/s3tables/filer_ops.go",
    "t": "weed/filer/filer_delete_entry.go",
    "r": "calls",
@@ -17516,7 +18406,7 @@
    "s": "weed/s3api/s3tables/filer_ops.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 71,
+   "w": 72,
    "via": [
     ".createDirectory() \u2192 SeaweedFilerClient",
     ".createDirectoryExclusive() \u2192 SeaweedFilerClient",
@@ -17568,7 +18458,7 @@
    "s": "weed/s3api/s3tables/filer_ops.go",
    "t": "weed/s3api/s3tables/utils.go",
    "r": "calls",
-   "w": 20,
+   "w": 23,
    "via": [
     ".createDirectoryEntry() \u2192 splitPath()",
     ".ensureDirectory() \u2192 splitPath()",
@@ -17994,7 +18884,7 @@
    "s": "weed/s3api/s3tables/handler_table.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 8,
+   "w": 9,
    "via": [
     ".listTablesInNamespaceWithClient() \u2192 SeaweedFilerClient",
     ".listTablesWithClient() \u2192 SeaweedFilerClient",
@@ -18004,21 +18894,30 @@
   },
   {
    "s": "weed/s3api/s3tables/handler_table.go",
+   "t": "weed/pb/filer_pb/filer_pb_helper.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "TableRegistered() \u2192 LookupEntry()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3tables/handler_table.go",
    "t": "weed/s3api/s3tables/filer_ops.go",
    "r": "calls",
-   "w": 21,
+   "w": 22,
    "via": [
+    ".handleCreateTable() \u2192 catalogAssignedLocation()",
     ".handleCreateTable() \u2192 isUnfinishedCreate()",
     ".handleCreateTable() \u2192 CatalogRecordRoot()",
-    ".handleCreateTable() \u2192 isNamespaceCreatedAt()",
-    ".handleRegisterTable() \u2192 isUnfinishedCreate()"
+    ".handleCreateTable() \u2192 isNamespaceCreatedAt()"
    ]
   },
   {
    "s": "weed/s3api/s3tables/handler_table.go",
    "t": "weed/s3api/s3tables/handler.go",
    "r": "calls",
-   "w": 73,
+   "w": 78,
    "via": [
     ".handleGetTable() \u2192 getIdentityActions()",
     ".handleGetTable() \u2192 callerSubject()",
@@ -18064,7 +18963,7 @@
    "s": "weed/s3api/s3tables/handler_table.go",
    "t": "weed/s3api/s3tables/utils.go",
    "r": "calls",
-   "w": 49,
+   "w": 52,
    "via": [
     ".handleCreateTable() \u2192 GetTablePath()",
     ".handleCreateTable() \u2192 EntryType()",
@@ -18098,12 +18997,12 @@
    "s": "weed/s3api/s3tables/handler_view.go",
    "t": "weed/s3api/s3tables/filer_ops.go",
    "r": "calls",
-   "w": 11,
+   "w": 12,
    "via": [
+    ".handleCreateView() \u2192 catalogAssignedLocation()",
     ".handleCreateView() \u2192 isNamespaceCreatedAt()",
     ".handleCreateView() \u2192 isUnfinishedCreate()",
-    ".handleCreateView() \u2192 CatalogRecordRoot()",
-    ".handleGetView() \u2192 isUnfinishedCreate()"
+    ".handleCreateView() \u2192 CatalogRecordRoot()"
    ]
   },
   {
@@ -19350,8 +20249,8 @@
    "r": "calls",
    "w": 2,
    "via": [
-    ".CreateEntry() \u2192 WithSyncWrite()",
-    ".updateEntry() \u2192 .findEntry()"
+    ".fencedFindEntry() \u2192 WithoutLookupWrites()",
+    ".CreateEntry() \u2192 WithSyncWrite()"
    ]
   },
   {
@@ -19542,15 +20441,6 @@
    "via": [
     "resolveFidsBehindManifests() \u2192 HasChunkManifest()",
     "resolveFidsBehindManifests() \u2192 ResolveChunkManifest()"
-   ]
-  },
-  {
-   "s": "weed/server/filer_grpc_server_batch_lookup.go",
-   "t": "weed/filer/filer.go",
-   "r": "calls",
-   "w": 1,
-   "via": [
-    "lookupDirectoryEntries() \u2192 .findEntry()"
    ]
   },
   {
@@ -20305,18 +21195,19 @@
    "s": "weed/worker/tasks/iceberg/",
    "t": "weed/pb/filer.proto",
    "r": "calls",
-   "w": 3,
+   "w": 5,
    "via": [
     ".Detect() \u2192 NewSeaweedFilerClient()",
     ".Execute() \u2192 NewSeaweedFilerClient()",
-    ".dialFiler() \u2192 NewSeaweedFilerClient()"
+    ".dialFiler() \u2192 NewSeaweedFilerClient()",
+    ".Detect() \u2192 NewSeaweedFilerClient()"
    ]
   },
   {
    "s": "weed/worker/tasks/iceberg/",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 60,
+   "w": 71,
    "via": [
     ".compactDataFiles() \u2192 SeaweedFilerClient",
     "collectPositionDeletes() \u2192 SeaweedFilerClient",
@@ -20328,9 +21219,10 @@
    "s": "weed/worker/tasks/iceberg/",
    "t": "weed/pb/filer_pb/filer_client.go",
    "r": "calls",
-   "w": 1,
+   "w": 2,
    "via": [
-    "deleteFilerFile() \u2192 DoRemove()"
+    "deleteFilerFile() \u2192 DoRemove()",
+    "listDirNames() \u2192 SeaweedList()"
    ]
   },
   {
@@ -20370,19 +21262,19 @@
    "s": "weed/worker/tasks/iceberg/",
    "t": "weed/s3api/s3tables/iceberg_manifest.go",
    "r": "calls",
-   "w": 5,
+   "w": 6,
    "via": [
     ".compactDataFiles() \u2192 ReadManifest()",
     "collectDeleteRewriteGroups() \u2192 ReadManifest()",
     ".rewritePositionDeleteFiles() \u2192 ReadManifest()",
-    "hasEligibleCompaction() \u2192 ReadManifest()"
+    "rewriteDeleteManifestsWithout() \u2192 ReadManifest()"
    ]
   },
   {
    "s": "weed/worker/tasks/iceberg/",
    "t": "weed/s3api/s3tables/iceberg_manifest_list.go",
    "r": "calls",
-   "w": 5,
+   "w": 6,
    "via": [
     ".compactDataFiles() \u2192 ReadManifestList()",
     ".rewritePositionDeleteFiles() \u2192 ReadManifestList()",
@@ -20406,11 +21298,12 @@
    "s": "weed/worker/tasks/iceberg/",
    "t": "weed/s3api/s3tables/utils.go",
    "r": "calls",
-   "w": 3,
+   "w": 5,
    "via": [
     ".scanTablesForMaintenance() \u2192 IsTableBucketEntry()",
     "isIcebergTableEntry() \u2192 EntryType()",
-    "tableDataPath() \u2192 TableDataDirFromMetadataLocation()"
+    "tableDataPath() \u2192 TableDataDirFromMetadataLocation()",
+    ".copyTopicTable() \u2192 ParseBucketNameFromARN()"
    ]
   }
  ]
