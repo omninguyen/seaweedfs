@@ -7,7 +7,9 @@ layers = json.load(open(sys.argv[2])) if len(sys.argv) > 3 else {}
 out = sys.argv[-1]
 CORE = 'weed/s3api/'
 FILE_PKGS = ('s3tables/', 'iceberg/', 'lance/', 's3vectors/')     # graphed file by file
-COLLAPSED_EXTRA = ('weed/worker/tasks/iceberg/', 'weed/filer/abstract_sql/')  # outside s3api, one node
+COLLAPSED_EXTRA = ('weed/filer/abstract_sql/',)                # outside s3api, one node
+# The Iceberg maintenance worker, graphed one node per file (lane 11).
+WORKER_FILE_DIRS = ('weed/worker/tasks/iceberg/',)
 # Filer files graphed one node per file (lanes 12-19).
 FILER_FILE_DIRS = ('weed/filer/', 'weed/filer/empty_folder_cleanup/', 'weed/pb/filer_pb/')
 FILER_SERVER_PREFIXES = ('weed/server/filer_grpc_',)
@@ -21,6 +23,8 @@ def node_key(sf):
     for d in FILER_FILE_DIRS:
         if sf.startswith(d) and '/' not in sf[len(d):]: return sf
     if sf.startswith(FILER_SERVER_PREFIXES) and '/' not in sf[len('weed/server/'):]: return sf
+    for d in WORKER_FILE_DIRS:
+        if sf.startswith(d) and '/' not in sf[len(d):]: return sf
     for pkg in COLLAPSED_EXTRA:
         if sf.startswith(pkg) and '/' not in sf[len(pkg):]: return pkg
     if not sf.startswith(CORE): return None

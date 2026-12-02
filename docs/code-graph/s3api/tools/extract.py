@@ -5,11 +5,12 @@ REPO = Path('/home/user/seaweedfs')
 S3 = REPO / 'weed/s3api'
 NEIGH = ['s3err','s3_constants','policy_engine','s3lifecycle','lifecycle_xml','s3bucket','cors','s3lifecycle/scheduler','s3_objectlock','policy','s3notification']
 # Satellite packages graphed file by file (the S3 Tables catalog, lane 20, and
-# lanes 8-10), and the Iceberg maintenance worker, which arrange.py collapses to
-# one node (lane 11). s3tables/s3tablestest is test support and stays out: only
-# the package's top-level files are globbed.
+# lanes 8-10). s3tables/s3tablestest is test support and stays out: only the
+# package's top-level files are globbed.
 FILE_PKGS = ['s3tables', 'iceberg', 'lance', 's3vectors']
-EXTRA_NEIGH = [REPO / 'weed/worker/tasks/iceberg']
+# The Iceberg maintenance worker (lane 11), graphed file by file. Its testdata/
+# holds no Go and is not globbed; testing_api.go is excluded below.
+WORKER_FILE_DIRS = [REPO / 'weed/worker/tasks/iceberg']
 # The filer the gateway stores everything in (lanes 12-19): the filer package's
 # top-level files, its empty-folder cleaner, the hand-written filer_pb client
 # code and the filer's gRPC server files (its handlers, the token scope it
@@ -21,7 +22,9 @@ FILER_COLLAPSED = [REPO / 'weed/filer/abstract_sql']
 FILER_SERVER_GLOBS = [(REPO / 'weed/server', 'filer_grpc_*.go')]
 EXCLUDE = {'weed/s3api/kms_azure.go', 'weed/s3api/policy_engine/examples.go',
            # test-support hooks other packages' tests call; not production paths
-           'weed/filer/filer_notify_read_testing.go', 'weed/filer/meta_aggregator_testing.go'}
+           'weed/filer/filer_notify_read_testing.go', 'weed/filer/meta_aggregator_testing.go',
+           # exported wrappers the test/s3tables integration tests call
+           'weed/worker/tasks/iceberg/testing_api.go'}
 def ok(p):
     rel = str(p.relative_to(REPO))
     return p.suffix == '.go' and not p.name.endswith('_test.go') and rel not in EXCLUDE
@@ -31,9 +34,9 @@ for d in NEIGH:
     neigh += sorted(p for p in (S3/d).glob('*.go') if ok(p))
 for d in FILE_PKGS:
     seeds += sorted(p for p in (S3/d).glob('*.go') if ok(p))
-for d in EXTRA_NEIGH + FILER_COLLAPSED:
+for d in FILER_COLLAPSED:
     neigh += sorted(p for p in d.glob('*.go') if ok(p))
-for d in FILER_FILE_DIRS:
+for d in WORKER_FILE_DIRS + FILER_FILE_DIRS:
     seeds += sorted(p for p in d.glob('*.go') if ok(p))
 for d, pattern in FILER_SERVER_GLOBS:
     seeds += sorted(p for p in d.glob(pattern) if ok(p))
