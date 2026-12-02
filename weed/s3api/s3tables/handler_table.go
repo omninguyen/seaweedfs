@@ -39,6 +39,10 @@ func (h *S3TablesHandler) handleCreateTable(w http.ResponseWriter, r *http.Reque
 		h.writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, fmt.Sprintf("unsupported format %q", req.Format))
 		return fmt.Errorf("invalid format")
 	}
+	if req.MetadataLocation != "" && !catalogAssignedLocation(r.Context()) {
+		h.writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, ErrClientTableLocation.Error())
+		return ErrClientTableLocation
+	}
 
 	target, err := h.authorizeCreateTable(w, r, filerClient, req.TableBucketARN, req.Namespace, req.Name, req.Tags, false)
 	if err != nil {
@@ -89,6 +93,16 @@ func (h *S3TablesHandler) handleCreateTable(w http.ResponseWriter, r *http.Reque
 		if existingIsView {
 			h.writeError(w, http.StatusConflict, ErrCodeTableAlreadyExists, fmt.Sprintf("a view named %s already exists", tableName))
 			return fmt.Errorf("view name conflict: %s", tableName)
+		}
+		// only a caller who may read the existing table gets it back
+		readable, readErr := h.mayReadTable(r, filerClient, bucketName, namespaceName, tableName, tablePath, existingMetadata.OwnerAccountID)
+		if readErr != nil {
+			h.writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to check table")
+			return readErr
+		}
+		if !readable {
+			h.writeError(w, http.StatusConflict, ErrCodeTableAlreadyExists, fmt.Sprintf("table %s already exists", tableName))
+			return fmt.Errorf("table %s already exists", tableName)
 		}
 		// Creating a table that already exists is idempotent, but only for the
 		// same format. Handing a Lance client an Iceberg table's location, or the
@@ -1377,6 +1391,20 @@ func (h *S3TablesHandler) readTableMetadata(ctx context.Context, client filer_pb
 	return tableMetadata(entry)
 }
 
+// TableRegistered reports whether a table is registered under the name, as
+// GetTable finds it but before any policy hides it from the caller.
+func TableRegistered(ctx context.Context, client filer_pb.SeaweedFilerClient, bucketName, namespace, tableName string) (bool, error) {
+	dir, name := splitPath(GetTablePath(bucketName, namespace, tableName))
+	resp, err := filer_pb.LookupEntry(ctx, client, &filer_pb.LookupDirectoryEntryRequest{Directory: dir, Name: name})
+	if err == nil {
+		_, err = tableMetadata(resp.Entry)
+	}
+	if errors.Is(err, filer_pb.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // tableMetadata extracts the table-metadata xattr from an entry. A view stored
 // at the same name is reported absent, the way GetTable and the renamer's
 // entry-type check already treat kind mismatches, and so is a record its
@@ -1764,10 +1792,17 @@ func (h *S3TablesHandler) renameCatalogEntry(w http.ResponseWriter, r *http.Requ
 	if err := h.refuseClaimedNamespace(w, r, filerClient, destNamespacePath, destNamespace, isDestNamespace); err != nil {
 		return err
 	}
-	if metadata.root(bucketName, srcPath) == srcPath {
-		if err := h.refuseClaimedLocation(w, r, filerClient, bucketName, destPath, destPath); err != nil {
-			return err
+	// a rename moves the record, not the files: a record rooted at its name path stays put
+	if metadata.root(bucketName, srcPath) != metadata.root(bucketName, destPath) {
+		for _, namespace := range [][]string{req.SourceNamespace, req.DestNamespace} {
+			if vectorErr := h.checkVectorNamespaceWrite(r.Context(), filerClient, bucketName, namespace); vectorErr != nil {
+				h.writeError(w, http.StatusForbidden, ErrCodeAccessDenied, vectorNamespaceReadOnly)
+				return vectorErr
+			}
 		}
+		message := fmt.Sprintf("a %s without a stored location cannot be renamed: its files stay at its name path", kind.noun)
+		h.writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, message)
+		return errors.New(message)
 	}
 
 	metadata.Name = destName
@@ -2206,9 +2241,8 @@ func (h *S3TablesHandler) handleUpdateTable(w http.ResponseWriter, r *http.Reque
 	newRoot := CatalogRecordRoot(target.bucketName, target.tablePath, req.MetadataLocation, metadata.WarehouseLocation)
 	movesRoot := req.MetadataLocation != "" && newRoot != metadata.root(target.bucketName, target.tablePath)
 	if movesRoot {
-		if err := h.refuseClaimedLocation(w, r, filerClient, target.bucketName, target.tablePath, newRoot); err != nil {
-			return err
-		}
+		h.writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, ErrLocationMove.Error())
+		return ErrLocationMove
 	}
 	if req.MetadataLocation != "" {
 		metadata.MetadataLocation = req.MetadataLocation
@@ -2479,4 +2513,26 @@ func (h *S3TablesHandler) refuseClaimedNamespace(w http.ResponseWriter, r *http.
 		return err
 	}
 	return nil
+}
+
+// mayReadTable reports whether the caller may read (GetTable) the existing
+// table at tablePath, under its own and its bucket's policies and tags.
+func (h *S3TablesHandler) mayReadTable(r *http.Request, filerClient FilerClient, bucketName, namespaceName, tableName, tablePath, ownerAccountID string) (bool, error) {
+	tablePolicy, bucketPolicy, bucketTags, bucketMetadata, err := h.loadAuthContext(r, filerClient, tablePath, GetTableBucketPath(bucketName))
+	if err != nil {
+		return false, err
+	}
+	var tableTags map[string]string
+	err = filerClient.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
+		var err error
+		tableTags, err = h.readTags(r.Context(), client, tablePath)
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	tableARN := h.generateTableARN(ownerAccountID, bucketName, namespaceName+"/"+tableName)
+	bucketARN := h.generateTableBucketARN(bucketMetadata.OwnerAccountID, bucketName)
+	return h.canReadEntry("GetTable", h.getAccountID(r), ownerAccountID, bucketMetadata.OwnerAccountID, tablePolicy, bucketPolicy,
+		tableARN, bucketARN, bucketName, namespaceName, tableName, bucketTags, tableTags, getIdentityActions(r), r), nil
 }

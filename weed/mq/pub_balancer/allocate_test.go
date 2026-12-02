@@ -204,3 +204,114 @@ func TestEnsureAssignmentsToActiveBrokersX(t *testing.T) {
 		})
 	}
 }
+
+func brokerSet(addresses ...string) cmap.ConcurrentMap[string, *BrokerStats] {
+	brokers := cmap.New[*BrokerStats]()
+	for _, address := range addresses {
+		brokers.Set(address, &BrokerStats{})
+	}
+	return brokers
+}
+
+func TestEnsureAssignmentsNeverFollowsItself(t *testing.T) {
+	brokers := brokerSet("localhost:1")
+	assignments := AllocateTopicPartitions(brokers, 1)
+	for i := 0; i < 10; i++ {
+		EnsureAssignmentsToActiveBrokers(brokers, 1, assignments)
+	}
+	assert.Equal(t, "localhost:1", assignments[0].LeaderBroker)
+	assert.Equal(t, "", assignments[0].FollowerBroker)
+
+	brokers = brokerSet("localhost:1", "localhost:2")
+	selfFollowing := &mq_pb.BrokerPartitionAssignment{LeaderBroker: "localhost:1", FollowerBroker: "localhost:1"}
+	assert.True(t, EnsureAssignmentsToActiveBrokers(brokers, 1, []*mq_pb.BrokerPartitionAssignment{selfFollowing}))
+	assert.Equal(t, "localhost:1", selfFollowing.LeaderBroker)
+	assert.Equal(t, "localhost:2", selfFollowing.FollowerBroker)
+}
+
+func TestEnsureAssignmentsKeepsLeaderWithoutReplacement(t *testing.T) {
+	assignment := &mq_pb.BrokerPartitionAssignment{LeaderBroker: "localhost:1", FollowerBroker: "localhost:2"}
+	EnsureAssignmentsToActiveBrokers(brokerSet(), 1, []*mq_pb.BrokerPartitionAssignment{assignment})
+	assert.Equal(t, "localhost:1", assignment.LeaderBroker)
+}
+
+func TestEnsureAssignmentsPromotesTheOnlyLiveFollower(t *testing.T) {
+	assignment := &mq_pb.BrokerPartitionAssignment{LeaderBroker: "localhost:1", FollowerBroker: "localhost:2"}
+	assert.True(t, EnsureAssignmentsToActiveBrokers(brokerSet("localhost:2"), 1, []*mq_pb.BrokerPartitionAssignment{assignment}))
+	assert.Equal(t, "localhost:2", assignment.LeaderBroker)
+	assert.Equal(t, "", assignment.FollowerBroker)
+}
+
+func TestEnsureAssignmentsLeavesLiveAssignmentsAlone(t *testing.T) {
+	assignment := &mq_pb.BrokerPartitionAssignment{LeaderBroker: "localhost:1", FollowerBroker: "localhost:2"}
+	assert.False(t, EnsureAssignmentsToActiveBrokers(brokerSet("localhost:1", "localhost:2", "localhost:3"), 1, []*mq_pb.BrokerPartitionAssignment{assignment}))
+}
+
+func TestAllocatedAssignmentsStartAtEpochOne(t *testing.T) {
+	for _, assignment := range AllocateTopicPartitions(brokerSet("localhost:1", "localhost:2"), 4) {
+		assert.Equal(t, int64(1), assignment.Epoch)
+	}
+	for _, assignment := range AllocateTopicPartitions(brokerSet(), 2) {
+		assert.Equal(t, "", assignment.LeaderBroker)
+		assert.Equal(t, int64(0), assignment.Epoch)
+	}
+}
+
+func TestEnsureAssignmentsBumpsEpochWithThePair(t *testing.T) {
+	assignment := &mq_pb.BrokerPartitionAssignment{LeaderBroker: "localhost:1", FollowerBroker: "localhost:9", Epoch: 3}
+	assert.True(t, EnsureAssignmentsToActiveBrokers(brokerSet("localhost:1", "localhost:2"), 1, []*mq_pb.BrokerPartitionAssignment{assignment}))
+	assert.Equal(t, "localhost:2", assignment.FollowerBroker)
+	assert.Equal(t, int64(4), assignment.Epoch, "a follower change starts a new generation")
+
+	assert.True(t, EnsureAssignmentsToActiveBrokers(brokerSet("localhost:2"), 1, []*mq_pb.BrokerPartitionAssignment{assignment}))
+	assert.Equal(t, "localhost:2", assignment.LeaderBroker)
+	assert.Equal(t, int64(5), assignment.Epoch)
+
+	sameBroker := &mq_pb.BrokerPartitionAssignment{LeaderBroker: "localhost:1", FollowerBroker: "localhost:2", Epoch: 2}
+	EnsureAssignmentsToActiveBrokers(brokerSet("localhost:1.18001", "localhost:2.18002"), 1, []*mq_pb.BrokerPartitionAssignment{sameBroker})
+	assert.Equal(t, int64(2), sameBroker.Epoch, "re-spelling the same pair's addresses keeps the epoch")
+
+	unassigned := &mq_pb.BrokerPartitionAssignment{}
+	EnsureAssignmentsToActiveBrokers(brokerSet(), 1, []*mq_pb.BrokerPartitionAssignment{unassigned})
+	assert.Equal(t, int64(0), unassigned.Epoch)
+	assert.True(t, EnsureAssignmentsToActiveBrokers(brokerSet("localhost:1"), 1, []*mq_pb.BrokerPartitionAssignment{unassigned}))
+	assert.Equal(t, int64(1), unassigned.Epoch)
+}
+
+// A partition placed while its leader was the only broker gains a follower, as a
+// new generation, once another broker is live, and is left alone after that.
+func TestLeaderOnlyPartitionGainsAFollower(t *testing.T) {
+	assignment := &mq_pb.BrokerPartitionAssignment{LeaderBroker: "localhost:1", Epoch: 1}
+	assert.False(t, EnsureAssignmentsToActiveBrokers(brokerSet("localhost:1"), 1, []*mq_pb.BrokerPartitionAssignment{assignment}))
+	assert.Equal(t, int64(1), assignment.Epoch)
+
+	brokers := brokerSet("localhost:1", "localhost:2")
+	assert.True(t, EnsureAssignmentsToActiveBrokers(brokers, 1, []*mq_pb.BrokerPartitionAssignment{assignment}))
+	assert.Equal(t, "localhost:1", assignment.LeaderBroker)
+	assert.Equal(t, "localhost:2", assignment.FollowerBroker)
+	assert.Equal(t, int64(2), assignment.Epoch)
+
+	assert.False(t, EnsureAssignmentsToActiveBrokers(brokers, 1, []*mq_pb.BrokerPartitionAssignment{assignment}))
+	assert.Equal(t, int64(2), assignment.Epoch)
+}
+
+func TestReassignPartitionPrefersBrokersOutsideTheOldPair(t *testing.T) {
+	assignment := &mq_pb.BrokerPartitionAssignment{LeaderBroker: "localhost:1", FollowerBroker: "localhost:2", Epoch: 4}
+	ReassignPartition(brokerSet("localhost:1", "localhost:2", "localhost:3", "localhost:4"), assignment)
+	assert.Equal(t, int64(5), assignment.Epoch)
+	assert.NotContains(t, []string{"localhost:1", "localhost:2"}, assignment.LeaderBroker)
+	assert.NotContains(t, []string{"localhost:1", "localhost:2", assignment.LeaderBroker}, assignment.FollowerBroker)
+
+	// with only the survivor and one more broker, the pair is rebuilt from them
+	assignment = &mq_pb.BrokerPartitionAssignment{LeaderBroker: "localhost:1", FollowerBroker: "localhost:2", Epoch: 4}
+	ReassignPartition(brokerSet("localhost:2", "localhost:3"), assignment)
+	assert.Equal(t, "localhost:3", assignment.LeaderBroker)
+	assert.Equal(t, "localhost:2", assignment.FollowerBroker)
+	assert.Equal(t, int64(5), assignment.Epoch)
+
+	// a lone survivor leads without a follower
+	assignment = &mq_pb.BrokerPartitionAssignment{LeaderBroker: "localhost:1", FollowerBroker: "localhost:2", Epoch: 4}
+	ReassignPartition(brokerSet("localhost:2"), assignment)
+	assert.Equal(t, "localhost:2", assignment.LeaderBroker)
+	assert.Equal(t, "", assignment.FollowerBroker)
+}

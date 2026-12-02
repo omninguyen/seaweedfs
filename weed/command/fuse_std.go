@@ -125,6 +125,8 @@ func runFuse(cmd *Command, args []string) bool {
 			mountOptions.filer = &parameter.value
 		case "filer.path":
 			mountOptions.filerMountRootPath = &parameter.value
+		case "filer.tokenFile":
+			mountOptions.filerTokenFile = &parameter.value
 		case "volumeName":
 			mountOptions.volumeName = &parameter.value
 		case "dirAutoCreate":
@@ -191,6 +193,8 @@ func runFuse(cmd *Command, args []string) bool {
 			}
 		case "cacheDirWrite":
 			mountOptions.cacheDirForWrite = &parameter.value
+		case "cacheMinFreeSpace":
+			mountOptions.cacheMinFreeSpace = &parameter.value
 		case "writeBufferSizeMB":
 			if parsed, err := strconv.ParseInt(parameter.value, 0, 64); err == nil {
 				mountOptions.writeBufferSizeMB = &parsed
@@ -326,6 +330,11 @@ func runFuse(cmd *Command, args []string) bool {
 	}
 
 	if err := checkIdmap(runtime.GOOS, *mountOptions.idmap, *mountOptions.defaultPermissions); err != nil {
+		panic(err)
+	}
+	// The child checks it as well, but by then the parent only waits for
+	// its signal, so a bad value has to fail here.
+	if _, err := parseCacheMinFreeSpace(&mountOptions); err != nil {
 		panic(err)
 	}
 

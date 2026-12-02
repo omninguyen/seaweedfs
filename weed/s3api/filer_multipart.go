@@ -387,6 +387,32 @@ func applyMultipartSSES3HeadersFromUploadEntry(dst *filer_pb.Entry, sses3Info *m
 	}
 }
 
+// uploadListPageSize is how many entries one listing of an upload directory
+// asks for.
+const uploadListPageSize = s3_constants.MaxS3MultipartParts + 1
+
+// listUploadEntries returns every entry of an upload directory, one page at a
+// time. Each UploadPart and UploadPartCopy attempt is an entry of its own, so a
+// directory can hold more entries than the upload has parts, and one listing
+// capped at the part limit would leave the parts that sort last out. An error
+// is returned with the entries listed before it.
+func (s3a *S3ApiServer) listUploadEntries(bucket, object, uploadDirectory string) ([]*filer_pb.Entry, error) {
+	upload := s3a.uploadFiler(bucket, object)
+	var all []*filer_pb.Entry
+	startFrom := ""
+	for {
+		entries, isLast, err := upload.list(uploadDirectory, "", startFrom, false, uploadListPageSize)
+		if err != nil {
+			return all, err
+		}
+		all = append(all, entries...)
+		if isLast || len(entries) == 0 || entries[len(entries)-1].Name == startFrom {
+			return all, nil
+		}
+		startFrom = entries[len(entries)-1].Name
+	}
+}
+
 func (s3a *S3ApiServer) prepareMultipartCompletionState(r *http.Request, input *s3.CompleteMultipartUploadInput, parts *CompleteMultipartUpload, uploadDirectory, entryName, dirName string, completedPartNumbers []int, completedPartMap map[int][]string, maxPartNo int) (*multipartCompletionState, *CompleteMultipartUploadResult, s3err.ErrorCode) {
 	if output, _ := s3a.committedCompletion(r, input); output != nil {
 		parentCtx, cancel := context.WithTimeout(context.Background(), createLookupTimeout)
@@ -395,7 +421,7 @@ func (s3a *S3ApiServer) prepareMultipartCompletionState(r *http.Request, input *
 			glog.Errorf("completeMultipartUpload %s/%s: committed object's directory %s is missing: %v", *input.Bucket, *input.Key, dirName, err)
 			return nil, nil, s3err.ErrInternalError
 		}
-		cleanupEntries, _, cleanupErr := s3a.uploadFiler(*input.Bucket, *input.Key).list(uploadDirectory, "", "", false, s3_constants.MaxS3MultipartParts+1)
+		cleanupEntries, cleanupErr := s3a.listUploadEntries(*input.Bucket, *input.Key, uploadDirectory)
 		if cleanupErr != nil && !errors.Is(cleanupErr, filer_pb.ErrNotFound) {
 			glog.Warningf("completeMultipartUpload: failed to list stale upload directory %s for cleanup: %v", uploadDirectory, cleanupErr)
 		}
@@ -405,7 +431,7 @@ func (s3a *S3ApiServer) prepareMultipartCompletionState(r *http.Request, input *
 		return nil, nil, errCode
 	}
 
-	entries, _, err := s3a.uploadFiler(*input.Bucket, *input.Key).list(uploadDirectory, "", "", false, s3_constants.MaxS3MultipartParts+1)
+	entries, err := s3a.listUploadEntries(*input.Bucket, *input.Key, uploadDirectory)
 	if err != nil {
 		glog.Errorf("completeMultipartUpload %s %s error: %v", *input.Bucket, *input.UploadId, err)
 		if isFilerNotFound(err) {
@@ -473,8 +499,8 @@ func (s3a *S3ApiServer) prepareMultipartCompletionState(r *http.Request, input *
 				stats.S3HandlerCounter.WithLabelValues(stats.ErrorCompletedEtagMismatch).Inc()
 				continue
 			}
-			if len(entry.Chunks) == 0 && partNumber != maxPartNo {
-				glog.Warningf("completeMultipartUpload %s empty chunks", entry.Name)
+			if filer.FileSize(entry) == 0 && partNumber != maxPartNo {
+				glog.Warningf("completeMultipartUpload %s empty part", entry.Name)
 				stats.S3HandlerCounter.WithLabelValues(stats.ErrorCompletedPartEmpty).Inc()
 				continue
 			}
@@ -545,15 +571,24 @@ func (s3a *S3ApiServer) prepareMultipartCompletionState(r *http.Request, input *
 			partStartOffset := offset
 			partETag := getEtagFromEntry(entry)
 
+			partSize := filer.FileSize(entry)
+			if partSize > uint64(math.MaxInt64-offset) {
+				return nil, nil, s3err.ErrEntityTooLarge
+			}
 			for _, chunk := range entry.GetChunks() {
-				finalChunk, chunkErr := completedMultipartChunk(chunk, offset, sses3Info)
+				if chunk.Offset < 0 || uint64(chunk.Offset) > partSize || chunk.Size > partSize-uint64(chunk.Offset) {
+					return nil, nil, s3err.ErrInternalError
+				}
+				// Keep part-local offsets for encryption metadata derivation;
+				// only the destination chunk's position is translated.
+				finalChunk, chunkErr := completedMultipartChunk(chunk, partStartOffset+chunk.Offset, sses3Info)
 				if chunkErr != nil {
 					glog.Errorf("completeMultipartUpload %s %s SSE-S3 chunk metadata error: %v", *input.Bucket, *input.UploadId, chunkErr)
 					return nil, nil, s3err.ErrInternalError
 				}
 				finalParts = append(finalParts, finalChunk)
-				offset += int64(chunk.Size)
 			}
+			offset = partStartOffset + int64(partSize)
 
 			partEndChunk := len(finalParts)
 			partBoundaries = append(partBoundaries, multipartPartBoundary{
@@ -567,6 +602,13 @@ func (s3a *S3ApiServer) prepareMultipartCompletionState(r *http.Request, input *
 
 			found = true
 		}
+	}
+	// GET refuses a non-empty object with no chunks, so a layout of holes only
+	// must not commit.
+	if len(finalParts) == 0 && offset > 0 {
+		glog.Warningf("completeMultipartUpload %s %s parts hold %d bytes of holes and no data", *input.Bucket, *input.UploadId, offset)
+		stats.S3HandlerCounter.WithLabelValues(stats.ErrorCompletedPartEmpty).Inc()
+		return nil, nil, s3err.ErrInvalidPart
 	}
 
 	// Compute the object checksum from per-part checksums if the upload was
@@ -810,7 +852,8 @@ func (s3a *S3ApiServer) completeMultipartUpload(r *http.Request, input *s3.Compl
 					glog.Errorf("completeMultipartUpload %s upload %s unused part cleanup: %v", *input.Bucket, *input.UploadId, err)
 					return s3err.ErrInternalError
 				}
-				if code := s3a.routedMultipartFinalize(owner, *input.Bucket, *input.Key, useInvertedFormat, versionDir, versionFileName, completionState.finalParts, decorateVersionEntry, *input.UploadId, cond); code != s3err.ErrNone {
+				logTsNs, code := s3a.routedMultipartFinalize(owner, *input.Bucket, *input.Key, useInvertedFormat, versionDir, versionFileName, completionState.finalParts, decorateVersionEntry, *input.UploadId, cond)
+				if code != s3err.ErrNone {
 					if code == s3err.ErrNoSuchUpload {
 						return code
 					}
@@ -828,6 +871,7 @@ func (s3a *S3ApiServer) completeMultipartUpload(r *http.Request, input *s3.Compl
 					return code
 				}
 				completionState.uploadDirRemoved = true
+				noteObjectCommit(r.Context(), logTsNs, completionState.offset)
 			} else {
 				if err := s3a.mkFile(versionDir, versionFileName, completionState.finalParts, decorateVersionEntry); err != nil {
 					glog.Errorf("completeMultipartUpload: failed to create version %s: %v", versionId, err)
@@ -841,6 +885,7 @@ func (s3a *S3ApiServer) completeMultipartUpload(r *http.Request, input *s3.Compl
 					glog.Errorf("completeMultipartUpload: failed to update latest version in directory: %v", err)
 					return s3err.ErrInternalError
 				}
+				noteObjectCommit(r.Context(), 0, completionState.offset)
 			}
 
 			// For versioned buckets, all content is stored in .versions directory
@@ -867,7 +912,7 @@ func (s3a *S3ApiServer) completeMultipartUpload(r *http.Request, input *s3.Compl
 			// The condition checks the null slot first, then the latest version,
 			// same resolution the gateway's conditional check performs.
 			versionsDir := dirName + "/" + entryName + s3_constants.VersionsFolder
-			if err := s3a.writeMultipartObject(owner, routeKey, dirName, entryName, completionState.finalParts, func(entry *filer_pb.Entry) {
+			logTsNs, err := s3a.writeMultipartObject(owner, routeKey, dirName, entryName, completionState.finalParts, func(entry *filer_pb.Entry) {
 				if entry.Extended == nil {
 					entry.Extended = make(map[string][]byte)
 				}
@@ -915,7 +960,8 @@ func (s3a *S3ApiServer) completeMultipartUpload(r *http.Request, input *s3.Compl
 					entry.Attributes.Mime = completionState.mime
 				}
 				entry.Attributes.FileSize = uint64(completionState.offset)
-			}, removal, cond, versionsDir); err != nil {
+			}, removal, cond, versionsDir)
+			if err != nil {
 				if errors.Is(err, errUploadRemoved) {
 					return s3err.ErrNoSuchUpload
 				}
@@ -931,6 +977,7 @@ func (s3a *S3ApiServer) completeMultipartUpload(r *http.Request, input *s3.Compl
 				return s3err.ErrInternalError
 			}
 			completionState.uploadDirRemoved = removal != nil
+			noteObjectCommit(r.Context(), logTsNs, completionState.offset)
 
 			// A failed finalize leaves the key reading as deleted, so fail rather than
 			// return 200 — a non-ErrNone finalize keeps the upload directory, so the
@@ -960,7 +1007,7 @@ func (s3a *S3ApiServer) completeMultipartUpload(r *http.Request, input *s3.Compl
 			glog.Errorf("completeMultipartUpload %s upload %s unused part cleanup: %v", *input.Bucket, *input.UploadId, err)
 			return s3err.ErrInternalError
 		}
-		if err := s3a.writeMultipartObject(owner, routeKey, dirName, entryName, completionState.finalParts, func(entry *filer_pb.Entry) {
+		logTsNs, err := s3a.writeMultipartObject(owner, routeKey, dirName, entryName, completionState.finalParts, func(entry *filer_pb.Entry) {
 			if entry.Extended == nil {
 				entry.Extended = make(map[string][]byte)
 			}
@@ -1011,7 +1058,8 @@ func (s3a *S3ApiServer) completeMultipartUpload(r *http.Request, input *s3.Compl
 			if completionState.entityWithTtl {
 				entry.Extended[s3_constants.SeaweedFSExpiresS3] = []byte("true")
 			}
-		}, removal, cond, ""); err != nil {
+		}, removal, cond, "")
+		if err != nil {
 			if errors.Is(err, errUploadRemoved) {
 				return s3err.ErrNoSuchUpload
 			}
@@ -1027,6 +1075,7 @@ func (s3a *S3ApiServer) completeMultipartUpload(r *http.Request, input *s3.Compl
 			return s3err.ErrInternalError
 		}
 		completionState.uploadDirRemoved = removal != nil
+		noteObjectCommit(r.Context(), logTsNs, completionState.offset)
 
 		// For non-versioned buckets, return response without VersionId
 		output = &CompleteMultipartUploadResult{
@@ -1070,7 +1119,8 @@ func (s3a *S3ApiServer) completeMultipartUpload(r *http.Request, input *s3.Compl
 		glog.Warningf("completeMultipartUpload %s/%s upload %s: committed despite %s", *input.Bucket, *input.Key, *input.UploadId, s3err.GetAPIError(finalizeCode).Code)
 		// Another attempt of this upload may own the commit, and its parts can
 		// include ones this attempt counts as unused.
-		if !sameFileChunks(committedEntry.GetChunks(), completionState.finalParts) {
+		ownCommit := sameFileChunks(committedEntry.GetChunks(), completionState.finalParts)
+		if !ownCommit {
 			completionState.metadataOnlyCleanup = true
 		}
 		parentCtx, cancel := context.WithTimeout(context.Background(), createLookupTimeout)
@@ -1080,6 +1130,12 @@ func (s3a *S3ApiServer) completeMultipartUpload(r *http.Request, input *s3.Compl
 			glog.Errorf("completeMultipartUpload %s/%s upload %s: committed object's directory %s is missing: %v", *input.Bucket, *input.Key, *input.UploadId, dirName, parentErr)
 		} else {
 			output = committed
+			// a retry is answered as a replay, so this is the commit's only chance at its
+			// event; the entry's commit stamp is the committing filer's log stamp, kept
+			// by peers that replicate it, and 0 from filers that predate it
+			if ownCommit {
+				noteObjectCommit(r.Context(), committedEntry.GetCommitTsNs(), completionState.offset)
+			}
 		}
 	}
 
@@ -1260,7 +1316,7 @@ func (s3a *S3ApiServer) removeUploadDir(bucket, uploadId, object string) s3err.E
 		glog.Errorf("bucket %s remove upload %s completed check: %v", bucket, uploadId, err)
 		return s3err.ErrInternalError
 	}
-	if completed {
+	if completed != nil {
 		if err := s3a.uploadFiler(bucket, object).rm(context.Background(), s3a.genUploadsFolder(bucket), uploadId, false, true); err != nil {
 			glog.V(1).Infof("bucket %s remove upload %s: %v", bucket, uploadId, err)
 			return s3err.ErrInternalError
@@ -1343,12 +1399,12 @@ func (s3a *S3ApiServer) uploadCommitPath(bucket, object string) (string, error) 
 	return dirName + "/" + entryName, nil
 }
 
-// uploadCompleted reports whether the upload assembled into an object: the
-// object entry, or any version file under <key>.versions, still carries the
-// upload id completion stamps on it.
-func (s3a *S3ApiServer) uploadCompleted(bucket, uploadId, objectKey string) (bool, error) {
+// uploadCompleted returns the object the upload assembled into: the object
+// entry, or the version file under <key>.versions, that still carries the
+// upload id completion stamps on it; nil when there is none.
+func (s3a *S3ApiServer) uploadCompleted(bucket, uploadId, objectKey string) (*filer_pb.Entry, error) {
 	if objectKey == "" {
-		return false, nil
+		return nil, nil
 	}
 	bucketDir := s3a.bucketDir(bucket)
 	name := path.Base(objectKey)
@@ -1360,25 +1416,25 @@ func (s3a *S3ApiServer) uploadCompleted(bucket, uploadId, objectKey string) (boo
 
 	entry, err := s3a.getObjectEntryRoutedByKey(bucket, objectKey)
 	if err != nil && !isFilerNotFound(err) {
-		return false, err
+		return nil, err
 	}
 	if entry != nil && string(entry.Extended[s3_constants.SeaweedFSUploadId]) == uploadId {
-		return true, nil
+		return entry, nil
 	}
 
 	versions, _, err := s3a.listObjectScopedEntriesRoutedByKey(bucket, objectKey, objectDir+"/"+name+s3_constants.VersionsFolder, "", "", false, math.MaxInt32)
 	if err != nil {
 		if isFilerNotFound(err) {
-			return false, nil
+			return nil, nil
 		}
-		return false, err
+		return nil, err
 	}
 	for _, version := range versions {
 		if string(version.Extended[s3_constants.SeaweedFSUploadId]) == uploadId {
-			return true, nil
+			return version, nil
 		}
 	}
-	return false, nil
+	return nil, nil
 }
 
 type ListMultipartUploadsResult struct {

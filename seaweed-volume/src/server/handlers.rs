@@ -577,12 +577,13 @@ async fn master_lookup_once(
 
 /// Look up volume locations over the master's gRPC port, like Go's
 /// operation.LookupVolumeIds: the master's HTTP port need not speak the
-/// `[https.client]` scheme.
+/// `[https.client]` scheme. Also returns the master's min_writable_copies
+/// (0 unless the volume was grown degraded).
 async fn lookup_volume(
     tls: Option<&OutgoingGrpcTlsConfig>,
     master_url: &str,
     volume_id: u32,
-) -> Result<Vec<VolumeLocation>, String> {
+) -> Result<(Vec<VolumeLocation>, u32), String> {
     let grpc_addr = parse_grpc_address(master_url)?;
     let cached = MASTER_LOOKUP_CHANNEL
         .lock()
@@ -618,15 +619,17 @@ async fn lookup_volume(
         }
     };
     let mut locations = Vec::new();
+    let mut min_writable_copies = 0;
     for found in resp.volume_id_locations {
         // Mirror Go: a per-volume error in an answered lookup (e.g. a missing
         // volume) means "no locations"; only a failed call is an error.
         if !found.error.is_empty() {
             tracing::debug!("volume {} lookup: {}", volume_id, found.error);
         }
+        min_writable_copies = min_writable_copies.max(found.min_writable_copies);
         locations.extend(found.locations.into_iter().map(VolumeLocation::from));
     }
-    Ok(locations)
+    Ok((locations, min_writable_copies))
 }
 
 fn grpc_address_for_location(location: &VolumeLocation) -> Result<String, String> {
@@ -678,7 +681,7 @@ async fn batch_delete_file_ids(
         let locations = if let Some(locations) = lookup_cache.get(&volume_id) {
             locations.clone()
         } else {
-            let locations = lookup_volume(
+            let (locations, _) = lookup_volume(
                 state.outgoing_grpc_tls.as_ref(),
                 &state.current_master().await,
                 volume_id,
@@ -719,6 +722,7 @@ async fn batch_delete_file_ids(
                 file_ids: batch.clone(),
                 skip_cookie_check: true,
                 fsync: false,
+                skip_replica_check: false,
             })
             .await
             .map_err(|e| format!("batch delete {}: {}", grpc_addr, e))?
@@ -737,6 +741,47 @@ async fn batch_delete_file_ids(
         }
     }
 
+    Ok(())
+}
+
+/// Mirrors Go's checkDeleteReplicas: refuses a delete the master cannot route
+/// to every replica, as the HTTP delete path does, so an offline replica does
+/// not keep the needle once it returns.
+pub(crate) async fn check_delete_replicas(
+    state: &VolumeServerState,
+    vid: u32,
+) -> Result<(), String> {
+    let copy_count = {
+        let store = state.store.read().unwrap();
+        match store.find_volume(VolumeId(vid)) {
+            Some((_, v)) => v.super_block().replica_placement.get_copy_count() as u32,
+            None => return Ok(()),
+        }
+    };
+    if copy_count <= 1 {
+        return Ok(());
+    }
+    let (locations, min_writable_copies) = lookup_volume(
+        state.outgoing_grpc_tls.as_ref(),
+        &state.current_master().await,
+        vid,
+    )
+    .await
+    .map_err(|e| format!("replicating lookup failed for {}: {}", vid, e))?;
+    let copy_count = match min_writable_copies {
+        n if n > 0 && n < copy_count => n,
+        _ => copy_count,
+    };
+    let deletable = locations
+        .iter()
+        .filter(|loc| !loc.read_only || loc.read_only_can_delete)
+        .count();
+    if deletable < copy_count as usize {
+        return Err(format!(
+            "replication locations [{}] is less than volume {} replication copy count [{}]",
+            deletable, vid, copy_count
+        ));
+    }
     Ok(())
 }
 
@@ -828,7 +873,7 @@ async fn do_replicated_request(
     body: Option<bytes::Bytes>,
     replica_jwt: Option<&ReplicaJwt>,
 ) -> Result<(), String> {
-    let locations = lookup_volume(
+    let (locations, min_writable_copies) = lookup_volume(
         state.outgoing_grpc_tls.as_ref(),
         &state.current_master().await,
         vid,
@@ -839,8 +884,14 @@ async fn do_replicated_request(
     let copy_count = {
         let store = state.store.read().unwrap();
         store.find_volume(VolumeId(vid)).map_or(1, |(_, v)| {
-            v.super_block().replica_placement.get_copy_count()
+            v.super_block().replica_placement.get_copy_count() as u32
         })
+    };
+    // A degraded volume is writable with fewer copies, like Go's
+    // getRemoteReplications.
+    let copy_count = match min_writable_copies {
+        n if n > 0 && n < copy_count => n,
+        _ => copy_count,
     };
     let allow_delete = method == axum::http::Method::DELETE;
     let eligible_locations: Vec<_> = locations
@@ -1009,7 +1060,7 @@ async fn proxy_or_redirect_to_target(
     )
     .await
     {
-        Ok(locs) => locs,
+        Ok((locs, _)) => locs,
         Err(e) => {
             tracing::warn!("volume lookup failed for {}: {}", vid.0, e);
             // Go: master lookup failure is 500 in proxy mode, 404 for redirect
@@ -3266,12 +3317,14 @@ pub async fn post_handler(
     let original_data_size = uncompressed_data.len() as u32;
 
     // Only compute and validate Content-MD5 when the client provided one
-    // (Go only computes MD5 when Content-MD5 header/field is present)
+    // (Go only computes MD5 when Content-MD5 header/field is present).
+    // Under fips.mode strict no MD5 is computed: the client's value is kept
+    // unchecked, as Go does under GODEBUG=fips140=only.
     let content_md5 = content_md5.or(parsed_content_md5);
-    let original_content_md5 = if content_md5.is_some() {
-        Some(compute_md5_base64(&uncompressed_data))
-    } else {
-        None
+    let original_content_md5 = match &content_md5 {
+        Some(expected) if strict_fips_mode() => Some(expected.clone()),
+        Some(_) => Some(compute_md5_base64(&uncompressed_data)),
+        None => None,
     };
     if let (Some(expected_md5), Some(actual_md5)) = (&content_md5, &original_content_md5)
         && expected_md5 != actual_md5
@@ -3500,10 +3553,19 @@ pub async fn post_handler(
             .is_some_and(|(_, v)| v.super_block().replica_placement.get_copy_count() > 1)
     };
 
+    // A local volume that already refuses writes is refused before the
+    // fan-out, so no replica keeps a needle nothing references.
+    let local_refusal = if needs_replication {
+        let vol = state.store.read().unwrap().writable_volume(vid);
+        vol.and_then(|v| v.check_writable()).err()
+    } else {
+        None
+    };
+
     // The fan-out runs concurrently with the local needle write, like Go's
     // ReplicatedWrite: replicas get the stored bytes with their compression
     // state, so they keep it instead of re-deriving it. The ack waits for both.
-    let replication = if needs_replication {
+    let replication = if needs_replication && local_refusal.is_none() {
         let state_clone = state.clone();
         let path_clone = path.clone();
         let query_clone = match replica_jwt {
@@ -3576,12 +3638,14 @@ pub async fn post_handler(
         None
     };
 
-    let (write_result, refused_before_append) =
-        match write_upload_needle(&state, vid, n, fsync).await {
+    let (write_result, refused_before_append) = match local_refusal {
+        Some(refused) => (Err(refused), true),
+        None => match write_upload_needle(&state, vid, n, fsync).await {
             Ok(Ok(written)) => (Ok(written), false),
             Ok(Err(refused)) => (Err(refused), true),
             Err(error) => (Err(error), false),
-        };
+        },
+    };
 
     // No leader-known gate: when the lookup cannot run, the write must fail
     // rather than be acknowledged on fewer copies than required. The local
@@ -4927,7 +4991,7 @@ async fn read_remote_chunk_needle(
     fid: &str,
     how: RemoteRead,
 ) -> Result<ChunkBytes, String> {
-    let locations = lookup_volume(
+    let (locations, _) = lookup_volume(
         state.outgoing_grpc_tls.as_ref(),
         &state.current_master().await,
         vid.0,
@@ -5315,6 +5379,12 @@ fn check_content_crc32c(expected: &str, data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether this process runs under `fips.mode = strict`, where it computes no
+/// MD5.
+fn strict_fips_mode() -> bool {
+    seaweed_common::fips::process_mode() == seaweed_common::fips::FipsMode::Strict
+}
+
 fn compute_md5_base64(data: &[u8]) -> String {
     use base64::Engine;
     use md5::{Digest, Md5};
@@ -5427,7 +5497,7 @@ fn parse_content_disposition_filename(value: &str) -> Option<String> {
 // ============================================================================
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A replica that reads the forward and never answers. Each request's
@@ -5482,6 +5552,67 @@ mod tests {
             )
             .await;
             assert_eq!(sent.is_ok(), done, "{method}: {sent:?}");
+        }
+    }
+
+    /// A volume grown degraded keeps its placement's copy count in the super
+    /// block; the master's min_writable_copies lets it write with fewer.
+    #[tokio::test]
+    async fn http_replicated_write_uses_the_master_min_writable_copies() {
+        use crate::storage::super_block::ReplicaPlacement;
+        use tower::ServiceExt;
+
+        let app = axum::Router::new().fallback(|| async { StatusCode::CREATED });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for (min_writable_copies, written) in [(0, false), (2, true), (3, false)] {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let mut state = volume_test_state(&tmp);
+            Arc::get_mut(&mut state).unwrap().self_url = "127.0.0.1:8080".to_string();
+            state
+                .store
+                .read()
+                .unwrap()
+                .find_volume(VolumeId(1))
+                .unwrap()
+                .1
+                .set_replica_placement(ReplicaPlacement::from_string("200").unwrap())
+                .unwrap();
+            *state.current_master_url.write().await = spawn_lookup_master(move |vid| {
+                let location = |url: String| master_pb::Location {
+                    url,
+                    ..Default::default()
+                };
+                let mut answer = lookup_answer(
+                    vid,
+                    vec![
+                        location("127.0.0.1:8080".to_string()),
+                        location(peer.to_string()),
+                    ],
+                    "",
+                );
+                answer.volume_id_locations[0].min_writable_copies = min_writable_copies;
+                Ok(answer)
+            })
+            .await;
+
+            let response = super::super::volume_server::build_admin_router(state)
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(format!("/1,{:x}{TEST_COOKIE:08x}", 0x6e7a_0c04u64))
+                        .body(Body::from("x"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status() == StatusCode::CREATED,
+                written,
+                "{min_writable_copies}: {}",
+                response.status()
+            );
         }
     }
 
@@ -6351,7 +6482,7 @@ mod tests {
 
     /// Serve `answer` as the master's gRPC LookupVolume. The returned address
     /// carries an unused HTTP port, so a lookup over HTTP would fail.
-    async fn spawn_lookup_master(
+    pub(crate) async fn spawn_lookup_master(
         answer: impl Fn(&str) -> Result<master_pb::LookupVolumeResponse, tonic::Status>
         + Send
         + Sync
@@ -6367,7 +6498,7 @@ mod tests {
         format!("127.0.0.1:1.{}", port)
     }
 
-    fn lookup_answer(
+    pub(crate) fn lookup_answer(
         volume_id: &str,
         locations: Vec<master_pb::Location>,
         error: &str,
@@ -6420,7 +6551,7 @@ mod tests {
         .await;
 
         for _ in 0..2 {
-            let locations = super::lookup_volume(None, &master_url, 31)
+            let (locations, _) = super::lookup_volume(None, &master_url, 31)
                 .await
                 .expect("lookup over the master's gRPC port");
             assert_eq!(locations.len(), 1);
@@ -6471,7 +6602,7 @@ mod tests {
         })
         .await;
 
-        let locations = super::lookup_volume(None, &master_url, 7)
+        let (locations, _) = super::lookup_volume(None, &master_url, 7)
             .await
             .expect("missing volume is not a lookup failure");
         assert!(locations.is_empty());
@@ -9599,7 +9730,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn http_local_refusal_after_replica_append_is_not_marked() {
+    async fn http_replicated_write_refusal_is_not_marked() {
         for local_read_only in [true, false] {
             use crate::storage::super_block::ReplicaPlacement;
             use tower::ServiceExt;
@@ -9672,18 +9803,18 @@ mod tests {
                 }
             );
             assert!(response.headers().get("x-seaweed-write-outcome").is_none());
-            let (refused, written) = if local_read_only {
-                (&volume, &peer_volume)
-            } else {
-                (&peer_volume, &volume)
-            };
-            assert_eq!(refused.dat_file_size().unwrap(), before);
+            assert_eq!(peer_volume.dat_file_size().unwrap(), before);
+            if local_read_only {
+                assert_eq!(volume.dat_file_size().unwrap(), before);
+                peer_server.abort();
+                continue;
+            }
             let mut stored = Needle {
                 id: NeedleId(id),
                 cookie: Cookie(TEST_COOKIE),
                 ..Needle::default()
             };
-            written.read_needle(&mut stored).unwrap();
+            volume.read_needle(&mut stored).unwrap();
             assert_eq!(stored.data, payload);
             peer_server.abort();
         }

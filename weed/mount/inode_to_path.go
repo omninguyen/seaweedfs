@@ -202,6 +202,24 @@ func (i *InodeToPath) moveForgotten(sourcePath, targetPath util.FullPath) bool {
 	return true
 }
 
+// RememberForgotten retains path as that of a forgotten inode, one an earlier
+// mount handed out, unless the table already knows the inode or the path.
+func (i *InodeToPath) RememberForgotten(inode uint64, path util.FullPath) {
+	i.Lock()
+	defer i.Unlock()
+	if i.forgotten == nil || i.forgotten.Contains(inode) {
+		return
+	}
+	if _, live := i.inode2path[inode]; live {
+		return
+	}
+	if _, taken := i.forgottenInodes[path]; taken {
+		return
+	}
+	i.forgotten.Add(inode, path)
+	i.forgottenInodes[path] = inode
+}
+
 // GetForgottenPath returns the path of an inode the kernel forgot, if retained.
 func (i *InodeToPath) GetForgottenPath(inode uint64) (util.FullPath, bool) {
 	if i.forgotten == nil {
@@ -537,6 +555,17 @@ func (i *InodeToPath) HasInode(inode uint64) bool {
 	defer i.RUnlock()
 	_, found := i.inode2path[inode]
 	return found
+}
+
+// DirectoryInodes returns the inodes of the directories the kernel holds.
+func (i *InodeToPath) DirectoryInodes() []uint64 {
+	i.RLock()
+	defer i.RUnlock()
+	inodes := make([]uint64, 0, len(i.dirStates))
+	for inode := range i.dirStates {
+		inodes = append(inodes, inode)
+	}
+	return inodes
 }
 
 func (i *InodeToPath) InvalidateAllChildrenCache() {

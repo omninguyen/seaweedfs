@@ -71,28 +71,34 @@ func (b *MessageQueueBroker) KeepConnectedToBrokerBalancer(newBrokerBalancerCh c
 	var stopPrevRunChan chan struct{}
 	for {
 		select {
+		case <-b.ctx.Done():
+			if stopPrevRunChan != nil {
+				close(stopPrevRunChan)
+			}
+			return
 		case newBrokerBalancer := <-newBrokerBalancerCh:
 			if stopPrevRunChan != nil {
 				close(stopPrevRunChan)
 				stopPrevRunChan = nil
 			}
 			thisRunStopChan := make(chan struct{})
+			if pb.ServerAddress(newBrokerBalancer).Equals(b.option.BrokerAddress()) {
+				// a predecessor may have stopped mid-repartition; finish its drains now, not at the next retention pass
+				go b.sealOrphanedPartitions(b.ctx)
+			}
 			if newBrokerBalancer != "" {
 				stopPrevRunChan = thisRunStopChan
 				go func() {
 					for {
 						err := b.BrokerConnectToBalancer(newBrokerBalancer, thisRunStopChan)
-						if err != nil {
-							glog.V(0).Infof("connect to balancer %s: %v", newBrokerBalancer, err)
-							time.Sleep(time.Second)
-						} else {
+						if err == nil {
 							break
 						}
-
+						glog.V(0).Infof("connect to balancer %s: %v", newBrokerBalancer, err)
 						select {
 						case <-thisRunStopChan:
 							return
-						default:
+						case <-time.After(time.Second):
 						}
 
 					}

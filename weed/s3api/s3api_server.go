@@ -37,6 +37,7 @@ import (
 	"github.com/seaweedfs/seaweedfs/weed/s3api/policy_engine"
 	. "github.com/seaweedfs/seaweedfs/weed/s3api/s3_constants"
 	"github.com/seaweedfs/seaweedfs/weed/s3api/s3err"
+	"github.com/seaweedfs/seaweedfs/weed/s3api/s3notification"
 	"github.com/seaweedfs/seaweedfs/weed/security"
 	"github.com/seaweedfs/seaweedfs/weed/util"
 	"github.com/seaweedfs/seaweedfs/weed/util/chunk_cache"
@@ -104,6 +105,9 @@ type S3ApiServerOption struct {
 	// VolumeLookupTimeout bounds each filer's answer to a volume location
 	// lookup before the next filer is asked. 0 uses the FilerClient default.
 	VolumeLookupTimeout time.Duration
+	// MqBroker is the message queue broker running beside this gateway, the
+	// first one bucket events are published through; empty when none runs.
+	MqBroker pb.ServerAddress
 }
 
 // s3ChunkCacheChunkSizeMB is the assumed chunk size (in MiB) used to convert
@@ -139,8 +143,11 @@ type S3ApiServer struct {
 	// table-scoped credentials; empty leaves vending off.
 	icebergCredentialRole     string
 	icebergCredentialDuration int64
-	cipher                    bool // encrypt data on volume servers
-	newObjectWriteLock        func(bucket, object string) (objectWriteLock, error)
+	// icebergCredentialMinDuration is the floor a vend that asks for a shorter
+	// session is raised to; 0 means STS's default floor (900 s).
+	icebergCredentialMinDuration int64
+	cipher                       bool // encrypt data on volume servers
+	newObjectWriteLock           func(bucket, object string) (objectWriteLock, error)
 	// objectWriteLockClient resolves a key's owner filer for route-by-key.
 	objectWriteLockClient *cluster.LockClient
 	// unreachableOwners holds owners (pb.ServerAddress -> expiry time.Time) whose
@@ -161,6 +168,9 @@ type S3ApiServer struct {
 
 	versionsHealQueue      *versionsHealQueue
 	versionsReconcilerStop func()
+
+	notificationTargets   atomic.Pointer[s3notification.Registry]
+	notificationPublisher notificationPublisher
 }
 
 type objectWriteLock interface {
@@ -175,13 +185,13 @@ func NewS3ApiServer(router *mux.Router, option *S3ApiServerOption) (s3ApiServer 
 	return NewS3ApiServerWithStore(router, option, "")
 }
 
-// advertisedHost is the address this server registers with the master, which is
+// AdvertisedHost is the address this server registers with the master, which is
 // how peers reach it — IAM changes are pushed to it over gRPC. It must be the
 // advertised -ip, not the bind address: binding 0.0.0.0 and registering the
 // auto-detected interface makes those pushes dial a host that may not route
 // back here at all (a VPN address, a container-internal IP), and the push then
 // fails silently after a 10s deadline.
-func (option *S3ApiServerOption) advertisedHost() string {
+func (option *S3ApiServerOption) AdvertisedHost() string {
 	if option.Ip != "" && !isWildcardHost(option.Ip) {
 		return option.Ip
 	}
@@ -241,7 +251,7 @@ func NewS3ApiServerWithStore(router *mux.Router, option *S3ApiServerOption, expl
 		for i, addr := range option.Masters {
 			masterMap[fmt.Sprintf("master%d", i)] = addr
 		}
-		clientHost := option.advertisedHost()
+		clientHost := option.AdvertisedHost()
 		masterClient = wdclient.NewMasterClient(option.GrpcDialOption, option.FilerGroup, cluster.S3Type, pb.ServerAddress(util.JoinHostPort(clientHost, option.GrpcPort)), option.DataCenter, "", *pb.NewServiceDiscoveryFromMap(masterMap))
 		// Build the object-write lock client and subscribe to the master's
 		// lock-ring updates BEFORE starting the master loop, so the initial
@@ -440,6 +450,13 @@ func NewS3ApiServerWithStore(router *mux.Router, option *S3ApiServerOption, expl
 		}
 		return entry.Extended, true
 	}
+	// Through the bucket config cache (positive and negative entries), which
+	// the IAM path above has often just filled: a denied request costs no
+	// extra filer lookup when the answer is cached.
+	iam.bucketMissing = func(bucket string) bool {
+		_, errCode := s3ApiServer.getBucketConfig(bucket)
+		return errCode == s3err.ErrNoSuchBucket
+	}
 
 	// Initialize advanced IAM system if config is provided or explicitly enabled
 	if option.IamConfig != "" || option.EnableIam {
@@ -570,6 +587,8 @@ func NewS3ApiServerWithStore(router *mux.Router, option *S3ApiServerOption, expl
 	if dir := s3ApiServer.roleStoreDir(); !slices.Contains(watched, dir) {
 		watched = append(watched, dir)
 	}
+	s3ApiServer.notificationPublisher = s3ApiServer.newNotificationPublisher()
+	s3ApiServer.loadNotificationTargets()
 	go s3ApiServer.subscribeMetaEvents("s3", startTsNs, filer.DirectoryEtcRoot, watched)
 
 	// Start bucket size metrics collection in background
@@ -611,6 +630,9 @@ func (s3a *S3ApiServer) Shutdown() {
 	}
 	if s3a.iam != nil {
 		s3a.iam.Shutdown()
+	}
+	if s3a.notificationPublisher != nil {
+		s3a.notificationPublisher.Close()
 	}
 }
 
@@ -719,7 +741,7 @@ func (s3a *S3ApiServer) recheckPolicyWithObjectEntry(r *http.Request, bucket, ob
 		// Refined like writeAnonymousAwareNotFound's masked miss, so a denied
 		// existing key and a missing key answer alike on a malformed name.
 		identity, _ := GetIdentityFromContext(r).(*Identity)
-		return refineDenialForBucketName(r, identity, s3a.authorizeAnonymousObjectRead(r, bucket, object, objectEntry))
+		return s3a.iam.refineDenialForBucketName(r, identity, s3a.authorizeAnonymousObjectRead(r, bucket, object, objectEntry))
 	}
 	if s3a.isVersionFileKey(object, objectEntry) {
 		return s3err.ErrAccessDenied
@@ -1090,6 +1112,8 @@ func (s3a *S3ApiServer) registerRouter(router *mux.Router) {
 		bucket.Methods(http.MethodPost).Path(objectPath).HandlerFunc(track(s3a.iam.Auth(s3a.cb.Limit(s3a.NewMultipartUploadHandler, ACTION_WRITE)), "POST")).Queries("uploads", "")
 		// AbortMultipartUpload
 		bucket.Methods(http.MethodDelete).Path(objectPath).HandlerFunc(track(s3a.iam.Auth(s3a.cb.Limit(s3a.AbortMultipartUploadHandler, ACTION_WRITE)), "DELETE")).Queries("uploadId", "{uploadId:.*}")
+		// GetPart; partNumber is checked by the handler so a ?part request never falls through to ListParts
+		bucket.Methods(http.MethodGet).Path(objectPath).HandlerFunc(track(s3a.iam.Auth(s3a.cb.Limit(s3a.GetPartHandler, ACTION_READ)), "GET")).Queries("part", "", "uploadId", "{uploadId:.*}")
 		// ListObjectParts
 		bucket.Methods(http.MethodGet).Path(objectPath).HandlerFunc(track(s3a.iam.Auth(s3a.cb.Limit(s3a.ListObjectPartsHandler, ACTION_READ)), "GET")).Queries("uploadId", "{uploadId:.*}")
 		// ListMultipartUploads

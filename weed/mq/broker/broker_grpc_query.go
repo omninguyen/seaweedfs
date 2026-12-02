@@ -42,6 +42,9 @@ func (b *MessageQueueBroker) GetUnflushedMessages(req *mq_pb.GetUnflushedMessage
 		// Fall back to the original logic for broker routing
 		b.accessLock.Lock()
 		localPartition = b.localTopicManager.GetLocalPartition(t, partition)
+		if localPartition != nil && partition.UnixTimeNs != 0 && !sameGeneration(t, localPartition.Partition, partition) {
+			localPartition = nil
+		}
 		b.accessLock.Unlock()
 	} else {
 	}
@@ -70,6 +73,14 @@ func (b *MessageQueueBroker) GetUnflushedMessages(req *mq_pb.GetUnflushedMessage
 			// This should not happen after ErrNoPartitionAssignment check, but keep for safety
 			glog.V(2).Infof("Empty broker host for %v %v - no unflushed messages", t, partition)
 			return stream.Send(&mq_pb.GetUnflushedMessagesResponse{
+				EndOfStream: true,
+			})
+		}
+
+		if pb.ServerAddress(brokerHost).Equals(b.option.BrokerAddress()) {
+			// this broker leads the range but cannot serve the generation asked for; asking itself would loop
+			return stream.Send(&mq_pb.GetUnflushedMessagesResponse{
+				Error:       fmt.Sprintf("%v %v is assigned here but not loaded: %v", t, partition, getOrGenErr),
 				EndOfStream: true,
 			})
 		}
@@ -280,8 +291,7 @@ func (b *MessageQueueBroker) findBrokerForTopicPartition(topic *schema_pb.Topic,
 
 	if !b.isLockOwner() {
 		// Redirect to balancer to get topic broker assignments
-		balancerAddress := pb.ServerAddress(b.lockAsBalancer.LockOwner())
-		err = b.withBrokerClient(false, balancerAddress, func(client mq_pb.SeaweedMessagingClient) error {
+		err = b.withBalancerClient(func(client mq_pb.SeaweedMessagingClient) error {
 			lookupResp, err = client.LookupTopicBrokers(ctx, lookupReq)
 			return err
 		})

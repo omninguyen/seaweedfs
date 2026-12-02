@@ -3,6 +3,8 @@ package s3api
 import (
 	"context"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -44,13 +46,25 @@ func (f *memCompleteFiler) LookupDirectoryEntry(ctx context.Context, req *filer_
 	return nil, status.Error(codes.NotFound, filer_pb.ErrNotFound.Error())
 }
 
+// ListEntries pages like the filer: in name order, from StartFromFileName on,
+// at most Limit entries.
 func (f *memCompleteFiler) ListEntries(req *filer_pb.ListEntriesRequest, stream filer_pb.SeaweedFiler_ListEntriesServer) error {
 	f.mu.Lock()
 	var entries []*filer_pb.Entry
-	for _, entry := range f.entries[req.Directory] {
+	for name, entry := range f.entries[req.Directory] {
+		if !strings.HasPrefix(name, req.Prefix) {
+			continue
+		}
+		if req.StartFromFileName != "" && (name < req.StartFromFileName || name == req.StartFromFileName && !req.InclusiveStartFrom) {
+			continue
+		}
 		entries = append(entries, entry)
 	}
 	f.mu.Unlock()
+	slices.SortFunc(entries, func(a, b *filer_pb.Entry) int { return strings.Compare(a.Name, b.Name) })
+	if req.Limit > 0 && len(entries) > int(req.Limit) {
+		entries = entries[:req.Limit]
+	}
 	for _, entry := range entries {
 		if err := stream.Send(&filer_pb.ListEntriesResponse{Entry: entry}); err != nil {
 			return err
@@ -174,6 +188,53 @@ func TestCompleteMultipartUploadCommittedDespiteFailure(t *testing.T) {
 	}
 	if deleteData, ok := f.deletedData["u1"]; !ok || deleteData {
 		t.Errorf("upload directory deleted = %v, with data = %v; want metadata only, its parts are the object's", ok, deleteData)
+	}
+}
+
+// The recovered completion is the commit's only answer, so it carries the
+// commit to the event; one answered from another attempt's commit does not.
+func TestCompleteMultipartUploadCommittedDespiteFailureNotesTheCommit(t *testing.T) {
+	other := &filer_pb.Entry{
+		Name:       "a.bin",
+		Attributes: &filer_pb.FuseAttributes{FileSize: 11},
+		Chunks:     []*filer_pb.FileChunk{{FileId: "3,02637037d6", Size: 11}},
+		Extended:   map[string][]byte{s3_constants.SeaweedFSUploadId: []byte("u1")},
+	}
+	const ownerStamp = 1796165098673197123
+	for _, c := range []struct {
+		name      string
+		stored    func(*filer_pb.Entry) *filer_pb.Entry
+		want      bool
+		wantStamp int64
+	}{
+		{"own commit", func(entry *filer_pb.Entry) *filer_pb.Entry {
+			entry.CommitTsNs = ownerStamp
+			return entry
+		}, true, ownerStamp},
+		{"own commit from a filer without commit stamps", func(entry *filer_pb.Entry) *filer_pb.Entry { return entry }, true, 0},
+		{"another attempt's commit", func(*filer_pb.Entry) *filer_pb.Entry { return other }, false, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := &memCompleteFiler{entries: map[string]map[string]*filer_pb.Entry{}, createFailure: status.Error(codes.Internal, "response lost after commit"), storedOnFailure: c.stored}
+			s3a := newCompleteTestServer(t, f)
+			input := &s3.CompleteMultipartUploadInput{Bucket: aws.String("b"), Key: aws.String("a.bin"), UploadId: aws.String("u1")}
+			parts := &CompleteMultipartUpload{Parts: []CompletedPart{{PartNumber: 1, ETag: `"5eb63bbbe01eeed093cb22bb8f5acdc3"`}}}
+			r, commit := withObjectCommit(httptest.NewRequest("POST", "/b/a.bin?uploadId=u1", nil))
+			if _, code := s3a.completeMultipartUpload(r, input, parts); code != s3err.ErrNone {
+				t.Fatalf("code = %v, want success", s3err.GetAPIError(code).Code)
+			}
+			if commit.committed() != c.want {
+				t.Fatalf("committed = %v, want %v", commit.committed(), c.want)
+			}
+			logTsNs, size := commit.noted()
+			if c.want && size != 11 {
+				t.Errorf("noted size %d, want 11", size)
+			}
+			// the stored entry's commit stamp sequences the event, as the routed commit's would have
+			if logTsNs != c.wantStamp {
+				t.Errorf("noted stamp %d, want %d", logTsNs, c.wantStamp)
+			}
+		})
 	}
 }
 
