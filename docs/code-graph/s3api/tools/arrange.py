@@ -79,18 +79,37 @@ NAME_COLLISIONS = {
      'weed/server/filer_grpc_server_sub_meta_scope.go', '.send()'),  # send :=
     ('weed/server/filer_grpc_server_traverse_meta.go', '.TraverseBfsMetadata()',
      'weed/server/filer_grpc_server_sub_meta_scope.go', '.send()'),  # send :=
-    ('weed/worker/tasks/iceberg/compact_order.go', 'splitOrderedBin()',
-     'weed/filer/meta_replay.go', '.flush()'),                    # flush :=
     # found the same way at 960230f8
     ('weed/s3api/bucket_metadata.go', '.LoadBucketMetadataFromFiler()',
      'weed/s3api/s3api_bucket_config.go', '.loadBucketMetadataFromFiler()'),  # package func var
     ('weed/server/filer_grpc_server.go', '.updateEntry()',
      'weed/filer/filer.go', '.findEntry()'),                      # findEntry := fs.filer.FindEntry
-    ('weed/worker/tasks/iceberg/deletion_vector.go', 'buildDeleteHeavyBins()',
-     'weed/filer/meta_replay.go', '.flush()'),                    # flush :=
-    ('weed/worker/tasks/iceberg/topic_table_copy.go', '.copyPartition()',
-     'weed/filer/meta_replay.go', '.flush()'),                    # flush :=
     ('weed/worker/tasks/iceberg/topic_table_copy.go', '.copyTopicTable()',
+     'weed/filer/filechunk_manifest.go', '.held()'),              # parameter held
+    # found the same way at 0daa7558
+    ('weed/filer/filerstore_wrapper.go', '.KvPut()',
+     'weed/filer/filer_notify.go', '.done()'),                    # store, done := fsw.kvRequest (#13302)
+    ('weed/filer/filerstore_wrapper.go', '.KvGet()',
+     'weed/filer/filer_notify.go', '.done()'),                    # store, done := fsw.kvRequest
+    ('weed/filer/filerstore_wrapper.go', '.KvBatchGet()',
+     'weed/filer/filer_notify.go', '.done()'),                    # store, done := fsw.kvRequest
+    ('weed/filer/filerstore_wrapper.go', '.KvDelete()',
+     'weed/filer/filer_notify.go', '.done()'),                    # store, done := fsw.kvRequest
+    ('weed/filer/filechunk_manifest.go', 'resolveOneChunkManifest()',
+     'weed/s3api/s3notification/forwarder.go', '.fetch()'),       # fetch :=
+    ('weed/filer/filechunk_manifest_cache.go', '.fetchOrLoad()',
+     'weed/s3api/s3notification/forwarder.go', '.fetch()'),       # parameter fetch
+    ('weed/s3api/s3api_object_handlers_copy_reassign.go', '.uploadCopiedChunk()',
+     'weed/s3api/stats.go', '.upload()'),                         # parameter upload
+    ('weed/server/filer_grpc_scope_retention.go', 'scopeRetainsData()',
+     'weed/filer/reader_at.go', '.readHeld()'),                   # parameter readHeld
+    ('weed/server/filer_grpc_server.go', '.updateEntry()',
+     'weed/server/filer_grpc_scope_retention.go', '.read()'),     # read :=
+    ('weed/server/filer_grpc_server_sub_meta.go', 'eachLogEntryFn()',
+     'weed/s3api/s3notification/forwarder.go', '.skip()'),        # skip :=
+    ('weed/server/filer_grpc_server_traverse_meta.go', 'traverseFromSnapshot()',
+     'weed/s3api/s3notification/forwarder.go', '.start()'),       # start :=
+    ('weed/worker/tasks/iceberg/topic_table_copy.go', 'deleteCoveredLogs()',
      'weed/filer/filechunk_manifest.go', '.held()'),              # parameter held
     # a bare call onto a method: the caller never writes .name(, so the
     # callee is local

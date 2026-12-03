@@ -316,5 +316,10 @@
  "weed/s3api/s3api_object_handlers_copy_cleanup.go": 4,
  "weed/s3api/s3api_object_handlers_get_part.go": 4,
  "weed/s3api/iceberg/metadata_cache.go": 8,
- "weed/filer/filer_sync_cursor.go": 17
+ "weed/filer/filer_sync_cursor.go": 17,
+ "weed/filer/filer_list_recursive.go": 14,
+ "weed/s3api/s3api_bucket_default_storage_class.go": 3,
+ "weed/s3api/s3api_object_handlers_copy_reassign.go": 4,
+ "weed/s3api/s3api_object_handlers_list_recursive.go": 4,
+ "weed/server/filer_grpc_server_list_recursive.go": 13
 }
