@@ -676,7 +676,7 @@
    "file": "weed/pb/filer.proto",
    "kind": "package",
    "layer": 12,
-   "in": 128,
+   "in": 139,
    "out": 0,
    "symbols": 1778
   },
@@ -706,7 +706,7 @@
    "file": "weed/pb/filer_pb/filer_client.go",
    "kind": "file",
    "layer": 12,
-   "in": 24,
+   "in": 25,
    "out": 3,
    "symbols": 25
   },
@@ -756,7 +756,7 @@
    "file": "weed/pb/filer_pb/filer_pb_helper.go",
    "kind": "file",
    "layer": 12,
-   "in": 39,
+   "in": 43,
    "out": 2,
    "symbols": 47
   },
@@ -2276,7 +2276,7 @@
    "file": "weed/s3api/s3tables/filer_ops.go",
    "kind": "file",
    "layer": 20,
-   "in": 14,
+   "in": 18,
    "out": 7,
    "symbols": 74
   },
@@ -2386,7 +2386,7 @@
    "file": "weed/s3api/s3tables/iceberg_manifest.go",
    "kind": "file",
    "layer": 20,
-   "in": 1,
+   "in": 5,
    "out": 0,
    "symbols": 5
   },
@@ -2396,7 +2396,7 @@
    "file": "weed/s3api/s3tables/iceberg_manifest_list.go",
    "kind": "file",
    "layer": 20,
-   "in": 1,
+   "in": 5,
    "out": 0,
    "symbols": 9
   },
@@ -2426,7 +2426,7 @@
    "file": "weed/s3api/s3tables/types.go",
    "kind": "file",
    "layer": 20,
-   "in": 15,
+   "in": 16,
    "out": 0,
    "symbols": 85
   },
@@ -2436,7 +2436,7 @@
    "file": "weed/s3api/s3tables/utils.go",
    "kind": "file",
    "layer": 20,
-   "in": 26,
+   "in": 29,
    "out": 3,
    "symbols": 41
   },
@@ -2901,14 +2901,284 @@
    "symbols": 5
   },
   {
-   "id": "weed/worker/tasks/iceberg/",
-   "label": "worker/tasks/iceberg/",
-   "file": "weed/worker/tasks/iceberg/",
-   "kind": "package",
+   "id": "weed/worker/tasks/iceberg/compact.go",
+   "label": "worker/tasks/iceberg/compact.go",
+   "file": "weed/worker/tasks/iceberg/compact.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 12,
+   "out": 22,
+   "symbols": 31
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/compact_order.go",
+   "label": "worker/tasks/iceberg/compact_order.go",
+   "file": "weed/worker/tasks/iceberg/compact_order.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 2,
+   "out": 2,
+   "symbols": 10
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/compact_stats.go",
+   "label": "worker/tasks/iceberg/compact_stats.go",
+   "file": "weed/worker/tasks/iceberg/compact_stats.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 2,
+   "out": 0,
+   "symbols": 11
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/config.go",
+   "label": "worker/tasks/iceberg/config.go",
+   "file": "weed/worker/tasks/iceberg/config.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 12,
+   "out": 0,
+   "symbols": 14
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/delete_rewrite.go",
+   "label": "worker/tasks/iceberg/delete_rewrite.go",
+   "file": "weed/worker/tasks/iceberg/delete_rewrite.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 4,
+   "out": 10,
+   "symbols": 13
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/deletion_vector.go",
+   "label": "worker/tasks/iceberg/deletion_vector.go",
+   "file": "weed/worker/tasks/iceberg/deletion_vector.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 2,
+   "out": 8,
+   "symbols": 13
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/detection.go",
+   "label": "worker/tasks/iceberg/detection.go",
+   "file": "weed/worker/tasks/iceberg/detection.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 5,
+   "out": 18,
+   "symbols": 14
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/eqdelete_scope.go",
+   "label": "worker/tasks/iceberg/eqdelete_scope.go",
+   "file": "weed/worker/tasks/iceberg/eqdelete_scope.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 1,
+   "out": 1,
+   "symbols": 13
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/filer_io.go",
+   "label": "worker/tasks/iceberg/filer_io.go",
+   "file": "weed/worker/tasks/iceberg/filer_io.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 9,
+   "out": 8,
+   "symbols": 32
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/geometry_bounds.go",
+   "label": "worker/tasks/iceberg/geometry_bounds.go",
+   "file": "weed/worker/tasks/iceberg/geometry_bounds.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 1,
+   "out": 0,
+   "symbols": 6
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/geometry_crs.go",
+   "label": "worker/tasks/iceberg/geometry_crs.go",
+   "file": "weed/worker/tasks/iceberg/geometry_crs.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 1,
+   "out": 0,
+   "symbols": 7
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/handler.go",
+   "label": "worker/tasks/iceberg/handler.go",
+   "file": "weed/worker/tasks/iceberg/handler.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 2,
+   "out": 12,
+   "symbols": 11
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/job_status.go",
+   "label": "worker/tasks/iceberg/job_status.go",
+   "file": "weed/worker/tasks/iceberg/job_status.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 1,
+   "out": 5,
+   "symbols": 3
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/operations.go",
+   "label": "worker/tasks/iceberg/operations.go",
+   "file": "weed/worker/tasks/iceberg/operations.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 5,
+   "out": 10,
+   "symbols": 9
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/planning_index.go",
+   "label": "worker/tasks/iceberg/planning_index.go",
+   "file": "weed/worker/tasks/iceberg/planning_index.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 2,
+   "out": 7,
+   "symbols": 17
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/read_guard.go",
+   "label": "worker/tasks/iceberg/read_guard.go",
+   "file": "weed/worker/tasks/iceberg/read_guard.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 3,
+   "out": 0,
+   "symbols": 3
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/resource_groups.go",
+   "label": "worker/tasks/iceberg/resource_groups.go",
+   "file": "weed/worker/tasks/iceberg/resource_groups.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 1,
+   "out": 2,
+   "symbols": 6
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/row_lineage.go",
+   "label": "worker/tasks/iceberg/row_lineage.go",
+   "file": "weed/worker/tasks/iceberg/row_lineage.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 6,
+   "out": 2,
+   "symbols": 30
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/schema_evolution.go",
+   "label": "worker/tasks/iceberg/schema_evolution.go",
+   "file": "weed/worker/tasks/iceberg/schema_evolution.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 1,
+   "out": 1,
+   "symbols": 13
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/snapshot_summary.go",
+   "label": "worker/tasks/iceberg/snapshot_summary.go",
+   "file": "weed/worker/tasks/iceberg/snapshot_summary.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 4,
+   "out": 0,
+   "symbols": 5
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/sort_strategy.go",
+   "label": "worker/tasks/iceberg/sort_strategy.go",
+   "file": "weed/worker/tasks/iceberg/sort_strategy.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 5,
+   "out": 3,
+   "symbols": 13
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/spatial_open.go",
+   "label": "worker/tasks/iceberg/spatial_open.go",
+   "file": "weed/worker/tasks/iceberg/spatial_open.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 2,
+   "out": 3,
+   "symbols": 4
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/spatial_order.go",
+   "label": "worker/tasks/iceberg/spatial_order.go",
+   "file": "weed/worker/tasks/iceberg/spatial_order.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 4,
+   "out": 5,
+   "symbols": 18
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/spatial_spool.go",
+   "label": "worker/tasks/iceberg/spatial_spool.go",
+   "file": "weed/worker/tasks/iceberg/spatial_spool.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 1,
+   "out": 0,
+   "symbols": 5
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/table_config.go",
+   "label": "worker/tasks/iceberg/table_config.go",
+   "file": "weed/worker/tasks/iceberg/table_config.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 3,
+   "out": 4,
+   "symbols": 15
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/topic_table_copy.go",
+   "label": "worker/tasks/iceberg/topic_table_copy.go",
+   "file": "weed/worker/tasks/iceberg/topic_table_copy.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 1,
+   "out": 10,
+   "symbols": 14
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/topic_table_handler.go",
+   "label": "worker/tasks/iceberg/topic_table_handler.go",
+   "file": "weed/worker/tasks/iceberg/topic_table_handler.go",
+   "kind": "file",
    "layer": 11,
    "in": 0,
-   "out": 11,
-   "symbols": 362
+   "out": 7,
+   "symbols": 13
+  },
+  {
+   "id": "weed/worker/tasks/iceberg/where_filter.go",
+   "label": "worker/tasks/iceberg/where_filter.go",
+   "file": "weed/worker/tasks/iceberg/where_filter.go",
+   "kind": "file",
+   "layer": 11,
+   "in": 5,
+   "out": 0,
+   "symbols": 14
   }
  ],
  "edges": [
@@ -21173,7 +21443,741 @@
    ]
   },
   {
-   "s": "weed/worker/tasks/iceberg/",
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 10,
+   "via": [
+    ".compactDataFiles() \u2192 SeaweedFilerClient",
+    "collectPositionDeletes() \u2192 SeaweedFilerClient",
+    "readPositionDeleteFile() \u2192 SeaweedFilerClient",
+    "collectEqualityDeletes() \u2192 SeaweedFilerClient"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/pb/filer_pb/filer_pb_helper.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "ensureFilerDir() \u2192 LookupEntry()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/s3api/s3tables/iceberg_manifest.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".compactDataFiles() \u2192 ReadManifest()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/s3api/s3tables/iceberg_manifest_list.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".compactDataFiles() \u2192 ReadManifestList()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/compact_order.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "buildPlannedCompactionBins() \u2192 splitOrderedBin()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/compact_stats.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".compactDataFiles() \u2192 collectColumnStats()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/config.go",
+   "r": "references",
+   "w": 3,
+   "via": [
+    ".compactDataFiles() \u2192 Config",
+    "rowsPerRowGroup() \u2192 Config",
+    "rowsPerRowGroupFor() \u2192 Config"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/deletion_vector.go",
+   "r": "calls",
+   "w": 8,
+   "via": [
+    ".compactDataFiles() \u2192 indexDeletionVectors()",
+    ".compactDataFiles() \u2192 splitDeleteHeavy()",
+    ".compactDataFiles() \u2192 buildDeleteHeavyBins()",
+    ".compactDataFiles() \u2192 consumedDeletionVectors()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/detection.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".compactDataFiles() \u2192 compactionMinInputFiles()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/eqdelete_scope.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".compactDataFiles() \u2192 eqDeleteGroupsForBin()",
+    "deleteInPredicateScope() \u2192 deleteFileScope()",
+    "collectEqualityDeletes() \u2192 deleteFileScope()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/eqdelete_scope.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "equalityDeleteGroup \u2192 deleteScope"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/filer_io.go",
+   "r": "calls",
+   "w": 17,
+   "via": [
+    ".compactDataFiles() \u2192 loadCurrentMetadata()",
+    ".compactDataFiles() \u2192 loadFileByIcebergPath()",
+    ".compactDataFiles() \u2192 normalizeIcebergPath()",
+    ".compactDataFiles() \u2192 deleteFilerFile()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/geometry_crs.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".compactDataFiles() \u2192 withDefaultGeometryCRSUnset()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/operations.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".compactDataFiles() \u2192 .commitWithRetry()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/read_guard.go",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    "readPositionDeleteFile() \u2192 recoverRead()",
+    "readEqualityDeleteFile() \u2192 recoverRead()",
+    "mergeParquetFilesInto() \u2192 recoverRead()",
+    "mergeParquetFilesSorted() \u2192 recoverRead()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/row_lineage.go",
+   "r": "calls",
+   "w": 10,
+   "via": [
+    ".compactDataFiles() \u2192 hasRowLineage()",
+    ".compactDataFiles() \u2192 rowLineageFirstRowID()",
+    ".compactDataFiles() \u2192 mergedFileFirstRowID()",
+    ".compactDataFiles() \u2192 writeManifestList()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/schema_evolution.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    "mergeParquetFilesInto() \u2192 evolvedFileConversion()",
+    "binWriterSchema() \u2192 .fold()",
+    "binWriterSchema() \u2192 .schema()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/snapshot_summary.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".compactDataFiles() \u2192 .removeFile()",
+    ".compactDataFiles() \u2192 .addFile()",
+    ".compactDataFiles() \u2192 .build()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/sort_strategy.go",
+   "r": "calls",
+   "w": 9,
+   "via": [
+    ".compactDataFiles() \u2192 resolveCompactionRewritePlan()",
+    ".compactDataFiles() \u2192 compactionTargetSizeForPlan()",
+    ".compactDataFiles() \u2192 compactionInputCapForPlan()",
+    ".compactDataFiles() \u2192 filterCompactionBinsByPlan()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/sort_strategy.go",
+   "r": "references",
+   "w": 3,
+   "via": [
+    "buildPlannedCompactionBins() \u2192 compactionRewritePlan",
+    "rowsPerRowGroupFor() \u2192 compactionRewritePlan",
+    "mergeParquetFilesSorted() \u2192 compactionRewritePlan"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/spatial_open.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".compactDataFiles() \u2192 holdOpenTimePartitions()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/spatial_order.go",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    "buildPlannedCompactionBins() \u2192 compactionOrderFor()",
+    "mergeParquetFilesSorted() \u2192 geometryLeafIndex()",
+    "mergeParquetFilesSorted() \u2192 keyedSchema()",
+    "mergeParquetFilesSorted() \u2192 .key()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/spatial_spool.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    "mergeParquetFilesSorted() \u2192 newSortSpool()",
+    "mergeParquetFilesSorted() \u2192 .remove()",
+    "mergeParquetFilesSorted() \u2192 .copyTo()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/where_filter.go",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    ".compactDataFiles() \u2192 parsePartitionPredicate()",
+    ".compactDataFiles() \u2192 specByID()",
+    ".compactDataFiles() \u2192 .Matches()",
+    "deleteInPredicateScope() \u2192 .Matches()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/where_filter.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "deleteInPredicateScope() \u2192 partitionPredicate"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact_order.go",
+   "t": "weed/worker/tasks/iceberg/compact.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "splitOrderedBin() \u2192 compactionBin",
+    "splitOrderedBin() \u2192 compactionBin"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact_order.go",
+   "t": "weed/worker/tasks/iceberg/spatial_order.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".key() \u2192 .of()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact_order.go",
+   "t": "weed/worker/tasks/iceberg/spatial_order.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "compactionOrder \u2192 spatialFileKey"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/delete_rewrite.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 3,
+   "via": [
+    "hasEligibleDeleteRewrite() \u2192 SeaweedFilerClient",
+    "collectDeleteRewriteGroups() \u2192 SeaweedFilerClient",
+    ".rewritePositionDeleteFiles() \u2192 SeaweedFilerClient"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/delete_rewrite.go",
+   "t": "weed/s3api/s3tables/iceberg_manifest.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    "collectDeleteRewriteGroups() \u2192 ReadManifest()",
+    ".rewritePositionDeleteFiles() \u2192 ReadManifest()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/delete_rewrite.go",
+   "t": "weed/s3api/s3tables/iceberg_manifest_list.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".rewritePositionDeleteFiles() \u2192 ReadManifestList()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/delete_rewrite.go",
+   "t": "weed/worker/tasks/iceberg/compact.go",
+   "r": "calls",
+   "w": 5,
+   "via": [
+    "collectDeleteRewriteGroups() \u2192 isPuffin()",
+    "collectDeleteRewriteGroups() \u2192 readPositionDeleteFile()",
+    "collectDeleteRewriteGroups() \u2192 partitionKey()",
+    ".rewritePositionDeleteFiles() \u2192 compactRandomSuffix()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/delete_rewrite.go",
+   "t": "weed/worker/tasks/iceberg/config.go",
+   "r": "references",
+   "w": 3,
+   "via": [
+    "hasEligibleDeleteRewrite() \u2192 Config",
+    "groupEligibleForRewrite() \u2192 Config",
+    ".rewritePositionDeleteFiles() \u2192 Config"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/delete_rewrite.go",
+   "t": "weed/worker/tasks/iceberg/filer_io.go",
+   "r": "calls",
+   "w": 8,
+   "via": [
+    "collectDeleteRewriteGroups() \u2192 loadFileByIcebergPath()",
+    "collectDeleteRewriteGroups() \u2192 normalizeIcebergPath()",
+    "collectDeleteRewriteGroups() \u2192 absoluteIcebergPath()",
+    ".rewritePositionDeleteFiles() \u2192 loadCurrentMetadata()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/delete_rewrite.go",
+   "t": "weed/worker/tasks/iceberg/operations.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".rewritePositionDeleteFiles() \u2192 .commitWithRetry()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/delete_rewrite.go",
+   "t": "weed/worker/tasks/iceberg/row_lineage.go",
+   "r": "calls",
+   "w": 5,
+   "via": [
+    ".rewritePositionDeleteFiles() \u2192 hasRowLineage()",
+    ".rewritePositionDeleteFiles() \u2192 rowLineageFirstRowID()",
+    ".rewritePositionDeleteFiles() \u2192 writeManifestList()",
+    ".rewritePositionDeleteFiles() \u2192 checkCommitPlan()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/delete_rewrite.go",
+   "t": "weed/worker/tasks/iceberg/snapshot_summary.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".rewritePositionDeleteFiles() \u2192 .addFile()",
+    ".rewritePositionDeleteFiles() \u2192 .removeFile()",
+    ".rewritePositionDeleteFiles() \u2192 .build()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/delete_rewrite.go",
+   "t": "weed/worker/tasks/iceberg/where_filter.go",
+   "r": "calls",
+   "w": 5,
+   "via": [
+    "hasEligibleDeleteRewrite() \u2192 specByID()",
+    ".rewritePositionDeleteFiles() \u2192 specByID()",
+    ".rewritePositionDeleteFiles() \u2192 parsePartitionPredicate()",
+    "hasEligibleDeleteRewrite() \u2192 .Matches()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/delete_rewrite.go",
+   "t": "weed/worker/tasks/iceberg/where_filter.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "hasEligibleDeleteRewrite() \u2192 partitionPredicate"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/deletion_vector.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 3,
+   "via": [
+    ".read() \u2192 SeaweedFilerClient",
+    "readDeletionVector() \u2192 SeaweedFilerClient",
+    "rewriteDeleteManifestsWithout() \u2192 SeaweedFilerClient"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/deletion_vector.go",
+   "t": "weed/s3api/s3tables/iceberg_manifest.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "rewriteDeleteManifestsWithout() \u2192 ReadManifest()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/deletion_vector.go",
+   "t": "weed/worker/tasks/iceberg/compact.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    "indexDeletionVectors() \u2192 isPuffin()",
+    "buildDeleteHeavyBins() \u2192 partitionKey()",
+    "consumedVector() \u2192 isPuffin()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/deletion_vector.go",
+   "t": "weed/worker/tasks/iceberg/compact.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "buildDeleteHeavyBins() \u2192 compactionBin"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/deletion_vector.go",
+   "t": "weed/worker/tasks/iceberg/delete_rewrite.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    "rewriteDeleteManifestsWithout() \u2192 manifestEntrySeqNum()",
+    "rewriteDeleteManifestsWithout() \u2192 manifestEntryFileSeqNum()",
+    "rewriteDeleteManifestsWithout() \u2192 writeManifestWithContent()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/deletion_vector.go",
+   "t": "weed/worker/tasks/iceberg/filer_io.go",
+   "r": "calls",
+   "w": 9,
+   "via": [
+    "indexDeletionVectors() \u2192 normalizeIcebergPath()",
+    "readDeletionVector() \u2192 loadFileByIcebergPath()",
+    "splitDeleteHeavy() \u2192 normalizeIcebergPath()",
+    "buildDeleteHeavyBins() \u2192 normalizeIcebergPath()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/deletion_vector.go",
+   "t": "weed/worker/tasks/iceberg/snapshot_summary.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "rewriteDeleteManifestsWithout() \u2192 .removeFile()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/deletion_vector.go",
+   "t": "weed/worker/tasks/iceberg/snapshot_summary.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "rewriteDeleteManifestsWithout() \u2192 snapshotSummary"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/deletion_vector.go",
+   "t": "weed/worker/tasks/iceberg/sort_strategy.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "buildDeleteHeavyBins() \u2192 compactionRewritePlan"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/deletion_vector.go",
+   "t": "weed/worker/tasks/iceberg/spatial_order.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "buildDeleteHeavyBins() \u2192 compactionOrderFor()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 5,
+   "via": [
+    ".scanTablesForMaintenance() \u2192 SeaweedFilerClient",
+    ".tableNeedsMaintenance() \u2192 SeaweedFilerClient",
+    "loadCurrentManifests() \u2192 SeaweedFilerClient",
+    "hasEligibleCompaction() \u2192 SeaweedFilerClient"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/s3api/s3tables/filer_ops.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".scanTablesForMaintenance() \u2192 CatalogRecordRoots()",
+    "filesShared() \u2192 PathsOverlap()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/s3api/s3tables/iceberg_manifest.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "compactionEligibility() \u2192 ReadManifest()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/s3api/s3tables/iceberg_manifest_list.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "loadCurrentManifests() \u2192 ReadManifestList()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/s3api/s3tables/utils.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".scanTablesForMaintenance() \u2192 IsTableBucketEntry()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/worker/tasks/iceberg/compact.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "compactionEligibility() \u2192 buildPlannedCompactionBins()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/worker/tasks/iceberg/config.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".scanTablesForMaintenance() \u2192 parseOperations()",
+    "normalizeDetectionConfig() \u2192 applyThresholdDefaults()",
+    "normalizeDetectionConfig() \u2192 hoursToMs()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/worker/tasks/iceberg/config.go",
+   "r": "references",
+   "w": 7,
+   "via": [
+    ".scanTablesForMaintenance() \u2192 Config",
+    "normalizeDetectionConfig() \u2192 Config",
+    "normalizeDetectionConfig() \u2192 Config",
+    ".tableNeedsMaintenance() \u2192 Config"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/worker/tasks/iceberg/delete_rewrite.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".tableNeedsMaintenance() \u2192 hasEligibleDeleteRewrite()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/worker/tasks/iceberg/deletion_vector.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    "compactionEligibility() \u2192 indexDeletionVectors()",
+    "compactionEligibility() \u2192 splitDeleteHeavy()",
+    "compactionEligibility() \u2192 buildDeleteHeavyBins()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/worker/tasks/iceberg/filer_io.go",
+   "r": "calls",
+   "w": 5,
+   "via": [
+    ".scanTablesForMaintenance() \u2192 listFilerEntries()",
+    ".tableNeedsMaintenance() \u2192 loadCurrentMetadata()",
+    "loadCurrentManifests() \u2192 loadFileByIcebergPath()",
+    "compactionEligibility() \u2192 loadFileByIcebergPath()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/worker/tasks/iceberg/operations.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".tableNeedsMaintenance() \u2192 collectOrphanCandidates()",
+    "needsMaintenance() \u2192 snapshotsToExpire()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/worker/tasks/iceberg/planning_index.go",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    ".scanTablesForMaintenance() \u2192 parseTableMetadataEnvelope()",
+    ".scanTablesForMaintenance() \u2192 isIcebergTableEntry()",
+    ".tableNeedsMaintenance() \u2192 buildPlanningIndexFromManifests()",
+    ".tableNeedsMaintenance() \u2192 persistPlanningIndex()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/worker/tasks/iceberg/planning_index.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".tableNeedsMaintenance() \u2192 tableState"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/worker/tasks/iceberg/read_guard.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".scanTablesForMaintenance() \u2192 guardRead()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/worker/tasks/iceberg/row_lineage.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".tableNeedsMaintenance() \u2192 hasRowLineage()",
+    "compactionEligibility() \u2192 hasRowLineage()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/worker/tasks/iceberg/sort_strategy.go",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    "compactionEligibility() \u2192 resolveCompactionRewritePlan()",
+    "compactionEligibility() \u2192 compactionTargetSizeForPlan()",
+    "compactionEligibility() \u2192 compactionInputCapForPlan()",
+    "compactionEligibility() \u2192 filterCompactionBinsByPlan()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/worker/tasks/iceberg/spatial_open.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "compactionEligibility() \u2192 holdOpenTimePartitions()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/worker/tasks/iceberg/table_config.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".scanTablesForMaintenance() \u2192 parseMaintenanceConfiguration()",
+    ".scanTablesForMaintenance() \u2192 filterDisabledOperations()",
+    ".scanTablesForMaintenance() \u2192 resolveTableConfig()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/worker/tasks/iceberg/where_filter.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".tableNeedsMaintenance() \u2192 parsePartitionPredicate()",
+    "compactionEligibility() \u2192 specByID()",
+    "compactionEligibility() \u2192 .Matches()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/worker/tasks/iceberg/where_filter.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "hasEligibleCompaction() \u2192 partitionPredicate",
+    "compactionEligibility() \u2192 partitionPredicate"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/eqdelete_scope.go",
+   "t": "weed/worker/tasks/iceberg/compact.go",
+   "r": "references",
+   "w": 4,
+   "via": [
+    "binTypedPartitionKey() \u2192 compactionBin",
+    "eqDeleteGroupsForBin() \u2192 equalityDeleteGroup",
+    "eqDeleteGroupsForBin() \u2192 compactionBin",
+    "eqDeleteGroupsForBin() \u2192 equalityDeleteGroup"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/filer_io.go",
    "t": "weed/filer/filechunks.go",
    "r": "calls",
    "w": 1,
@@ -21182,7 +22186,7 @@
    ]
   },
   {
-   "s": "weed/worker/tasks/iceberg/",
+   "s": "weed/worker/tasks/iceberg/filer_io.go",
    "t": "weed/filer/stream.go",
    "r": "calls",
    "w": 2,
@@ -21192,41 +22196,28 @@
    ]
   },
   {
-   "s": "weed/worker/tasks/iceberg/",
-   "t": "weed/pb/filer.proto",
-   "r": "calls",
-   "w": 5,
-   "via": [
-    ".Detect() \u2192 NewSeaweedFilerClient()",
-    ".Execute() \u2192 NewSeaweedFilerClient()",
-    ".dialFiler() \u2192 NewSeaweedFilerClient()",
-    ".Detect() \u2192 NewSeaweedFilerClient()"
-   ]
-  },
-  {
-   "s": "weed/worker/tasks/iceberg/",
+   "s": "weed/worker/tasks/iceberg/filer_io.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 71,
+   "w": 28,
    "via": [
-    ".compactDataFiles() \u2192 SeaweedFilerClient",
-    "collectPositionDeletes() \u2192 SeaweedFilerClient",
-    "readPositionDeleteFile() \u2192 SeaweedFilerClient",
-    "collectEqualityDeletes() \u2192 SeaweedFilerClient"
+    "filerFileEntry \u2192 Entry",
+    "singleFilerClient \u2192 SeaweedFilerClient",
+    ".WithFilerClient() \u2192 SeaweedFilerClient",
+    ".AdjustedUrl() \u2192 Location"
    ]
   },
   {
-   "s": "weed/worker/tasks/iceberg/",
+   "s": "weed/worker/tasks/iceberg/filer_io.go",
    "t": "weed/pb/filer_pb/filer_client.go",
    "r": "calls",
-   "w": 2,
+   "w": 1,
    "via": [
-    "deleteFilerFile() \u2192 DoRemove()",
-    "listDirNames() \u2192 SeaweedList()"
+    "deleteFilerFile() \u2192 DoRemove()"
    ]
   },
   {
-   "s": "weed/worker/tasks/iceberg/",
+   "s": "weed/worker/tasks/iceberg/filer_io.go",
    "t": "weed/pb/filer_pb/filer_digest.go",
    "r": "calls",
    "w": 1,
@@ -21235,75 +22226,829 @@
    ]
   },
   {
-   "s": "weed/worker/tasks/iceberg/",
+   "s": "weed/worker/tasks/iceberg/filer_io.go",
    "t": "weed/pb/filer_pb/filer_pb_helper.go",
    "r": "calls",
-   "w": 7,
+   "w": 3,
    "via": [
-    "ensureFilerDir() \u2192 LookupEntry()",
     "loadCurrentMetadata() \u2192 LookupEntry()",
     "lookupResolvedEntry() \u2192 LookupEntry()",
     "updateTableMetadataXattr() \u2192 LookupEntry()"
    ]
   },
   {
-   "s": "weed/worker/tasks/iceberg/",
+   "s": "weed/worker/tasks/iceberg/filer_io.go",
    "t": "weed/s3api/s3tables/filer_ops.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "updateTableMetadataXattr() \u2192 SnapshotExtended()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/filer_io.go",
+   "t": "weed/worker/tasks/iceberg/planning_index.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    "loadCurrentMetadata() \u2192 parseTableMetadataEnvelope()",
+    "loadCurrentMetadata() \u2192 isIcebergTableEntry()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/filer_io.go",
+   "t": "weed/worker/tasks/iceberg/planning_index.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "loadCurrentMetadata() \u2192 tableState"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/handler.go",
+   "t": "weed/pb/filer.proto",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".Detect() \u2192 NewSeaweedFilerClient()",
+    ".Execute() \u2192 NewSeaweedFilerClient()",
+    ".dialFiler() \u2192 NewSeaweedFilerClient()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/handler.go",
+   "t": "weed/worker/tasks/iceberg/compact.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".Execute() \u2192 .compactDataFiles()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/handler.go",
+   "t": "weed/worker/tasks/iceberg/config.go",
    "r": "calls",
    "w": 6,
    "via": [
-    ".scanTablesForMaintenance() \u2192 CatalogRecordRoots()",
-    "filesShared() \u2192 PathsOverlap()",
-    "updateTableMetadataXattr() \u2192 SnapshotExtended()",
+    ".Detect() \u2192 ParseConfig()",
+    ".Detect() \u2192 parseOperations()",
+    ".Detect() \u2192 readStringConfig()",
+    ".Execute() \u2192 readStringConfig()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/handler.go",
+   "t": "weed/worker/tasks/iceberg/delete_rewrite.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".Execute() \u2192 .rewritePositionDeleteFiles()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/handler.go",
+   "t": "weed/worker/tasks/iceberg/detection.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".Detect() \u2192 .scanTablesForMaintenance()",
+    ".Detect() \u2192 .buildMaintenanceProposal()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/handler.go",
+   "t": "weed/worker/tasks/iceberg/filer_io.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".Execute() \u2192 loadCurrentMetadata()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/handler.go",
+   "t": "weed/worker/tasks/iceberg/job_status.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".Execute() \u2192 recordJobStatus()",
+    ".Execute() \u2192 buildJobStatus()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/handler.go",
+   "t": "weed/worker/tasks/iceberg/operations.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".Execute() \u2192 .expireSnapshots()",
+    ".Execute() \u2192 .removeOrphans()",
+    ".Execute() \u2192 .rewriteManifests()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/handler.go",
+   "t": "weed/worker/tasks/iceberg/read_guard.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".Execute() \u2192 recoverRead()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/handler.go",
+   "t": "weed/worker/tasks/iceberg/resource_groups.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".Detect() \u2192 readResourceGroupConfig()",
+    ".Detect() \u2192 selectTablesByResourceGroup()",
+    ".Detect() \u2192 resourceGroupKey()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/handler.go",
+   "t": "weed/worker/tasks/iceberg/table_config.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".Execute() \u2192 loadMaintenanceConfiguration()",
+    ".Execute() \u2192 filterDisabledOperations()",
+    ".Execute() \u2192 resolveTableConfig()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/handler.go",
+   "t": "weed/worker/tasks/iceberg/where_filter.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".Detect() \u2192 validateWhereOperations()",
+    ".Execute() \u2192 validateWhereOperations()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/job_status.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "recordJobStatus() \u2192 SeaweedFilerClient"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/job_status.go",
+   "t": "weed/pb/filer_pb/filer_pb_helper.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "recordJobStatus() \u2192 LookupEntry()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/job_status.go",
+   "t": "weed/s3api/s3tables/filer_ops.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
     "recordJobStatus() \u2192 SnapshotExtended()"
    ]
   },
   {
-   "s": "weed/worker/tasks/iceberg/",
-   "t": "weed/s3api/s3tables/iceberg_manifest.go",
-   "r": "calls",
-   "w": 6,
-   "via": [
-    ".compactDataFiles() \u2192 ReadManifest()",
-    "collectDeleteRewriteGroups() \u2192 ReadManifest()",
-    ".rewritePositionDeleteFiles() \u2192 ReadManifest()",
-    "rewriteDeleteManifestsWithout() \u2192 ReadManifest()"
-   ]
-  },
-  {
-   "s": "weed/worker/tasks/iceberg/",
-   "t": "weed/s3api/s3tables/iceberg_manifest_list.go",
-   "r": "calls",
-   "w": 6,
-   "via": [
-    ".compactDataFiles() \u2192 ReadManifestList()",
-    ".rewritePositionDeleteFiles() \u2192 ReadManifestList()",
-    "loadCurrentManifests() \u2192 ReadManifestList()",
-    "collectSnapshotFiles() \u2192 ReadManifestList()"
-   ]
-  },
-  {
-   "s": "weed/worker/tasks/iceberg/",
+   "s": "weed/worker/tasks/iceberg/job_status.go",
    "t": "weed/s3api/s3tables/types.go",
    "r": "references",
-   "w": 16,
+   "w": 2,
    "via": [
     "buildJobStatus() \u2192 MaintenanceJobStatus",
-    "recordJobStatus() \u2192 MaintenanceJobStatus",
-    "resolveTableConfig() \u2192 MaintenanceConfiguration",
-    "applyMaintenanceConfig() \u2192 MaintenanceConfiguration"
+    "recordJobStatus() \u2192 MaintenanceJobStatus"
    ]
   },
   {
-   "s": "weed/worker/tasks/iceberg/",
+   "s": "weed/worker/tasks/iceberg/job_status.go",
+   "t": "weed/worker/tasks/iceberg/table_config.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "buildJobStatus() \u2192 maintenanceJobType()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/operations.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 6,
+   "via": [
+    ".expireSnapshots() \u2192 SeaweedFilerClient",
+    "collectSnapshotFiles() \u2192 SeaweedFilerClient",
+    ".removeOrphans() \u2192 SeaweedFilerClient",
+    "collectOrphanCandidates() \u2192 SeaweedFilerClient"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/operations.go",
+   "t": "weed/s3api/s3tables/filer_ops.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".removeOrphans() \u2192 CatalogRecordRoots()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/operations.go",
+   "t": "weed/s3api/s3tables/iceberg_manifest.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".rewriteManifests() \u2192 ReadManifest()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/operations.go",
+   "t": "weed/s3api/s3tables/iceberg_manifest_list.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    "collectSnapshotFiles() \u2192 ReadManifestList()",
+    ".rewriteManifests() \u2192 ReadManifestList()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/operations.go",
+   "t": "weed/worker/tasks/iceberg/compact.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".rewriteManifests() \u2192 compactRandomSuffix()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/operations.go",
+   "t": "weed/worker/tasks/iceberg/config.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".commitWithRetry() \u2192 extractMetadataVersion()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/operations.go",
+   "t": "weed/worker/tasks/iceberg/config.go",
+   "r": "references",
+   "w": 5,
+   "via": [
+    ".expireSnapshots() \u2192 Config",
+    "snapshotsToExpire() \u2192 Config",
+    ".removeOrphans() \u2192 Config",
+    ".rewriteManifests() \u2192 Config"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/operations.go",
+   "t": "weed/worker/tasks/iceberg/detection.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".removeOrphans() \u2192 filesShared()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/operations.go",
+   "t": "weed/worker/tasks/iceberg/filer_io.go",
+   "r": "calls",
+   "w": 20,
+   "via": [
+    ".expireSnapshots() \u2192 loadCurrentMetadata()",
+    ".expireSnapshots() \u2192 addFilerPathSpellings()",
+    ".expireSnapshots() \u2192 resolveFilerPath()",
+    ".expireSnapshots() \u2192 isFilerNotFound()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/operations.go",
+   "t": "weed/worker/tasks/iceberg/filer_io.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "collectOrphanCandidates() \u2192 filerFileEntry"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/operations.go",
+   "t": "weed/worker/tasks/iceberg/row_lineage.go",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    ".rewriteManifests() \u2192 rowLineageFirstRowID()",
+    ".rewriteManifests() \u2192 writeManifestList()",
+    ".rewriteManifests() \u2192 checkCommitPlan()",
+    ".rewriteManifests() \u2192 setRowLineage()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/operations.go",
+   "t": "weed/worker/tasks/iceberg/where_filter.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".rewriteManifests() \u2192 parsePartitionPredicate()",
+    ".rewriteManifests() \u2192 specByID()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/planning_index.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "buildPlanningIndexFromManifests() \u2192 SeaweedFilerClient",
+    "persistPlanningIndex() \u2192 SeaweedFilerClient"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/planning_index.go",
+   "t": "weed/pb/filer_pb/filer_pb_helper.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "persistPlanningIndex() \u2192 LookupEntry()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/planning_index.go",
+   "t": "weed/s3api/s3tables/filer_ops.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "persistPlanningIndex() \u2192 SnapshotExtended()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/planning_index.go",
    "t": "weed/s3api/s3tables/utils.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    "isIcebergTableEntry() \u2192 EntryType()",
+    "tableDataPath() \u2192 TableDataDirFromMetadataLocation()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/planning_index.go",
+   "t": "weed/worker/tasks/iceberg/config.go",
+   "r": "references",
+   "w": 4,
+   "via": [
+    ".compactionEligible() \u2192 Config",
+    ".rewriteManifestsEligible() \u2192 Config",
+    "compactionPlanningConfigHash() \u2192 Config",
+    "buildPlanningIndexFromManifests() \u2192 Config"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/planning_index.go",
+   "t": "weed/worker/tasks/iceberg/detection.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    "parseTableMetadataEnvelope() \u2192 metadataFileNameFromLocation()",
+    "buildPlanningIndexFromManifests() \u2192 countDataManifests()",
+    "buildPlanningIndexFromManifests() \u2192 compactionEligibility()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/planning_index.go",
+   "t": "weed/worker/tasks/iceberg/filer_io.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "tableDataPath() \u2192 cutPathPrefix()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/resource_groups.go",
+   "t": "weed/worker/tasks/iceberg/config.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    "readResourceGroupConfig() \u2192 readStringConfig()",
+    "readResourceGroupConfig() \u2192 readInt64Config()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/resource_groups.go",
+   "t": "weed/worker/tasks/iceberg/detection.go",
+   "r": "references",
+   "w": 3,
+   "via": [
+    "resourceGroupKey() \u2192 tableInfo",
+    "selectTablesByResourceGroup() \u2192 tableInfo",
+    "selectTablesByResourceGroup() \u2192 tableInfo"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/row_lineage.go",
+   "t": "weed/worker/tasks/iceberg/compact.go",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    ".mapperFor() \u2192 fieldIDsAgree()",
+    "prepareLineageInput() \u2192 resolveEqualityDeleteGroupsForSchema()",
+    "copyFileRows() \u2192 equalityDeletesFor()",
+    "copyFileRows() \u2192 visitFilteredParquetRows()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/row_lineage.go",
+   "t": "weed/worker/tasks/iceberg/compact.go",
+   "r": "references",
+   "w": 5,
+   "via": [
+    "prepareLineageInput() \u2192 resolvedEqDeleteGroup",
+    "prepareLineageInput() \u2192 equalityDeleteGroup",
+    "prepareLineageInput() \u2192 resolvedEqDeleteGroup",
+    "copyFileRows() \u2192 resolvedEqDeleteGroup"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/row_lineage.go",
+   "t": "weed/worker/tasks/iceberg/delete_rewrite.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "lineageSourceOf() \u2192 manifestEntrySeqNum()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/schema_evolution.go",
+   "t": "weed/worker/tasks/iceberg/compact.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "evolvedFileConversion() \u2192 schemasEqual()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/sort_strategy.go",
+   "t": "weed/worker/tasks/iceberg/compact.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "filterCompactionBinsByPlan() \u2192 compactionBin",
+    "filterCompactionBinsByPlan() \u2192 compactionBin"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/sort_strategy.go",
+   "t": "weed/worker/tasks/iceberg/config.go",
+   "r": "references",
+   "w": 6,
+   "via": [
+    "resolveCompactionRewritePlan() \u2192 Config",
+    "newSortPlan() \u2192 Config",
+    "compactionTargetSizeForPlan() \u2192 Config",
+    "compactionInputCapForPlan() \u2192 Config"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/sort_strategy.go",
+   "t": "weed/worker/tasks/iceberg/spatial_order.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "resolveCompactionRewritePlan() \u2192 resolveSpatialPlan()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/sort_strategy.go",
+   "t": "weed/worker/tasks/iceberg/spatial_order.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "compactionRewritePlan \u2192 spatialPlan"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/spatial_open.go",
+   "t": "weed/worker/tasks/iceberg/compact.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "holdOpenTimePartitions() \u2192 compactionBin",
+    "holdOpenTimePartitions() \u2192 compactionBin"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/spatial_open.go",
+   "t": "weed/worker/tasks/iceberg/config.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "holdOpenTimePartitions() \u2192 Config"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/spatial_open.go",
+   "t": "weed/worker/tasks/iceberg/sort_strategy.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "holdOpenTimePartitions() \u2192 compactionRewritePlan"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/spatial_order.go",
+   "t": "weed/worker/tasks/iceberg/compact_order.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "compactionOrderFor() \u2192 resolveCompactionOrder()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/spatial_order.go",
+   "t": "weed/worker/tasks/iceberg/compact_order.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "spatialFileOrder() \u2192 compactionOrder",
+    "compactionOrderFor() \u2192 compactionOrder"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/spatial_order.go",
+   "t": "weed/worker/tasks/iceberg/config.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "resolveSpatialPlan() \u2192 Config"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/spatial_order.go",
+   "t": "weed/worker/tasks/iceberg/geometry_bounds.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "entryGeoBox() \u2192 decodeGeoPoint()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/spatial_order.go",
+   "t": "weed/worker/tasks/iceberg/row_lineage.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "geometryLeafIndex() \u2192 leafCount()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/spatial_order.go",
+   "t": "weed/worker/tasks/iceberg/sort_strategy.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "compactionOrderFor() \u2192 compactionRewritePlan"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/table_config.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "loadMaintenanceConfiguration() \u2192 SeaweedFilerClient",
+    "lookupMaintenanceConfiguration() \u2192 SeaweedFilerClient"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/table_config.go",
+   "t": "weed/pb/filer_pb/filer_pb_helper.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "lookupMaintenanceConfiguration() \u2192 LookupEntry()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/table_config.go",
+   "t": "weed/s3api/s3tables/types.go",
+   "r": "references",
+   "w": 14,
+   "via": [
+    "resolveTableConfig() \u2192 MaintenanceConfiguration",
+    "applyMaintenanceConfig() \u2192 MaintenanceConfiguration",
+    "compactionSettings() \u2192 MaintenanceConfiguration",
+    "compactionSettings() \u2192 IcebergCompactionSettings"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/table_config.go",
+   "t": "weed/worker/tasks/iceberg/config.go",
    "r": "calls",
    "w": 5,
    "via": [
-    ".scanTablesForMaintenance() \u2192 IsTableBucketEntry()",
-    "isIcebergTableEntry() \u2192 EntryType()",
-    "tableDataPath() \u2192 TableDataDirFromMetadataLocation()",
+    "resolveTableConfig() \u2192 applyThresholdDefaults()",
+    "applyMaintenanceConfig() \u2192 mbToBytes()",
+    "applyMaintenanceConfig() \u2192 hoursToMs()",
+    "applyMaintenanceConfig() \u2192 addDays()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/table_config.go",
+   "t": "weed/worker/tasks/iceberg/config.go",
+   "r": "references",
+   "w": 6,
+   "via": [
+    "resolveTableConfig() \u2192 Config",
+    "resolveTableConfig() \u2192 Config",
+    "applyTableProperties() \u2192 Config",
+    "applyTableProperties() \u2192 Config"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_copy.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 4,
+   "via": [
+    "topicTableOf() \u2192 SeaweedFilerClient",
+    ".copyTopicTable() \u2192 SeaweedFilerClient",
+    "topicTableWriter \u2192 SeaweedFilerClient",
+    "topicTablePartition() \u2192 LogEntry"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_copy.go",
+   "t": "weed/s3api/s3tables/iceberg_manifest_list.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".commit() \u2192 ReadManifestList()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_copy.go",
+   "t": "weed/s3api/s3tables/utils.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
     ".copyTopicTable() \u2192 ParseBucketNameFromARN()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_copy.go",
+   "t": "weed/worker/tasks/iceberg/compact.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".commit() \u2192 compactRandomSuffix()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_copy.go",
+   "t": "weed/worker/tasks/iceberg/compact_stats.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".copyPartition() \u2192 collectColumnStats()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_copy.go",
+   "t": "weed/worker/tasks/iceberg/filer_io.go",
+   "r": "calls",
+   "w": 9,
+   "via": [
+    ".copyTopicTable() \u2192 loadCurrentMetadata()",
+    ".copyPartition() \u2192 saveFilerFile()",
+    ".copyPartition() \u2192 absoluteIcebergPath()",
+    ".commit() \u2192 deleteFilerFile()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_copy.go",
+   "t": "weed/worker/tasks/iceberg/handler.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "topicTableWriter \u2192 Handler"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_copy.go",
+   "t": "weed/worker/tasks/iceberg/operations.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".commit() \u2192 .commitWithRetry()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_copy.go",
+   "t": "weed/worker/tasks/iceberg/row_lineage.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".commit() \u2192 rowLineageFirstRowID()",
+    ".commit() \u2192 writeManifestList()",
+    ".commit() \u2192 setRowLineage()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_copy.go",
+   "t": "weed/worker/tasks/iceberg/snapshot_summary.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".commit() \u2192 .addFile()",
+    ".commit() \u2192 .build()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_handler.go",
+   "t": "weed/pb/filer.proto",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".Detect() \u2192 NewSeaweedFilerClient()",
+    ".Execute() \u2192 NewSeaweedFilerClient()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_handler.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 3,
+   "via": [
+    "scanTopicTables() \u2192 SeaweedFilerClient",
+    "topicTableDueReason() \u2192 SeaweedFilerClient",
+    "listDirNames() \u2192 SeaweedFilerClient"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_handler.go",
+   "t": "weed/pb/filer_pb/filer_client.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "listDirNames() \u2192 SeaweedList()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_handler.go",
+   "t": "weed/s3api/s3tables/utils.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "topicTableDueReason() \u2192 ParseBucketNameFromARN()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_handler.go",
+   "t": "weed/worker/tasks/iceberg/config.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".Execute() \u2192 readStringConfig()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_handler.go",
+   "t": "weed/worker/tasks/iceberg/filer_io.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "topicTableDueReason() \u2192 loadCurrentMetadata()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_handler.go",
+   "t": "weed/worker/tasks/iceberg/handler.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    "NewTopicTableHandler() \u2192 NewHandler()",
+    ".Detect() \u2192 .connectToFiler()",
+    ".Execute() \u2192 .dialFiler()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_handler.go",
+   "t": "weed/worker/tasks/iceberg/handler.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "TopicTableHandler \u2192 Handler"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_handler.go",
+   "t": "weed/worker/tasks/iceberg/topic_table_copy.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    "topicTableDueReason() \u2192 checkTopicTableOwner()",
+    ".Execute() \u2192 .copyTopicTable()"
    ]
   }
  ]
