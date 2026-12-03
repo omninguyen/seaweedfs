@@ -3,6 +3,7 @@ package sftpd
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path"
@@ -255,6 +256,64 @@ func TestMakeDirExistingPath(t *testing.T) {
 	}
 	if filer.entries["/home/alice/a.t"].IsDirectory {
 		t.Error("existing file was overwritten by a directory")
+	}
+}
+
+// A request naming a path that is not valid UTF-8 fails without touching the
+// entry under the "_"-substituted name.
+func TestInvalidUTF8NameRejected(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	filer := &permissionTestFiler{entries: map[string]*filer_pb.Entry{
+		"/":               {IsDirectory: true, Attributes: &filer_pb.FuseAttributes{FileMode: 0755}},
+		"/home":           {IsDirectory: true, Attributes: &filer_pb.FuseAttributes{FileMode: 0755}},
+		"/home/alice":     {IsDirectory: true, Attributes: &filer_pb.FuseAttributes{Uid: 1000, FileMode: 0755}},
+		"/home/alice/a.t": {Attributes: &filer_pb.FuseAttributes{Uid: 1000, FileMode: 0644}},
+		"/home/alice/b_":  {Attributes: &filer_pb.FuseAttributes{Uid: 1000, FileMode: 0644}},
+	}}
+	grpcServer := grpc.NewServer()
+	filer_pb.RegisterSeaweedFilerServer(grpcServer, filer)
+	go func() { _ = grpcServer.Serve(lis) }()
+	t.Cleanup(grpcServer.Stop)
+
+	_, port, _ := net.SplitHostPort(lis.Addr().String())
+	fs := &SftpServer{
+		filerAddr:      pb.ServerAddress("127.0.0.1:0." + port),
+		grpcDialOption: grpc.WithTransportCredentials(insecure.NewCredentials()),
+		user: &user.User{
+			Username: "alice", Uid: 1000, Gid: 1000, HomeDir: "/home/alice",
+			Permissions: map[string][]string{
+				"/home/alice": {"*"},
+			},
+		},
+	}
+
+	rename := sftp.NewRequest("Rename", "/a.t")
+	rename.Target = "/a\xfe"
+	for name, call := range map[string]func() error{
+		"Mkdir":   func() error { return fs.Filecmd(sftp.NewRequest("Mkdir", "/d\xfe")) },
+		"Rename":  func() error { return fs.Filecmd(rename) },
+		"Setstat": func() error { return fs.Filecmd(sftp.NewRequest("Setstat", "/b\xfe")) },
+		"Put": func() error {
+			w, err := fs.Filewrite(sftp.NewRequest("Put", "/f\xfe"))
+			if err == nil {
+				err = w.(io.Closer).Close()
+			}
+			return err
+		},
+		"Stat": func() error {
+			_, err := fs.Filelist(sftp.NewRequest("Stat", "/b\xfe"))
+			return err
+		},
+	} {
+		if err := call(); !errors.Is(err, sftp.ErrSSHFxBadMessage) {
+			t.Errorf("%s: got %v, want %v", name, err, sftp.ErrSSHFxBadMessage)
+		}
+	}
+	if len(filer.entries) != 5 || filer.entries["/home/alice/a.t"] == nil {
+		t.Errorf("filer entries changed: %v", filer.entries)
 	}
 }
 
@@ -698,5 +757,43 @@ func TestRenameEntryRejectsConcurrentTarget(t *testing.T) {
 	}
 	if err := fs.renameEntry("/home/alice/free.txt", "/home/alice/taken.txt"); err == nil {
 		t.Error("expected rename to fail when the target appears concurrently and the user lacks delete access")
+	}
+}
+
+// A directory that still holds the target of a symlink it replaced is checked
+// as itself, and a dangling symlink is refused instead of panicking.
+func TestCheckFilePermissionFollowsOnlySymlinks(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	filer := &permissionTestFiler{entries: map[string]*filer_pb.Entry{
+		"/":             {IsDirectory: true, Attributes: &filer_pb.FuseAttributes{FileMode: 0755}},
+		"/data":         {IsDirectory: true, Attributes: &filer_pb.FuseAttributes{FileMode: 0755}},
+		"/data/secret":  {IsDirectory: true, Attributes: &filer_pb.FuseAttributes{Uid: 2000, FileMode: uint32(os.ModeDir | 0700)}},
+		"/data/dir":     {IsDirectory: true, Attributes: &filer_pb.FuseAttributes{Uid: 1000, FileMode: uint32(os.ModeDir | 0771), SymlinkTarget: "/data/secret"}},
+		"/data/link":    {Attributes: &filer_pb.FuseAttributes{Uid: 1000, FileMode: uint32(os.ModeSymlink | 0777), SymlinkTarget: "/data/secret"}},
+		"/data/dangles": {Attributes: &filer_pb.FuseAttributes{Uid: 1000, FileMode: uint32(os.ModeSymlink | 0777), SymlinkTarget: "/data/missing"}},
+	}}
+	grpcServer := grpc.NewServer()
+	filer_pb.RegisterSeaweedFilerServer(grpcServer, filer)
+	go func() { _ = grpcServer.Serve(lis) }()
+	t.Cleanup(grpcServer.Stop)
+
+	_, port, _ := net.SplitHostPort(lis.Addr().String())
+	fs := &SftpServer{
+		filerAddr:      pb.ServerAddress("127.0.0.1:0." + port),
+		grpcDialOption: grpc.WithTransportCredentials(insecure.NewCredentials()),
+		user:           &user.User{Username: "alice", Uid: 1000, Gid: 1000, HomeDir: "/home/alice"},
+	}
+
+	if err := fs.CheckFilePermission("/data/dir", PermList); err != nil {
+		t.Errorf("directory checked as its stale target: %v", err)
+	}
+	if err := fs.CheckFilePermission("/data/link", PermList); err == nil {
+		t.Error("symlink not checked as its target")
+	}
+	if err := fs.CheckFilePermission("/data/dangles", PermRead); err == nil {
+		t.Error("dangling symlink allowed")
 	}
 }

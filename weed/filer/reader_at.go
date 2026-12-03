@@ -6,6 +6,7 @@ import (
 	"io"
 	"math/rand"
 	"sync"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 
@@ -67,6 +68,9 @@ var _ = io.Closer(&ChunkReadAt{})
 //
 // Maximum recommended cache entries: ~10,000 volumes per process.
 // Beyond this, consider migrating to wdclient.FilerClient.
+// lookupVolumeRetryBudget is about what util.Retry waits between its attempts.
+const lookupVolumeRetryBudget = 8 * time.Second
+
 func LookupFn(filerClient filer_pb.FilerClient) wdclient.LookupFileIdFunctionType {
 
 	vidCache := make(map[string]*filer_pb.Locations)
@@ -81,8 +85,9 @@ func LookupFn(filerClient filer_pb.FilerClient) wdclient.LookupFileIdFunctionTyp
 		vidCacheLock.RUnlock()
 
 		if !found {
-			util.Retry("lookup volume "+vid, func() error {
-				err = filerClient.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
+			// the caller's ctx bounds the backoff too, not only each attempt
+			err = util.RetryWithBackoff(ctx, "lookup volume "+vid, lookupVolumeRetryBudget, util.IsTransientError, func() error {
+				return filerClient.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
 					resp, err := client.LookupVolume(ctx, &filer_pb.LookupVolumeRequest{
 						VolumeIds: []string{vid},
 					})
@@ -109,7 +114,6 @@ func LookupFn(filerClient filer_pb.FilerClient) wdclient.LookupFileIdFunctionTyp
 
 					return nil
 				})
-				return err
 			})
 		}
 
@@ -277,6 +281,25 @@ func (c *ChunkReadAt) doReadAt(ctx context.Context, p []byte, offset int64) (n i
 			n += copied
 		}
 	} else {
+		// The stream leaves its chunk before any task makes room, as in a read
+		// of one chunk, or its pin would count against another stream's chunk,
+		// and the last task takes it to the last chunk. The tasks reading the
+		// chunk it leaves hold that download first, as leaving drops a chunk no
+		// read holds, and one goroutine started before the others reads them, so
+		// it never waits for a slot, as evicting the chunk waits for them.
+		last := tasks[len(tasks)-1]
+		current := c.stream.current()
+		held := make(map[*chunkReadTask]*SingleChunkCacher)
+		for _, task := range tasks[:len(tasks)-1] {
+			if current != nil && task.chunk.FileId == current.chunkFileId && c.readerCache.hold(current) {
+				held[task] = current
+			}
+		}
+		if current != nil && current.chunkFileId != last.chunk.FileId {
+			// a concurrent read that moved the stream meanwhile keeps it
+			c.readerCache.unpin(c.stream.detach(current))
+		}
+
 		// Parallel chunk fetching for multiple chunks
 		// This significantly improves throughput when chunks are on different volume servers
 		g, gCtx := errgroup.WithContext(ctx)
@@ -291,10 +314,22 @@ func (c *ChunkReadAt) doReadAt(ctx context.Context, p []byte, offset int64) (n i
 		}
 		g.SetLimit(concurrency)
 
+		if len(held) > 0 {
+			g.Go(func() error {
+				return c.readHeld(gCtx, p, tasks, held)
+			})
+		}
 		for _, task := range tasks {
+			if held[task] != nil {
+				continue
+			}
+			var stream *chunkStream
+			if task == last {
+				stream = &c.stream
+			}
 			g.Go(func() error {
 				// Read directly into the correct position in the output buffer
-				copied, readErr := c.readChunkSliceAtForParallel(gCtx, p[task.bufferStart:task.bufferEnd], task.chunk, task.chunkOffset)
+				copied, readErr := c.readChunkSliceAtForParallel(gCtx, p[task.bufferStart:task.bufferEnd], task.chunk, task.chunkOffset, stream)
 				task.bytesRead = copied
 				task.modifiedTsNs = task.chunk.ModifiedTsNs
 				return readErr
@@ -399,8 +434,10 @@ func (c *ChunkReadAt) readChunkSliceAt(ctx context.Context, buffer []byte, chunk
 
 // readChunkSliceAtForParallel is a simplified version for parallel chunk fetching
 // It doesn't update lastChunkFid or trigger prefetch (handled by the caller)
-func (c *ChunkReadAt) readChunkSliceAtForParallel(ctx context.Context, buffer []byte, chunkView *ChunkView, offset uint64) (n int, err error) {
+// A non-nil stream moves to the chunk as in readChunkSliceAt.
+func (c *ChunkReadAt) readChunkSliceAtForParallel(ctx context.Context, buffer []byte, chunkView *ChunkView, offset uint64, stream *chunkStream) (n int, err error) {
 	if c.readsRange(chunkView) {
+		c.readerCache.releaseStream(stream)
 		n, err = c.readerCache.chunkCache.ReadChunkAt(buffer, chunkView.FileId, offset)
 		if n > 0 {
 			return n, err
@@ -408,7 +445,40 @@ func (c *ChunkReadAt) readChunkSliceAtForParallel(ctx context.Context, buffer []
 		return c.readerCache.fetchChunkRange(ctx, buffer, chunkView, int64(offset))
 	}
 	shouldCache := (uint64(chunkView.ViewOffset) + chunkView.ChunkSize) <= c.readerCache.chunkCache.GetMaxFilePartSizeInCache()
-	return c.readerCache.ReadChunkAt(ctx, buffer, chunkView.FileId, chunkView.CipherKey, chunkView.IsGzipped, int64(offset), int(chunkView.ChunkSize), shouldCache)
+	return c.readerCache.readChunkAt(ctx, stream, buffer, chunkView.FileId, chunkView.CipherKey, chunkView.IsGzipped, int64(offset), int(chunkView.ChunkSize), shouldCache)
+}
+
+// readHeld reads the views of the chunk the stream left from the download held
+// for each, one after another, as they all wait for that download. Every hold
+// is released before a view the download can't serve falls back to a read of
+// its own, as that read can make room and evicting the chunk waits for the holds.
+func (c *ChunkReadAt) readHeld(ctx context.Context, p []byte, tasks []*chunkReadTask, held map[*chunkReadTask]*SingleChunkCacher) (err error) {
+	var unserved []*chunkReadTask
+	for _, task := range tasks {
+		cacher := held[task]
+		if cacher == nil {
+			continue
+		}
+		n, readErr := cacher.readChunkAt(ctx, p[task.bufferStart:task.bufferEnd], int64(task.chunkOffset))
+		task.bytesRead = n
+		task.modifiedTsNs = task.chunk.ModifiedTsNs
+		if readErr != nil {
+			if err == nil {
+				err = readErr
+			}
+		} else if n == 0 {
+			unserved = append(unserved, task)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	for _, task := range unserved {
+		if task.bytesRead, err = c.readChunkSliceAtForParallel(ctx, p[task.bufferStart:task.bufferEnd], task.chunk, task.chunkOffset, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func zero(buffer []byte, start, length int64) int {

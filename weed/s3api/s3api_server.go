@@ -121,6 +121,7 @@ type S3ApiServer struct {
 	s3_pb.UnimplementedSeaweedS3IamCacheServer
 	s3_lifecycle_pb.UnimplementedSeaweedS3LifecycleInternalServer
 	option                *S3ApiServerOption
+	recursiveListDeclined sync.Map // bucket -> time.Time until which its filer is not asked again
 	iam                   *IdentityAccessManagement
 	iamIntegration        *S3IAMIntegration // Advanced IAM integration for JWT authentication
 	cb                    *CircuitBreaker
@@ -133,8 +134,8 @@ type S3ApiServer struct {
 	credentialManager     *credential.CredentialManager
 	bucketConfigCache     *BucketConfigCache
 	policyEngine          *BucketPolicyEngine // Engine for evaluating bucket policies
-	inFlightDataSize      int64
-	inFlightUploads       int64
+	inFlightDataSize      atomic.Int64
+	inFlightUploads       atomic.Int64
 	inFlightDataLimitCond *sync.Cond
 	draining              atomic.Bool
 	embeddedIam           *EmbeddedIamApi // Embedded IAM API server (when enabled)
@@ -171,6 +172,7 @@ type S3ApiServer struct {
 
 	notificationTargets   atomic.Pointer[s3notification.Registry]
 	notificationPublisher notificationPublisher
+	notificationForwarder notificationForwarder
 }
 
 type objectWriteLock interface {
@@ -588,6 +590,7 @@ func NewS3ApiServerWithStore(router *mux.Router, option *S3ApiServerOption, expl
 		watched = append(watched, dir)
 	}
 	s3ApiServer.notificationPublisher = s3ApiServer.newNotificationPublisher()
+	s3ApiServer.notificationForwarder = s3ApiServer.newNotificationForwarder()
 	s3ApiServer.loadNotificationTargets()
 	go s3ApiServer.subscribeMetaEvents("s3", startTsNs, filer.DirectoryEtcRoot, watched)
 
@@ -633,6 +636,9 @@ func (s3a *S3ApiServer) Shutdown() {
 	}
 	if s3a.notificationPublisher != nil {
 		s3a.notificationPublisher.Close()
+	}
+	if s3a.notificationForwarder != nil {
+		s3a.notificationForwarder.Close()
 	}
 }
 
@@ -1278,6 +1284,12 @@ func (s3a *S3ApiServer) registerRouter(router *mux.Router) {
 
 		//DeleteBucketOwnershipControls
 		bucket.Methods(http.MethodDelete).HandlerFunc(track(s3a.iam.Auth(s3a.DeleteBucketOwnershipControls, ACTION_ADMIN), "DELETE")).Queries("ownershipControls", "")
+
+		// PutBucketDefaultStorageClass
+		bucket.Methods(http.MethodPut).HandlerFunc(track(s3a.iam.Auth(s3a.PutBucketDefaultStorageClassHandler, ACTION_ADMIN), "PUT")).Queries("default-storage-class", "")
+
+		// GetBucketDefaultStorageClass
+		bucket.Methods(http.MethodGet).HandlerFunc(track(s3a.iam.Auth(s3a.GetBucketDefaultStorageClassHandler, ACTION_READ), "GET")).Queries("default-storage-class", "")
 
 		// SeaweedFS extension: bucket quota subresource
 		// PUT /{bucket}?seaweedfs-quota — set bucket quota (s3:PutBucketQuota)

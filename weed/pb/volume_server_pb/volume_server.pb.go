@@ -452,7 +452,8 @@ func (x *VacuumVolumeCheckRequest) GetVolumeId() uint32 {
 type VacuumVolumeCheckResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	GarbageRatio  float64                `protobuf:"fixed64,1,opt,name=garbage_ratio,json=garbageRatio,proto3" json:"garbage_ratio,omitempty"`
-	DiskSpaceLow  bool                   `protobuf:"varint,4,opt,name=disk_space_low,json=diskSpaceLow,proto3" json:"disk_space_low,omitempty"` // the volume is read-only solely because its disk is low on space — a cause compaction itself reclaims
+	DiskSpaceLow  bool                   `protobuf:"varint,4,opt,name=disk_space_low,json=diskSpaceLow,proto3" json:"disk_space_low,omitempty"`    // the volume is read-only solely because its disk is low on space — a cause compaction itself reclaims
+	CanDeleteMark bool                   `protobuf:"varint,5,opt,name=can_delete_mark,json=canDeleteMark,proto3" json:"can_delete_mark,omitempty"` // the volume is read-only through a readonlyCanDelete mark and nothing that refuses deletes — compaction only reclaims what the mark lets go
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -497,6 +498,13 @@ func (x *VacuumVolumeCheckResponse) GetGarbageRatio() float64 {
 func (x *VacuumVolumeCheckResponse) GetDiskSpaceLow() bool {
 	if x != nil {
 		return x.DiskSpaceLow
+	}
+	return false
+}
+
+func (x *VacuumVolumeCheckResponse) GetCanDeleteMark() bool {
+	if x != nil {
+		return x.CanDeleteMark
 	}
 	return false
 }
@@ -5163,18 +5171,20 @@ func (x *RemoteFile) GetExtension() string {
 }
 
 type VolumeInfo struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	Files             []*RemoteFile          `protobuf:"bytes,1,rep,name=files,proto3" json:"files,omitempty"`
-	Version           uint32                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
-	Replication       string                 `protobuf:"bytes,3,opt,name=replication,proto3" json:"replication,omitempty"`
-	BytesOffset       uint32                 `protobuf:"varint,4,opt,name=bytes_offset,json=bytesOffset,proto3" json:"bytes_offset,omitempty"`
-	DatFileSize       int64                  `protobuf:"varint,5,opt,name=dat_file_size,json=datFileSize,proto3" json:"dat_file_size,omitempty"` // store the original dat file size
-	ExpireAtSec       uint64                 `protobuf:"varint,6,opt,name=expire_at_sec,json=expireAtSec,proto3" json:"expire_at_sec,omitempty"` // expiration time of ec volume
-	ReadOnly          bool                   `protobuf:"varint,7,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
-	EcShardConfig     *EcShardConfig         `protobuf:"bytes,8,opt,name=ec_shard_config,json=ecShardConfig,proto3" json:"ec_shard_config,omitempty"`                // EC shard configuration (optional, null = use default 10+4)
-	ReadOnlyCanDelete bool                   `protobuf:"varint,9,opt,name=read_only_can_delete,json=readOnlyCanDelete,proto3" json:"read_only_can_delete,omitempty"` // with read_only: writes are rejected but deletes still land
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	state                      protoimpl.MessageState `protogen:"open.v1"`
+	Files                      []*RemoteFile          `protobuf:"bytes,1,rep,name=files,proto3" json:"files,omitempty"`
+	Version                    uint32                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	Replication                string                 `protobuf:"bytes,3,opt,name=replication,proto3" json:"replication,omitempty"`
+	BytesOffset                uint32                 `protobuf:"varint,4,opt,name=bytes_offset,json=bytesOffset,proto3" json:"bytes_offset,omitempty"`
+	DatFileSize                int64                  `protobuf:"varint,5,opt,name=dat_file_size,json=datFileSize,proto3" json:"dat_file_size,omitempty"` // store the original dat file size
+	ExpireAtSec                uint64                 `protobuf:"varint,6,opt,name=expire_at_sec,json=expireAtSec,proto3" json:"expire_at_sec,omitempty"` // expiration time of ec volume
+	ReadOnly                   bool                   `protobuf:"varint,7,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
+	EcShardConfig              *EcShardConfig         `protobuf:"bytes,8,opt,name=ec_shard_config,json=ecShardConfig,proto3" json:"ec_shard_config,omitempty"`                                          // EC shard configuration (optional, null = use default 10+4)
+	ReadOnlyCanDelete          bool                   `protobuf:"varint,9,opt,name=read_only_can_delete,json=readOnlyCanDelete,proto3" json:"read_only_can_delete,omitempty"`                           // with read_only: writes are rejected but deletes still land
+	VacuumedMaxFileKey         uint64                 `protobuf:"varint,12,opt,name=vacuumed_max_file_key,json=vacuumedMaxFileKey,proto3" json:"vacuumed_max_file_key,omitempty"`                       // the largest needle id the volume held when it was last vacuumed, kept through every vacuum since it was created; 0 = not known
+	VacuumedCompactionRevision uint32                 `protobuf:"varint,13,opt,name=vacuumed_compaction_revision,json=vacuumedCompactionRevision,proto3" json:"vacuumed_compaction_revision,omitempty"` // the compaction revision the vacuum that wrote vacuumed_max_file_key produced; the record holds only while it equals the volume's
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *VolumeInfo) Reset() {
@@ -5268,6 +5278,20 @@ func (x *VolumeInfo) GetReadOnlyCanDelete() bool {
 		return x.ReadOnlyCanDelete
 	}
 	return false
+}
+
+func (x *VolumeInfo) GetVacuumedMaxFileKey() uint64 {
+	if x != nil {
+		return x.VacuumedMaxFileKey
+	}
+	return 0
+}
+
+func (x *VolumeInfo) GetVacuumedCompactionRevision() uint32 {
+	if x != nil {
+		return x.VacuumedCompactionRevision
+	}
+	return 0
 }
 
 // EcShardConfig specifies erasure coding shard configuration
@@ -7374,10 +7398,11 @@ const file_volume_server_proto_rawDesc = "" +
 	"\aversion\x18\x05 \x01(\rR\aversion\"\a\n" +
 	"\x05Empty\"7\n" +
 	"\x18VacuumVolumeCheckRequest\x12\x1b\n" +
-	"\tvolume_id\x18\x01 \x01(\rR\bvolumeId\"f\n" +
+	"\tvolume_id\x18\x01 \x01(\rR\bvolumeId\"\x8e\x01\n" +
 	"\x19VacuumVolumeCheckResponse\x12#\n" +
 	"\rgarbage_ratio\x18\x01 \x01(\x01R\fgarbageRatio\x12$\n" +
-	"\x0edisk_space_low\x18\x04 \x01(\bR\fdiskSpaceLow\"[\n" +
+	"\x0edisk_space_low\x18\x04 \x01(\bR\fdiskSpaceLow\x12&\n" +
+	"\x0fcan_delete_mark\x18\x05 \x01(\bR\rcanDeleteMark\"[\n" +
 	"\x1aVacuumVolumeCompactRequest\x12\x1b\n" +
 	"\tvolume_id\x18\x01 \x01(\rR\bvolumeId\x12 \n" +
 	"\vpreallocate\x18\x02 \x01(\x03R\vpreallocate\"f\n" +
@@ -7748,7 +7773,7 @@ const file_volume_server_proto_rawDesc = "" +
 	"\x06offset\x18\x04 \x01(\x04R\x06offset\x12\x1b\n" +
 	"\tfile_size\x18\x05 \x01(\x04R\bfileSize\x12#\n" +
 	"\rmodified_time\x18\x06 \x01(\x04R\fmodifiedTime\x12\x1c\n" +
-	"\textension\x18\a \x01(\tR\textension\"\xfe\x02\n" +
+	"\textension\x18\a \x01(\tR\textension\"\xf3\x03\n" +
 	"\n" +
 	"VolumeInfo\x122\n" +
 	"\x05files\x18\x01 \x03(\v2\x1c.volume_server_pb.RemoteFileR\x05files\x12\x18\n" +
@@ -7759,7 +7784,9 @@ const file_volume_server_proto_rawDesc = "" +
 	"\rexpire_at_sec\x18\x06 \x01(\x04R\vexpireAtSec\x12\x1b\n" +
 	"\tread_only\x18\a \x01(\bR\breadOnly\x12G\n" +
 	"\x0fec_shard_config\x18\b \x01(\v2\x1f.volume_server_pb.EcShardConfigR\recShardConfig\x12/\n" +
-	"\x14read_only_can_delete\x18\t \x01(\bR\x11readOnlyCanDelete\"\x96\x01\n" +
+	"\x14read_only_can_delete\x18\t \x01(\bR\x11readOnlyCanDelete\x121\n" +
+	"\x15vacuumed_max_file_key\x18\f \x01(\x04R\x12vacuumedMaxFileKey\x12@\n" +
+	"\x1cvacuumed_compaction_revision\x18\r \x01(\rR\x1avacuumedCompactionRevision\"\x96\x01\n" +
 	"\rEcShardConfig\x12\x1f\n" +
 	"\vdata_shards\x18\x01 \x01(\rR\n" +
 	"dataShards\x12#\n" +

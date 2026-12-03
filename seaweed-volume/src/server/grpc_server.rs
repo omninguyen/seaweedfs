@@ -1472,15 +1472,21 @@ impl VolumeServer for VolumeGrpcService {
     ) -> Result<Response<volume_server_pb::VacuumVolumeCheckResponse>, Status> {
         let vid = VolumeId(request.into_inner().volume_id);
         let store = self.state.store.read().unwrap();
-        let (garbage_ratio, disk_space_low) = match store.find_volume(vid) {
+        let (garbage_ratio, disk_space_low, can_delete_mark) = match store.find_volume(vid) {
             Some((_, vol)) => {
                 // disk_space_low only counts when it is the sole read-only
                 // cause — an operator mark or I/O quarantine still shields
                 // the volume.
                 let (_, no_write_or_delete, no_write_can_delete, is_low) = vol.read_only_reasons();
+                // A readonlyCanDelete mark keeps taking deletes, so compacting
+                // their space away stays within it; a mark that refuses
+                // deletes or an I/O quarantine still wins. A remote-tiered
+                // volume carries the same flag but cannot be compacted in
+                // place.
                 (
                     vol.garbage_level(),
                     is_low && !no_write_or_delete && !no_write_can_delete,
+                    no_write_can_delete && !no_write_or_delete && !vol.has_remote_file(),
                 )
             }
             None => {
@@ -1490,6 +1496,7 @@ impl VolumeServer for VolumeGrpcService {
         Ok(Response::new(volume_server_pb::VacuumVolumeCheckResponse {
             garbage_ratio,
             disk_space_low,
+            can_delete_mark,
         }))
     }
 
@@ -17037,21 +17044,22 @@ mod tests {
         // The .idx sits beside the .dat. It keeps the .ecx rows the .dat holds
         // and tombstones each journaled one once, however often it was journaled.
         let mut expected_idx = ecx[..2 * NEEDLE_MAP_ENTRY_SIZE].to_vec();
-        crate::storage::idx::write_index_entry(
-            &mut expected_idx,
-            NeedleId(1),
-            Offset::default(),
-            TOMBSTONE_FILE_SIZE,
-        )
-        .unwrap();
+        for id in [1, 3] {
+            crate::storage::idx::write_index_entry(
+                &mut expected_idx,
+                NeedleId(id),
+                Offset::default(),
+                TOMBSTONE_FILE_SIZE,
+            )
+            .unwrap();
+        }
         assert_eq!(
             std::fs::read(format!("{data}/1.idx")).unwrap(),
             expected_idx
         );
         assert!(!std::path::Path::new(&format!("{idx}/1.idx")).exists());
 
-        // Needle 1 is still in the .dat, so it counts as garbage; needle 3 is not.
-        assert_decoded_volume(&service, (2, 1), &[2], &[1, 3]);
+        assert_decoded_volume(&service, (2, 2), &[2], &[1, 3]);
     }
 
     /// Collected journals land in the idx dir even when the .ecx is beside the
@@ -17071,13 +17079,21 @@ mod tests {
             size_before_needle_3
         );
         assert_decoded_volume(&service, (2, 0), &[1, 2], &[3]);
+
+        // the cut tail needle is the largest id the decode erased
+        let store = service.state.store.read().unwrap();
+        let vi = store.find_volume(VolumeId(1)).unwrap().1.volume_info();
+        assert_eq!(
+            (vi.vacuumed_max_file_key, vi.vacuumed_compaction_revision),
+            (3, 1)
+        );
     }
 
     /// A tail needle tombstoned in the .ecx itself (Go's RebuildEcxFile) is cut
-    /// from the .dat the same way, so its row must not survive either, even
-    /// when compaction fails.
+    /// from the .dat the same way, so its row loses its offset too, even when
+    /// compaction fails.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn test_volume_ec_shards_to_volume_drops_sealed_tail_tombstone() {
+    async fn test_volume_ec_shards_to_volume_cuts_sealed_tail_tombstone() {
         let (service, _tmp, data, idx, size_before_needle_3) =
             make_split_idx_ec_decode_service(&[], false).await;
         let ecx_path = format!("{idx}/1.ecx");
@@ -17097,11 +17113,19 @@ mod tests {
             std::fs::metadata(format!("{data}/1.dat")).unwrap().len(),
             size_before_needle_3
         );
+        let mut expected_idx = ecx[..2 * NEEDLE_MAP_ENTRY_SIZE].to_vec();
+        crate::storage::idx::write_index_entry(
+            &mut expected_idx,
+            NeedleId(3),
+            Offset::default(),
+            TOMBSTONE_FILE_SIZE,
+        )
+        .unwrap();
         assert_eq!(
             std::fs::read(format!("{data}/1.idx")).unwrap(),
-            ecx[..2 * NEEDLE_MAP_ENTRY_SIZE]
+            expected_idx
         );
-        assert_decoded_volume(&service, (2, 0), &[1, 2], &[3]);
+        assert_decoded_volume(&service, (2, 1), &[1, 2], &[3]);
     }
 
     /// Go compacts the decoded volume (CompactVolumeFiles), so needles deleted
@@ -17140,7 +17164,35 @@ mod tests {
             [2, 3]
         );
         assert!(idx_rows.iter().all(|(_, size)| !size.is_deleted()));
-        assert_eq!(vifs(), vifs_before, "the EC .vif is left alone");
+        // the compaction is a vacuum: it records what it could erase
+        let vif_fields = |vifs: [Option<Vec<u8>>; 2]| {
+            vifs.map(|vif| {
+                vif.map(|vif| {
+                    let mut v: serde_json::Value = serde_json::from_slice(&vif).unwrap();
+                    let obj = v.as_object_mut().unwrap();
+                    let record = (
+                        obj.remove("vacuumedMaxFileKey"),
+                        obj.remove("vacuumedCompactionRevision"),
+                    );
+                    obj.remove("bytesOffset");
+                    (v, record)
+                })
+            })
+        };
+        let (after, before) = (vif_fields(vifs()), vif_fields(vifs_before));
+        for (after, before) in after.iter().zip(before.iter()) {
+            assert_eq!(
+                after.as_ref().map(|(v, _)| v),
+                before.as_ref().map(|(v, _)| v),
+                "the EC .vif is left alone"
+            );
+            if let Some((_, record)) = after {
+                assert_eq!(
+                    record,
+                    &(Some(serde_json::json!("3")), Some(serde_json::json!(1)))
+                );
+            }
+        }
 
         assert_decoded_volume(&service, (2, 0), &[2, 3], &[1]);
     }
