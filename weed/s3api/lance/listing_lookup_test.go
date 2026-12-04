@@ -2,6 +2,7 @@ package lance
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"path"
 	"slices"
 	"strings"
@@ -130,6 +131,80 @@ func TestListingProbesVersionsOnlyWhenNeeded(t *testing.T) {
 			}
 			if n := lookups.get(versionsDir); n != tc.wantVersions {
 				t.Errorf("%s lookups = %d, want %d: the listing probed data it does not use", versionsDir, n, tc.wantVersions)
+			}
+		})
+	}
+}
+
+// Describe, exists and register read a table's _versions/ only where the
+// answer is used: describe with check_declared, and the register of a new
+// name, which needs a dataset at the location. Everything else decides on the
+// .lance-deregistered marker alone.
+func TestHandlersProbeVersionsOnlyWhenNeeded(t *testing.T) {
+	h := newTestHarness(t)
+	h.createBucket(t, "analytics", s3tables.FormatLance)
+	h.mustDo(t, http.MethodPost, "/v1/namespace/analytics$sales/create", `{}`, http.StatusOK)
+	declareLanceTable(t, h, "analytics$sales$declared")
+	addVersions(h, declareLanceTable(t, h, "analytics$sales$withdata"))
+	addVersions(h, declareLanceTable(t, h, "analytics$sales$gone"))
+	h.mustDo(t, http.MethodPost, "/v1/table/analytics$sales$gone/deregister", `{}`, http.StatusOK)
+	h.filer.Put("/buckets/analytics/sales", "imported", nil)
+	addVersions(h, "/buckets/analytics/sales/imported")
+
+	internal := func(id string) {
+		t.Helper()
+		parts, err := parseIdentifier(id, defaultDelimiter)
+		if err != nil {
+			t.Fatalf("parse %s: %v", id, err)
+		}
+		if _, _, err := h.server.DescribeTableInternal(httptest.NewRequest(http.MethodPost, "/", nil), parts); err != nil {
+			t.Fatalf("DescribeTableInternal(%s): %v", id, err)
+		}
+	}
+
+	lookups := countLookups(h)
+	// in order: re-registering gone and registering imported change the state
+	cases := []struct {
+		name         string
+		do           func()
+		wantMarker   int
+		wantVersions int
+	}{
+		{"describe", func() {
+			h.mustDo(t, http.MethodPost, "/v1/table/analytics$sales$declared/describe", `{}`, http.StatusOK)
+		}, 1, 0},
+		{"describe check_declared", func() {
+			h.mustDo(t, http.MethodPost, "/v1/table/analytics$sales$withdata/describe?check_declared=true", `{}`, http.StatusOK)
+		}, 1, 1},
+		{"describe check_declared deregistered", func() {
+			h.mustDo(t, http.MethodPost, "/v1/table/analytics$sales$gone/describe?check_declared=true", `{}`, http.StatusNotFound)
+		}, 1, 0},
+		{"DescribeTableInternal", func() { internal("analytics$sales$withdata") }, 1, 0},
+		{"exists", func() {
+			h.mustDo(t, http.MethodPost, "/v1/table/analytics$sales$withdata/exists", `{}`, http.StatusOK)
+		}, 1, 0},
+		{"register existing name", func() {
+			h.mustDo(t, http.MethodPost, "/v1/table/analytics$sales$withdata/register",
+				`{"location":"s3://analytics/sales/withdata"}`, http.StatusConflict)
+		}, 1, 0},
+		{"register deregistered name", func() {
+			h.mustDo(t, http.MethodPost, "/v1/table/analytics$sales$gone/register",
+				`{"location":"s3://analytics/sales/gone"}`, http.StatusOK)
+		}, 1, 0},
+		{"register new name", func() {
+			h.mustDo(t, http.MethodPost, "/v1/table/analytics$sales$imported/register",
+				`{"location":"s3://analytics/sales/imported"}`, http.StatusOK)
+		}, 1, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			lookups.reset()
+			tc.do()
+			if n := lookups.get(deregisteredMarker); n != tc.wantMarker {
+				t.Errorf("%s lookups = %d, want %d", deregisteredMarker, n, tc.wantMarker)
+			}
+			if n := lookups.get(versionsDir); n != tc.wantVersions {
+				t.Errorf("%s lookups = %d, want %d: the handler probed data it does not use", versionsDir, n, tc.wantVersions)
 			}
 		})
 	}
