@@ -321,5 +321,7 @@
  "weed/s3api/s3api_bucket_default_storage_class.go": 3,
  "weed/s3api/s3api_object_handlers_copy_reassign.go": 4,
  "weed/s3api/s3api_object_handlers_list_recursive.go": 4,
- "weed/server/filer_grpc_server_list_recursive.go": 13
+ "weed/server/filer_grpc_server_list_recursive.go": 13,
+ "weed/s3api/s3api_object_handlers_list_metadata.go": 4,
+ "weed/s3api/sts_signing_key.go": 2
 }
