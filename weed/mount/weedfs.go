@@ -202,7 +202,14 @@ type WFS struct {
 	posixHint         *posixLockHint     // local fcntl-lock hint for routed mode
 	posixOwn          *posixlock.Manager // mirror of locks this mount holds, re-asserted via keepalive
 	posixLostKeys     sync.Map           // keys whose lock loss was already reported, see notePosixLockLoss
-	fhLocks           fhLockOwners       // non-flock lock owners per open fh, drained at release
+	// routedLockWaiters counts SetLkw calls polling the filer for a routed lock.
+	routedLockWaiters atomic.Int64
+	// asyncCreates counts file creates being sent to the filer in the background.
+	asyncCreates atomic.Int64
+	// handoverMetaTsNs, set by ImportHandoverState, is the log position the
+	// metadata subscription resumes from instead of the start time.
+	handoverMetaTsNs  int64
+	fhLocks           fhLockOwners // non-flock lock owners per open fh, drained at release
 	peerRegistrar     *PeerRegistrar
 	peerDirectory     *PeerDirectory
 	peerGrpcServer    *PeerGrpcServer
@@ -237,6 +244,9 @@ type WFS struct {
 	// asyncFlushWg tracks pending background flush work items for writebackCache mode.
 	// Must be waited on before unmount cleanup to prevent data loss.
 	asyncFlushWg sync.WaitGroup
+	// shuttingDown refuses changes an open handle would hold in memory once
+	// the shutdown flush has begun.
+	shuttingDown atomic.Bool
 
 	// metaFollowWg tracks the metadata subscription goroutine and
 	// metaFollowCancel ends it. Unmount closes the meta cache the follow writes
@@ -245,6 +255,9 @@ type WFS struct {
 	metaFollowMu     sync.Mutex
 	metaFollowCancel context.CancelFunc
 	metaFollowWg     sync.WaitGroup
+	// metaFollowers counts the subscription goroutines metaFollowWg tracks,
+	// for a caller that must not wait: a handover exports only at zero.
+	metaFollowers atomic.Int32
 
 	// entryChanged is notified of every applied metadata event, for a front
 	// end that has to push invalidations to its own client.
@@ -390,30 +403,35 @@ func NewSeaweedFileSystem(option *Option) *WFS {
 		//
 		// Use a timeout to avoid hanging on Ctrl-C if the filer is
 		// unreachable: writeback flushes retry until it answers.
-		// If the timeout expires, skip the write-cache removal so that
-		// still-running goroutines can finish reading swap files.
+		// If the timeout expires, keep the cache dirs, which by default
+		// hold the write cache, so that still-running goroutines can finish
+		// reading swap files, and leave the meta cache open: its
+		// invalidations wait for the handle locks those flushes hold.
+		// Open files are flushed first: their buffered writes would otherwise
+		// die with the process.
 		asyncDrained := true
-		if wfs.option.WritebackCache {
-			done := make(chan struct{})
-			go func() {
-				wfs.asyncFlushWg.Wait()
-				close(done)
-			}()
-			select {
-			case <-done:
-				glog.V(0).Infof("all async flushes completed before shutdown")
-			case <-time.After(30 * time.Second):
-				glog.Warningf("timed out waiting for async flushes — swap files preserved for in-flight uploads")
-				asyncDrained = false
+		done := make(chan struct{})
+		go func() {
+			if !wfs.flushOpenFiles() {
+				glog.Warningf("some open files failed to flush before shutdown")
 			}
+			wfs.asyncFlushWg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+			glog.V(0).Infof("all flushes completed before shutdown")
+		case <-time.After(30 * time.Second):
+			glog.Warningf("timed out waiting for flushes — swap files preserved for in-flight uploads")
+			asyncDrained = false
 		}
 		// End the metadata follow before closing the cache it writes into.
 		wfs.stopMetadataFollow()
-		wfs.metaCache.Shutdown()
 		if asyncDrained {
+			wfs.metaCache.Shutdown()
 			os.RemoveAll(option.getUniqueCacheDirForWrite())
+			os.RemoveAll(option.getUniqueCacheDirForRead())
 		}
-		os.RemoveAll(option.getUniqueCacheDirForRead())
 		if wfs.accessReporter != nil {
 			wfs.accessReporter.stop()
 		}
@@ -556,8 +574,7 @@ func (wfs *WFS) StartBackgroundTasks() error {
 		return err
 	}
 
-	startTime := time.Now()
-	wfs.followMetadataUpdates(startTime, follower)
+	wfs.followMetadataUpdates(wfs.metadataFollowStart(), follower)
 	go wfs.loopCheckQuota()
 	go wfs.loopFlushDirtyMetadata()
 	go wfs.loopEvictIdleDirCache()
@@ -567,6 +584,20 @@ func (wfs *WFS) StartBackgroundTasks() error {
 	}
 
 	return nil
+}
+
+// metadataFollowStart is where the metadata subscription starts: now, or the
+// position a predecessor process handed over. It is also recorded as the
+// subscription's position, so a mount that hands over before its first event
+// passes on where it started rather than nothing: its successor would
+// otherwise start at its own start time and miss the events in between.
+func (wfs *WFS) metadataFollowStart() time.Time {
+	startTime := time.Now()
+	if wfs.handoverMetaTsNs > 0 {
+		startTime = time.Unix(0, wfs.handoverMetaTsNs)
+	}
+	wfs.metaCache.NoteSubscribedTsNs(startTime.UnixNano())
+	return startTime
 }
 
 // followMetadataUpdates starts the subscription that keeps the meta cache
@@ -580,10 +611,12 @@ func (wfs *WFS) followMetadataUpdates(startTime time.Time, follower *meta_cache.
 	wfs.metaFollowMu.Lock()
 	wfs.metaFollowCancel = cancel
 	wfs.metaFollowWg.Add(1)
+	wfs.metaFollowers.Add(1)
 	wfs.metaFollowMu.Unlock()
 
 	go func() {
 		defer wfs.metaFollowWg.Done()
+		defer wfs.metaFollowers.Add(-1)
 		meta_cache.SubscribeMetaEvents(ctx, wfs.metaCache, wfs.signature, wfs, wfs.metadataLogLookupFn(), wfs.option.FilerMountRootPath, startTime.UnixNano(), wfs.option.WritebackCache, wfs.subscriptionCredentials(), func(lastTsNs int64, err error) {
 			glog.Warningf("meta events follow retry from %v: %v", time.Unix(0, lastTsNs), err)
 			// A subscription gap may have dropped events.

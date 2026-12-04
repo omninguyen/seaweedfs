@@ -87,7 +87,6 @@ func (s *Server) lanceTableIDs(r *http.Request, bucket string, summaries []s3tab
 		if location == "" {
 			location = tableLocation(bucket, summary.Namespace, summary.Name)
 		}
-		// only include_declared=false needs to know whether the table holds data
 		deregistered, hasData, err := s.datasetState(r, location, !includeDeclared)
 		if err != nil {
 			glog.V(2).Infof("lance: cannot read dataset state for %s: %v", location, err)
@@ -214,7 +213,7 @@ func (s *Server) describeTable(r *http.Request, parts []string, internal bool) (
 		return "", nil, err
 	}
 	location := table.location
-	deregistered, err := s.isDeregistered(r, location)
+	deregistered, _, err := s.datasetState(r, location, false)
 	if err != nil {
 		return "", nil, err
 	}
@@ -334,7 +333,7 @@ func (s *Server) handleTableExists(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, r, err)
 		return
 	}
-	deregistered, err := s.isDeregistered(r, table.location)
+	deregistered, _, err := s.datasetState(r, table.location, false)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, codeInternal, err.Error())
 		return
@@ -393,7 +392,7 @@ func (s *Server) handleRegisterTable(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 		// A deregistered table is absent as far as the spec is concerned, so
 		// registering over it is a re-registration rather than a conflict.
-		deregistered, stateErr := s.isDeregistered(r, existing.location)
+		deregistered, _, stateErr := s.datasetState(r, existing.location, false)
 		if stateErr != nil {
 			writeError(w, r, http.StatusInternalServerError, codeInternal, stateErr.Error())
 			return
@@ -453,7 +452,7 @@ func (s *Server) handleRegisterTable(w http.ResponseWriter, r *http.Request) {
 		}
 		// CreateTable also answers for a table the caller cannot read, so
 		// bringing that one back still needs UpdateTable.
-		deregistered, stateErr := s.isDeregistered(r, location)
+		deregistered, _, stateErr := s.datasetState(r, location, false)
 		if stateErr != nil {
 			glog.V(1).Infof("lance: could not check %s for %s: %v", deregisteredMarker, location, stateErr)
 		}
