@@ -482,11 +482,21 @@ func (h *S3TablesHandler) loadNamespaceMetadata(ctx context.Context, filerClient
 // readTableMetadataAttr returns the table-metadata xattr at tablePath. A
 // directory without it is not a table, so its absence reads as a missing entry.
 func (h *S3TablesHandler) readTableMetadataAttr(ctx context.Context, client filer_pb.SeaweedFilerClient, tablePath string) ([]byte, error) {
-	data, err := h.getExtendedAttribute(ctx, client, tablePath, ExtendedKeyMetadata)
-	if errors.Is(err, ErrAttributeNotFound) {
+	entry, err := h.lookupEntry(ctx, client, tablePath)
+	if err != nil {
+		return nil, err
+	}
+	return tableMetadataAttr(entry, tablePath)
+}
+
+// tableMetadataAttr is readTableMetadataAttr on the entry at tablePath, already
+// looked up.
+func tableMetadataAttr(entry *filer_pb.Entry, tablePath string) ([]byte, error) {
+	data, err := extendedAttr(entry, ExtendedKeyMetadata)
+	if err != nil {
 		return nil, fmt.Errorf("%w: %s", filer_pb.ErrNotFound, tablePath)
 	}
-	return data, err
+	return data, nil
 }
 
 // lookupEntry returns the filer entry at the given path.
