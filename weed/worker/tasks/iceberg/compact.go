@@ -433,10 +433,10 @@ func (h *Handler) compactDataFiles(
 
 			// Record the column statistics readers prune files by; without
 			// them every scan has to read every compacted file.
-			if stats, statsErr := collectColumnStats(mergedData, schema); statsErr != nil {
+			if stats, statsErr := s3tables.CollectColumnStats(mergedData, schema); statsErr != nil {
 				glog.Warningf("iceberg compact: no column statistics for %s: %v", mergedFileName, statsErr)
 			} else {
-				stats.applyTo(dfBuilder)
+				stats.ApplyTo(dfBuilder)
 			}
 
 			// A merged file keeps its rows' row IDs, so its entry names the first
