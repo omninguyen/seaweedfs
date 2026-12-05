@@ -2,14 +2,13 @@ package iceberg
 
 import (
 	"fmt"
-	"math"
 	"strings"
 	"testing"
 
 	"github.com/apache/iceberg-go"
 	"github.com/apache/iceberg-go/table"
-	"github.com/parquet-go/parquet-go/format"
 	"github.com/seaweedfs/seaweedfs/weed/pb/filer_pb"
+	"github.com/seaweedfs/seaweedfs/weed/s3api/s3tables"
 )
 
 type geoBox struct{ xmin, ymin, xmax, ymax float64 }
@@ -166,60 +165,15 @@ func TestCollectColumnStatsGivesGeographyNoBound(t *testing.T) {
 		typ       iceberg.Type
 		wantBound bool
 	}{{iceberg.GeometryType{}, true}, {geog, false}} {
-		stats, err := collectColumnStats(data, geoTestSchema(tc.typ))
+		stats, err := s3tables.CollectColumnStats(data, geoTestSchema(tc.typ))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, has := stats.lower[geoTestGeomField]; has != tc.wantBound {
+		if _, has := stats.Lower[geoTestGeomField]; has != tc.wantBound {
 			t.Errorf("%s: lower bound present %v, want %v", tc.typ, has, tc.wantBound)
 		}
-		if stats.values[geoTestGeomField] != 2 {
-			t.Errorf("%s: value count %d, want 2", tc.typ, stats.values[geoTestGeomField])
-		}
-	}
-}
-
-func TestGeometryBoundsAggregation(t *testing.T) {
-	stats := func(xmin, ymin, xmax, ymax float64) format.GeospatialStatistics {
-		return format.GeospatialStatistics{BBox: format.BoundingBox{XMin: xmin, XMax: xmax, YMin: ymin, YMax: ymax}, GeoSpatialTypes: []int32{1}}
-	}
-	type chunk struct {
-		gs            format.GeospatialStatistics
-		values, nulls int64
-	}
-	for _, tc := range []struct {
-		name   string
-		chunks []chunk
-		want   *geoBox
-	}{
-		{"one", []chunk{{stats(1, 2, 3, 4), 5, 0}}, &geoBox{1, 2, 3, 4}},
-		{"union", []chunk{{stats(1, 2, 3, 4), 5, 0}, {stats(-1, 3, 2, 9), 5, 1}}, &geoBox{-1, 2, 3, 9}},
-		{"nulls only constrain nothing", []chunk{{stats(1, 2, 3, 4), 5, 0}, {format.GeospatialStatistics{}, 4, 4}}, &geoBox{1, 2, 3, 4}},
-		{"values without statistics", []chunk{{stats(1, 2, 3, 4), 5, 0}, {format.GeospatialStatistics{}, 4, 1}}, nil},
-		{"NaN", []chunk{{stats(1, math.NaN(), 3, 4), 5, 0}}, nil},
-		{"infinity", []chunk{{stats(1, 2, math.Inf(1), 4), 5, 0}}, nil},
-		{"inverted", []chunk{{stats(3, 2, 1, 4), 5, 0}}, nil},
-		{"nothing", nil, nil},
-	} {
-		var g geometryBounds
-		for _, c := range tc.chunks {
-			g.add(c.gs, c.values, c.nulls)
-		}
-		lo, hi, ok := g.encoded()
-		if tc.want == nil {
-			if ok {
-				t.Errorf("%s: bound given, want none", tc.name)
-			}
-			continue
-		}
-		if !ok {
-			t.Errorf("%s: no bound, want %s", tc.name, tc.want)
-			continue
-		}
-		x0, y0 := decodeXYBound(t, lo)
-		x1, y1 := decodeXYBound(t, hi)
-		if got := (geoBox{x0, y0, x1, y1}); got != *tc.want {
-			t.Errorf("%s: bound %s, want %s", tc.name, got, tc.want)
+		if stats.Values[geoTestGeomField] != 2 {
+			t.Errorf("%s: value count %d, want 2", tc.typ, stats.Values[geoTestGeomField])
 		}
 	}
 }

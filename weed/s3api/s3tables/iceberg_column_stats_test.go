@@ -1,4 +1,4 @@
-package iceberg
+package s3tables
 
 import (
 	"bytes"
@@ -128,7 +128,7 @@ func TestCollectColumnStatsBoundsMoreTypes(t *testing.T) {
 		t.Fatalf("close writer: %v", err)
 	}
 
-	stats, err := collectColumnStats(buf.Bytes(), icebergSchema)
+	stats, err := CollectColumnStats(buf.Bytes(), icebergSchema)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestCollectColumnStatsBoundsMoreTypes(t *testing.T) {
 	for i, w := range want {
 		id := i + 1
 		name := icebergSchema.Field(i).Name
-		for j, got := range [][]byte{stats.lower[id], stats.upper[id]} {
+		for j, got := range [][]byte{stats.Lower[id], stats.Upper[id]} {
 			kind := [2]string{"lower", "upper"}[j]
 			exp, err := w[j].MarshalBinary()
 			if err != nil {

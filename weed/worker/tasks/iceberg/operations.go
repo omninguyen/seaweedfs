@@ -591,9 +591,9 @@ func (h *Handler) rewriteManifests(
 
 	// v3 row lineage (row_lineage.go): the merged manifests are assigned first_row_id from the table's next-row-id; the
 	// data files keep the first_row_id they carry, so no row is renumbered
-	firstRowID := rowLineageFirstRowID(meta)
+	firstRowID := s3tables.RowLineageFirstRowID(meta)
 	var manifestListBuf bytes.Buffer
-	addedRows, err := writeManifestList(version, &manifestListBuf, newSnapshotID, &snapshotID, &newSeqNum, firstRowID, newManifests)
+	addedRows, err := s3tables.WriteManifestList(version, &manifestListBuf, newSnapshotID, &snapshotID, &newSeqNum, firstRowID, newManifests)
 	if err != nil {
 		return "", nil, fmt.Errorf("write manifest list: %w", err)
 	}
@@ -624,13 +624,13 @@ func (h *Handler) rewriteManifests(
 			TimestampMs:      time.Now().UnixMilli(),
 			ManifestList:     manifestListLocation,
 			// Merging manifests changes no file, so the totals carry over.
-			Summary: snapshotSummary{}.build(table.OpReplace, cs, map[string]string{"maintenance": "rewrite_manifests"}),
+			Summary: buildSummary(s3tables.SnapshotSummary{}, table.OpReplace, cs, map[string]string{"maintenance": "rewrite_manifests"}),
 			SchemaID: func() *int {
 				id := schema.ID
 				return &id
 			}(),
 		}
-		setRowLineage(newSnapshot, version, firstRowID, addedRows)
+		s3tables.SetRowLineage(newSnapshot, version, firstRowID, addedRows)
 		if err := builder.AddSnapshot(newSnapshot); err != nil {
 			return err
 		}

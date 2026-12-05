@@ -262,8 +262,8 @@ func (h *Handler) compactDataFiles(
 	// v3 row lineage: the snapshot starts at the table's next-row-id, and the
 	// merged files carry every row's _row_id and _last_updated_sequence_number
 	// (row_lineage.go).
-	lineage := hasRowLineage(version)
-	firstRowID := rowLineageFirstRowID(meta)
+	lineage := s3tables.HasRowLineage(version)
+	firstRowID := s3tables.RowLineageFirstRowID(meta)
 
 	// Compute the snapshot ID for the commit up front so all manifest entries
 	// reference the same snapshot that will actually be committed.
@@ -275,7 +275,7 @@ func (h *Handler) compactDataFiles(
 	// Process each bin: read source Parquet files, merge, write output
 	var newManifestEntries []iceberg.ManifestEntry
 	var deletedManifestEntries []iceberg.ManifestEntry
-	var summary snapshotSummary
+	var summary s3tables.SnapshotSummary
 	totalMerged := 0
 	// written bins of a spatial plan: in spatial order, and bin-packed because the order could not be laid over them
 	spatialBins, spatialFallbackBins := 0, 0
@@ -299,7 +299,7 @@ func (h *Handler) compactDataFiles(
 	// removeBinEntries marks a bin's files removed by this snapshot.
 	removeBinEntries := func(bin compactionBin) {
 		for _, entry := range bin.Entries {
-			summary.removeFile(entry.DataFile())
+			summary.RemoveFile(entry.DataFile())
 			deletedManifestEntries = append(deletedManifestEntries, iceberg.NewManifestEntry(
 				iceberg.EntryStatusDELETED,
 				&newSnapID,
@@ -433,10 +433,10 @@ func (h *Handler) compactDataFiles(
 
 			// Record the column statistics readers prune files by; without
 			// them every scan has to read every compacted file.
-			if stats, statsErr := collectColumnStats(mergedData, schema); statsErr != nil {
+			if stats, statsErr := s3tables.CollectColumnStats(mergedData, schema); statsErr != nil {
 				glog.Warningf("iceberg compact: no column statistics for %s: %v", mergedFileName, statsErr)
 			} else {
-				stats.applyTo(dfBuilder)
+				stats.ApplyTo(dfBuilder)
 			}
 
 			// A merged file keeps its rows' row IDs, so its entry names the first
@@ -454,7 +454,7 @@ func (h *Handler) compactDataFiles(
 			}
 
 			mergedDataFile := dfBuilder.Build()
-			summary.addFile(mergedDataFile)
+			summary.AddFile(mergedDataFile)
 			newEntry := iceberg.NewManifestEntry(
 				iceberg.EntryStatusADDED,
 				&newSnapID,
@@ -604,14 +604,14 @@ func (h *Handler) compactDataFiles(
 	} else {
 		// All files were compacted, so the deletes leave the table with them.
 		for _, entry := range allDeleteEntries {
-			summary.removeFile(entry.DataFile())
+			summary.RemoveFile(entry.DataFile())
 		}
 	}
 
 	// Write new manifest list
 	var manifestListBuf bytes.Buffer
 	seqNum := currentSnap.SequenceNumber + 1
-	addedRows, err := writeManifestList(version, &manifestListBuf, newSnapID, &snapshotID, &seqNum, firstRowID, allManifests)
+	addedRows, err := s3tables.WriteManifestList(version, &manifestListBuf, newSnapID, &snapshotID, &seqNum, firstRowID, allManifests)
 	if err != nil {
 		return "", nil, fmt.Errorf("write compact manifest list: %w", err)
 	}
@@ -637,7 +637,7 @@ func (h *Handler) compactDataFiles(
 			SequenceNumber:   seqNum,
 			TimestampMs:      newSnapID,
 			ManifestList:     manifestListLocation,
-			Summary: summary.build(table.OpReplace, cs, map[string]string{
+			Summary: buildSummary(summary, table.OpReplace, cs, map[string]string{
 				"maintenance":      "compact_data_files",
 				"merged-files":     fmt.Sprintf("%d", totalMerged),
 				"new-files":        fmt.Sprintf("%d", len(newManifestEntries)),
@@ -663,7 +663,7 @@ func (h *Handler) compactDataFiles(
 				newSnapshot.Summary.Properties["spatial-fallback-bins"] = fmt.Sprintf("%d", spatialFallbackBins)
 			}
 		}
-		setRowLineage(newSnapshot, version, firstRowID, addedRows)
+		s3tables.SetRowLineage(newSnapshot, version, firstRowID, addedRows)
 		if err := builder.AddSnapshot(newSnapshot); err != nil {
 			return err
 		}

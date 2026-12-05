@@ -330,7 +330,7 @@ func rewriteDeleteManifestsWithout(
 	schema *iceberg.Schema,
 	newSnapID int64,
 	suffix string,
-	summary *snapshotSummary,
+	summary *s3tables.SnapshotSummary,
 ) ([]iceberg.ManifestFile, []string, error) {
 	var out []iceberg.ManifestFile
 	var written []string
@@ -363,7 +363,7 @@ func rewriteDeleteManifestsWithout(
 		for i, entry := range entries {
 			df := entry.DataFile()
 			if gone[i] {
-				summary.removeFile(df)
+				summary.RemoveFile(df)
 				rewritten = append(rewritten, iceberg.NewManifestEntry(iceberg.EntryStatusDELETED, &newSnapID,
 					manifestEntrySeqNum(entry), manifestEntryFileSeqNum(entry), df))
 				continue

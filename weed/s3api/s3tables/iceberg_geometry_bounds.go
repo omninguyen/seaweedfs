@@ -1,4 +1,4 @@
-package iceberg
+package s3tables
 
 import (
 	"encoding/binary"
@@ -70,9 +70,9 @@ func encodeGeometryPoint(x, y float64) []byte {
 	return b
 }
 
-// decodeGeoPoint reads the (x, y) of a v3 geometry bound; false for anything
+// DecodeGeoPoint reads the (x, y) of a v3 geometry bound; false for anything
 // else.
-func decodeGeoPoint(b []byte) (x, y float64, ok bool) {
+func DecodeGeoPoint(b []byte) (x, y float64, ok bool) {
 	if len(b) < 16 {
 		return 0, 0, false
 	}
