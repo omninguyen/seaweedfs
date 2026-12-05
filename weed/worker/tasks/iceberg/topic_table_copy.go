@@ -257,11 +257,11 @@ func (w *topicTableWriter) copyPartition(ctx context.Context, sealed *topictable
 		if err != nil {
 			return err
 		}
-		stats, err := collectColumnStats(data, w.schema)
+		stats, err := s3tables.CollectColumnStats(data, w.schema)
 		if err != nil {
 			return fmt.Errorf("column statistics of %s: %w", name, err)
 		}
-		stats.applyTo(builder)
+		stats.ApplyTo(builder)
 		builder.SortOrderID(w.sortOrderID)
 		w.files[len(w.files)-1].dataFile = builder.Build()
 		total += count

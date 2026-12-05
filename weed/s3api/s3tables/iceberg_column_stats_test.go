@@ -1,11 +1,16 @@
-package iceberg
+package s3tables
 
 import (
 	"bytes"
 	"strings"
 	"testing"
 
+	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
+	"github.com/apache/arrow-go/v18/arrow/memory"
+	arrowparquet "github.com/apache/arrow-go/v18/parquet"
+	"github.com/apache/arrow-go/v18/parquet/pqarrow"
 	"github.com/apache/iceberg-go"
 	"github.com/google/uuid"
 	"github.com/parquet-go/parquet-go"
@@ -128,7 +133,7 @@ func TestCollectColumnStatsBoundsMoreTypes(t *testing.T) {
 		t.Fatalf("close writer: %v", err)
 	}
 
-	stats, err := collectColumnStats(buf.Bytes(), icebergSchema)
+	stats, err := CollectColumnStats(buf.Bytes(), icebergSchema)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +151,7 @@ func TestCollectColumnStatsBoundsMoreTypes(t *testing.T) {
 	for i, w := range want {
 		id := i + 1
 		name := icebergSchema.Field(i).Name
-		for j, got := range [][]byte{stats.lower[id], stats.upper[id]} {
+		for j, got := range [][]byte{stats.Lower[id], stats.Upper[id]} {
 			kind := [2]string{"lower", "upper"}[j]
 			exp, err := w[j].MarshalBinary()
 			if err != nil {
@@ -158,5 +163,53 @@ func TestCollectColumnStatsBoundsMoreTypes(t *testing.T) {
 				t.Errorf("%s: %s bound %x, want %x", name, kind, got, exp)
 			}
 		}
+	}
+}
+
+// Writers give an unknown column, whose values are all null, no Parquet
+// statistics, so its footer's null count reads 0. Its null count is its value
+// count instead, and it gets no bounds; a column next to it is unaffected.
+func TestCollectColumnStatsUnknownColumnIsAllNull(t *testing.T) {
+	icebergSchema := iceberg.NewSchema(0,
+		iceberg.NestedField{ID: 1, Name: "id", Type: iceberg.PrimitiveTypes.Int64, Required: true},
+		iceberg.NestedField{ID: 2, Name: "u", Type: iceberg.UnknownType{}},
+	)
+	fieldID := func(id string) arrow.Metadata { return arrow.NewMetadata([]string{"PARQUET:field_id"}, []string{id}) }
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "id", Type: arrow.PrimitiveTypes.Int64, Metadata: fieldID("1")},
+		{Name: "u", Type: arrow.Null, Nullable: true, Metadata: fieldID("2")},
+	}, nil)
+	b := array.NewRecordBuilder(memory.DefaultAllocator, schema)
+	defer b.Release()
+	for i := int64(0); i < 4; i++ {
+		b.Field(0).(*array.Int64Builder).Append(i)
+		b.Field(1).AppendNull()
+	}
+	record := b.NewRecordBatch()
+	defer record.Release()
+	var buf bytes.Buffer
+	w, err := pqarrow.NewFileWriter(schema, &buf, arrowparquet.NewWriterProperties(arrowparquet.WithStats(true)), pqarrow.DefaultWriterProps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Write(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	stats, err := CollectColumnStats(buf.Bytes(), icebergSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Values[2] != 4 || stats.Nulls[2] != 4 {
+		t.Errorf("unknown column counts %d values, %d nulls; want 4 and 4", stats.Values[2], stats.Nulls[2])
+	}
+	if stats.Lower[2] != nil || stats.Upper[2] != nil {
+		t.Errorf("unknown column has bounds %x..%x, want none", stats.Lower[2], stats.Upper[2])
+	}
+	if stats.Values[1] != 4 || stats.Nulls[1] != 0 || stats.Lower[1] == nil {
+		t.Errorf("id column counts %d values, %d nulls, lower %x; want 4, 0 and a bound", stats.Values[1], stats.Nulls[1], stats.Lower[1])
 	}
 }
