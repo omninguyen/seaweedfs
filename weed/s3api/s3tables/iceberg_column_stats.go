@@ -1,4 +1,4 @@
-package iceberg
+package s3tables
 
 import (
 	"bytes"
@@ -19,25 +19,26 @@ import (
 // implementation, truncate(16), applied to string and binary bounds.
 const boundTruncateLength = 16
 
-// columnStats is what a data file's manifest entry records about its columns,
+// ColumnStats is what a data file's manifest entry records about its columns,
 // keyed by Iceberg field id. Readers plan scans from it.
-type columnStats struct {
-	sizes, values, nulls map[int]int64
-	lower, upper         map[int][]byte
-	splitOffsets         []int64
+type ColumnStats struct {
+	Sizes, Values, Nulls map[int]int64
+	Lower, Upper         map[int][]byte
+	SplitOffsets         []int64
 }
 
-func (s *columnStats) applyTo(b *iceberg.DataFileBuilder) {
-	b.ColumnSizes(s.sizes).ValueCounts(s.values).NullValueCounts(s.nulls).
-		LowerBoundValues(s.lower).UpperBoundValues(s.upper).SplitOffsets(s.splitOffsets)
+// ApplyTo records the statistics on the data file being built.
+func (s *ColumnStats) ApplyTo(b *iceberg.DataFileBuilder) {
+	b.ColumnSizes(s.Sizes).ValueCounts(s.Values).NullValueCounts(s.Nulls).
+		LowerBoundValues(s.Lower).UpperBoundValues(s.Upper).SplitOffsets(s.SplitOffsets)
 }
 
-// collectColumnStats reads back the footer of a Parquet file the compactor
-// wrote. Counts and sizes are summed over the row groups and the bounds are
+// CollectColumnStats reads back the footer of a Parquet data file written for
+// the table. Counts and sizes are summed over the row groups and the bounds are
 // the minimum and maximum of the row group statistics, encoded with the
 // spec's single-value serialization. A column whose bounds cannot be read
 // for every row group, or converted exactly, gets no bounds.
-func collectColumnStats(data []byte, schema *iceberg.Schema) (*columnStats, error) {
+func CollectColumnStats(data []byte, schema *iceberg.Schema) (*ColumnStats, error) {
 	file, err := parquet.OpenFile(bytes.NewReader(data), int64(len(data)),
 		parquet.SkipPageIndex(true), parquet.SkipBloomFilters(true))
 	if err != nil {
@@ -63,20 +64,26 @@ func collectColumnStats(data []byte, schema *iceberg.Schema) (*columnStats, erro
 		seen     bool
 		invalid  bool
 	}
-	stats := &columnStats{sizes: map[int]int64{}, values: map[int]int64{}, nulls: map[int]int64{},
-		lower: map[int][]byte{}, upper: map[int][]byte{}}
+	stats := &ColumnStats{Sizes: map[int]int64{}, Values: map[int]int64{}, Nulls: map[int]int64{},
+		Lower: map[int][]byte{}, Upper: map[int][]byte{}}
 	agg := map[int]*bounds{}
 	geoAgg := map[int]*geometryBounds{}
 	meta := file.Metadata()
 	for rgIdx, rg := range file.RowGroups() {
-		stats.splitOffsets = append(stats.splitOffsets, rowGroupOffset(&meta.RowGroups[rgIdx]))
+		stats.SplitOffsets = append(stats.SplitOffsets, rowGroupOffset(&meta.RowGroups[rgIdx]))
 		for col, cc := range rg.ColumnChunks() {
 			field, ok := icebergFieldOf(leaves[col], schema)
 			if !ok {
 				continue
 			}
-			stats.sizes[field.ID] += meta.RowGroups[rgIdx].Columns[col].MetaData.TotalCompressedSize
-			stats.values[field.ID] += cc.NumValues()
+			stats.Sizes[field.ID] += meta.RowGroups[rgIdx].Columns[col].MetaData.TotalCompressedSize
+			stats.Values[field.ID] += cc.NumValues()
+			if _, unknown := field.Type.(iceberg.UnknownType); unknown {
+				// every value of an unknown column is null; writers give its
+				// chunks no statistics, so the footer's null count reads 0
+				stats.Nulls[field.ID] += cc.NumValues()
+				continue
+			}
 			b := agg[field.ID]
 			if b == nil {
 				b = &bounds{field: field, typ: leaves[col].Type()}
@@ -88,7 +95,7 @@ func collectColumnStats(data []byte, schema *iceberg.Schema) (*columnStats, erro
 				geoAgg[field.ID] = &geometryBounds{invalid: true}
 				continue
 			}
-			stats.nulls[field.ID] += chunk.NullCount()
+			stats.Nulls[field.ID] += chunk.NullCount()
 			switch field.Type.(type) {
 			case iceberg.GeometryType:
 				// the bound comes from the row group's geospatial statistics
@@ -134,18 +141,18 @@ func collectColumnStats(data []byte, schema *iceberg.Schema) (*columnStats, erro
 		}
 		lo, hi, okHi = truncateBounds(lo, hi)
 		if raw, err := lo.MarshalBinary(); err == nil {
-			stats.lower[id] = raw
+			stats.Lower[id] = raw
 		}
 		if raw, err := hi.MarshalBinary(); err == nil && okHi {
-			stats.upper[id] = raw
+			stats.Upper[id] = raw
 		}
 	}
 	for id, g := range geoAgg {
 		if lower, upper, ok := g.encoded(); ok {
-			stats.lower[id], stats.upper[id] = lower, upper
+			stats.Lower[id], stats.Upper[id] = lower, upper
 		}
 	}
-	sort.Slice(stats.splitOffsets, func(i, j int) bool { return stats.splitOffsets[i] < stats.splitOffsets[j] })
+	sort.Slice(stats.SplitOffsets, func(i, j int) bool { return stats.SplitOffsets[i] < stats.SplitOffsets[j] })
 	return stats, nil
 }
 

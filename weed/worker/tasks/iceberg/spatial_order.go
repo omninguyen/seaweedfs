@@ -8,6 +8,7 @@ import (
 	"github.com/apache/iceberg-go"
 	"github.com/apache/iceberg-go/table"
 	"github.com/parquet-go/parquet-go"
+	"github.com/seaweedfs/seaweedfs/weed/s3api/s3tables"
 	"github.com/twpayne/go-geom/encoding/wkb"
 )
 
@@ -123,8 +124,8 @@ func entryGeoBox(e iceberg.ManifestEntry, fieldID int) (geoBox4, bool) {
 		return geoBox4{}, false
 	}
 	df := e.DataFile()
-	x0, y0, ok0 := decodeGeoPoint(df.LowerBoundValues()[fieldID])
-	x1, y1, ok1 := decodeGeoPoint(df.UpperBoundValues()[fieldID])
+	x0, y0, ok0 := s3tables.DecodeGeoPoint(df.LowerBoundValues()[fieldID])
+	x1, y1, ok1 := s3tables.DecodeGeoPoint(df.UpperBoundValues()[fieldID])
 	if !ok0 || !ok1 || x0 > x1 || y0 > y1 {
 		return geoBox4{}, false
 	}
