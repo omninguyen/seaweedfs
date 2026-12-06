@@ -416,11 +416,11 @@ func (w *topicTableWriter) commit(ctx context.Context, tablePath, metadataFileNa
 		attemptSnapshotID = snapshotID
 		version := current.Version()
 		suffix := compactRandomSuffix()
-		var summary snapshotSummary
+		var summary s3tables.SnapshotSummary
 		if len(kept) > 0 {
 			entries := make([]iceberg.ManifestEntry, 0, len(kept))
 			for _, file := range kept {
-				summary.addFile(file.dataFile)
+				summary.AddFile(file.dataFile)
 				entries = append(entries, iceberg.NewManifestEntry(iceberg.EntryStatusADDED, &snapshotID, nil, nil, file.dataFile))
 			}
 			var buf bytes.Buffer
@@ -436,9 +436,9 @@ func (w *topicTableWriter) commit(ctx context.Context, tablePath, metadataFileNa
 			manifests = append([]iceberg.ManifestFile{manifest}, manifests...)
 		}
 		sequenceNumber := current.LastSequenceNumber() + 1
-		firstRowID := rowLineageFirstRowID(current)
+		firstRowID := s3tables.RowLineageFirstRowID(current)
 		var buf bytes.Buffer
-		addedRows, err := writeManifestList(version, &buf, snapshotID, parentID, &sequenceNumber, firstRowID, manifests)
+		addedRows, err := s3tables.WriteManifestList(version, &buf, snapshotID, parentID, &sequenceNumber, firstRowID, manifests)
 		if err != nil {
 			return fmt.Errorf("write manifest list: %w", err)
 		}
@@ -455,12 +455,12 @@ func (w *topicTableWriter) commit(ctx context.Context, tablePath, metadataFileNa
 			SequenceNumber:   sequenceNumber,
 			TimestampMs:      time.Now().UnixMilli(),
 			ManifestList:     absoluteIcebergPath(w.bucket, w.dataPath, "metadata", listName),
-			Summary: summary.build(table.OpAppend, parent, map[string]string{
+			Summary: buildSummary(summary, table.OpAppend, parent, map[string]string{
 				topictable.OffsetsProperty: topictable.EncodeOffsets(next),
 			}),
 			SchemaID: &schemaID,
 		}
-		setRowLineage(snapshot, version, firstRowID, addedRows)
+		s3tables.SetRowLineage(snapshot, version, firstRowID, addedRows)
 		if err := builder.AddSnapshot(snapshot); err != nil {
 			return err
 		}

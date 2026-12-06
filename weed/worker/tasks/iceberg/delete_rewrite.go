@@ -285,7 +285,7 @@ func (h *Handler) rewritePositionDeleteFiles(
 	// delete files must not be added to v3 tables"; v3 writes deletion
 	// vectors), and this rewrite adds new ones. Compaction still applies and
 	// removes existing position deletes.
-	if hasRowLineage(meta.Version()) {
+	if s3tables.HasRowLineage(meta.Version()) {
 		return skipDeleteRewriteV3, nil, nil
 	}
 
@@ -379,7 +379,7 @@ func (h *Handler) rewritePositionDeleteFiles(
 	artifactSuffix := compactRandomSuffix()
 
 	replacedPaths := make(map[string]struct{})
-	var summary snapshotSummary
+	var summary s3tables.SnapshotSummary
 	var rewrittenGroups int64
 	var skippedGroups int64
 	var deleteFilesRewritten int64
@@ -471,13 +471,13 @@ func (h *Handler) rewritePositionDeleteFiles(
 				return "", nil, fmt.Errorf("build rewritten delete file: %w", err)
 			}
 			rewrittenDeleteFile := dfBuilder.Build()
-			summary.addFile(rewrittenDeleteFile)
+			summary.AddFile(rewrittenDeleteFile)
 			addToSpec(group.SpecID, iceberg.NewManifestEntry(iceberg.EntryStatusADDED, &newSnapID, nil, nil, rewrittenDeleteFile))
 			deleteFilesWritten++
 		}
 
 		for _, input := range group.Inputs {
-			summary.removeFile(input.Entry.DataFile())
+			summary.RemoveFile(input.Entry.DataFile())
 			delEntry := iceberg.NewManifestEntry(
 				iceberg.EntryStatusDELETED,
 				&newSnapID,
@@ -554,9 +554,9 @@ func (h *Handler) rewritePositionDeleteFiles(
 		allManifests = append(allManifests, mf)
 	}
 
-	firstRowID := rowLineageFirstRowID(meta)
+	firstRowID := s3tables.RowLineageFirstRowID(meta)
 	var manifestListBuf bytes.Buffer
-	addedRows, err := writeManifestList(version, &manifestListBuf, newSnapID, &snapshotID, &seqNum, firstRowID, allManifests)
+	addedRows, err := s3tables.WriteManifestList(version, &manifestListBuf, newSnapID, &snapshotID, &seqNum, firstRowID, allManifests)
 	if err != nil {
 		return "", nil, fmt.Errorf("write delete manifest list: %w", err)
 	}
@@ -578,7 +578,7 @@ func (h *Handler) rewritePositionDeleteFiles(
 			SequenceNumber:   seqNum,
 			TimestampMs:      newSnapID,
 			ManifestList:     manifestListLocation,
-			Summary: summary.build(table.OpReplace, cs, map[string]string{
+			Summary: buildSummary(summary, table.OpReplace, cs, map[string]string{
 				"maintenance":            "rewrite_position_delete_files",
 				"delete-files-rewritten": fmt.Sprintf("%d", deleteFilesRewritten),
 				"delete-files-written":   fmt.Sprintf("%d", deleteFilesWritten),
@@ -589,7 +589,7 @@ func (h *Handler) rewritePositionDeleteFiles(
 				return &id
 			}(),
 		}
-		setRowLineage(newSnapshot, version, firstRowID, addedRows)
+		s3tables.SetRowLineage(newSnapshot, version, firstRowID, addedRows)
 		if err := builder.AddSnapshot(newSnapshot); err != nil {
 			return err
 		}
