@@ -1,9 +1,11 @@
 package iceberg
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"path"
 	"strings"
@@ -30,12 +32,34 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	bucketName := getBucketFromPrefix(r)
-	bucketARN := buildTableBucketARN(bucketName)
+	commit, reqErr := parseTableCommit(r.Body)
+	if reqErr != nil {
+		writeError(w, reqErr.status, reqErr.errType, reqErr.message)
+		return
+	}
+	result, reqErr := s.commitTable(r.Context(), getBucketFromPrefix(r), namespace, tableName, s3_constants.GetIdentityNameFromContext(r), commit)
+	if reqErr != nil {
+		writeError(w, reqErr.status, reqErr.errType, reqErr.message)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
 
-	// Extract identity from context
-	identityName := s3_constants.GetIdentityNameFromContext(r)
+// TableCommit is a commit to one table: the requirements it asserts against
+// the table's current metadata and the updates it applies on top. A commit
+// sent to the REST endpoint also keeps its updates as sent, which manifest
+// repair rewrites and a staged create is matched by, and the statistics
+// updates iceberg-go does not decode.
+type TableCommit struct {
+	Requirements table.Requirements
+	Updates      table.Updates
 
+	rawUpdates        []json.RawMessage
+	statisticsUpdates []statisticsUpdate
+}
+
+// parseTableCommit reads the body of a REST table commit.
+func parseTableCommit(body io.Reader) (*TableCommit, *icebergRequestError) {
 	// Parse commit request and keep statistics updates separate because iceberg-go v0.4.0
 	// does not decode set/remove-statistics update actions yet.
 	var raw struct {
@@ -43,33 +67,74 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 		Requirements json.RawMessage   `json:"requirements"`
 		Updates      []json.RawMessage `json:"updates"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
-		writeError(w, http.StatusBadRequest, "BadRequestException", "Invalid request body: "+err.Error())
-		return
+	if err := json.NewDecoder(body).Decode(&raw); err != nil {
+		return nil, &icebergRequestError{http.StatusBadRequest, "BadRequestException", "Invalid request body: " + err.Error()}
 	}
 
-	var req CommitTableRequest
-	req.Identifier = raw.Identifier
-	var statisticsUpdates []statisticsUpdate
+	commit := &TableCommit{rawUpdates: raw.Updates}
 	if len(raw.Requirements) > 0 {
 		normalized, err := normalizeRequirements(raw.Requirements)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "BadRequestException", "Invalid requirements: "+err.Error())
-			return
+			return nil, &icebergRequestError{http.StatusBadRequest, "BadRequestException", "Invalid requirements: " + err.Error()}
 		}
-		if err := json.Unmarshal(normalized, &req.Requirements); err != nil {
-			writeError(w, http.StatusBadRequest, "BadRequestException", "Invalid requirements: "+err.Error())
-			return
+		if err := json.Unmarshal(normalized, &commit.Requirements); err != nil {
+			return nil, &icebergRequestError{http.StatusBadRequest, "BadRequestException", "Invalid requirements: " + err.Error()}
 		}
 	}
 	if len(raw.Updates) > 0 {
 		var err error
-		req.Updates, statisticsUpdates, err = parseCommitUpdates(raw.Updates)
+		commit.Updates, commit.statisticsUpdates, err = parseCommitUpdates(raw.Updates)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "BadRequestException", "Invalid updates: "+err.Error())
-			return
+			return nil, &icebergRequestError{http.StatusBadRequest, "BadRequestException", "Invalid updates: " + err.Error()}
 		}
 	}
+	return commit, nil
+}
+
+// CommitTable commits to the table tableName in namespace of the table bucket
+// bucketName for a caller inside the process, such as PutRows. Every attempt
+// reloads the table and checks the requirements against it; a commit that loses
+// the race with another writer is retried a few times, then refused with
+// CommitFailedException, as is a snapshot built on metadata another commit has
+// since moved. A missing table is created only when a requirement is
+// assert-create and stage-create is enabled: matching a staged create needs the
+// updates exactly as a REST client sent them.
+//
+// The S3 Tables layer authorizes each read and write of the commit for
+// identityName, with the identity ctx carries:
+//   - ctx carries the authenticated identity of identityName, whose actions and
+//     claims the policy evaluation reads, or no identity at all;
+//   - identityName is never a name a client chose: with no identity in ctx, the
+//     name alone is the principal, and the admin account's name is let through
+//     every check, explicit Deny included;
+//   - the name is recorded into the request's identity holder in ctx, which an
+//     audit logger reads, so a caller holding a request's ctx passes that
+//     request's own identity name.
+//
+// It returns the answer, or a RequestError carrying the status and the Iceberg
+// error type the REST endpoint responds with.
+func (s *Server) CommitTable(ctx context.Context, bucketName string, namespace []string, tableName, identityName string, commit *TableCommit) (*CommitTableResponse, error) {
+	switch {
+	case commit == nil:
+		return nil, &icebergRequestError{http.StatusBadRequest, "BadRequestException", "A commit is required"}
+	case bucketName == "":
+		return nil, &icebergRequestError{http.StatusBadRequest, "BadRequestException", "Table bucket is required"}
+	case len(namespace) == 0 || tableName == "":
+		return nil, &icebergRequestError{http.StatusBadRequest, "BadRequestException", "Namespace and table name are required"}
+	}
+	result, reqErr := s.commitTable(ctx, bucketName, namespace, tableName, identityName, commit)
+	if reqErr != nil {
+		return nil, reqErr
+	}
+	return result, nil
+}
+
+// commitTable is CommitTable for callers that have checked its arguments,
+// returning the endpoint's error as is.
+func (s *Server) commitTable(ctx context.Context, bucketName string, namespace []string, tableName, identityName string, commit *TableCommit) (*CommitTableResponse, *icebergRequestError) {
+	bucketARN := buildTableBucketARN(bucketName)
+	updates, rawUpdates, statisticsUpdates := commit.Updates, commit.rawUpdates, commit.statisticsUpdates
+
 	// Manifest repair runs once, as soon as the table location is known; on
 	// commit retries the updates already reference the repaired files. Repair
 	// is best effort end to end: the originals parsed already, so a repair
@@ -80,7 +145,7 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		manifestsRepaired = true
-		repaired, changed := s.repairAddSnapshotManifests(r.Context(), location, raw.Updates)
+		repaired, changed := s.repairAddSnapshotManifests(ctx, location, rawUpdates)
 		if !changed {
 			return
 		}
@@ -89,15 +154,15 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 			glog.Warningf("Iceberg: repaired updates failed to parse, keeping originals: %v", err)
 			return
 		}
-		raw.Updates = repaired
-		req.Updates = repairedUpdates
+		rawUpdates = repaired
+		updates = repairedUpdates
 		statisticsUpdates = repairedStatistics
 	}
 
 	maxCommitAttempts := 3
 	generatedLegacyUUID := uuid.New()
 	stageCreateEnabled := isStageCreateEnabled()
-	for attempt := 1; attempt <= maxCommitAttempts; attempt++ {
+	for attempt := 1; ; attempt++ {
 		getReq := &s3tables.GetTableRequest{
 			TableBucketARN: bucketARN,
 			Namespace:      namespace,
@@ -107,7 +172,7 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 
 		err := s.filerClient.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
 			mgrClient := s3tables.NewManagerClient(client)
-			return s.tablesManager.Execute(r.Context(), mgrClient, "GetTable", getReq, &getResp, identityName)
+			return s.tablesManager.Execute(ctx, mgrClient, "GetTable", getReq, &getResp, identityName)
 		})
 		if err != nil {
 			if isS3TablesNotFound(err) {
@@ -119,12 +184,11 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 
 				var latestMarker *stageCreateMarker
 				// only the caller's own stage, matched by its assign-uuid
-				if stagedUUID := assignedTableUUID(raw.Updates); stageCreateEnabled && stagedUUID != "" {
+				if stagedUUID := assignedTableUUID(rawUpdates); stageCreateEnabled && stagedUUID != "" {
 					var markerErr error
-					latestMarker, markerErr = s.loadLatestStageCreateMarker(r.Context(), bucketName, namespace, tableName, stagedUUID)
+					latestMarker, markerErr = s.loadLatestStageCreateMarker(ctx, bucketName, namespace, tableName, stagedUUID)
 					if markerErr != nil {
-						writeError(w, http.StatusInternalServerError, "InternalServerError", "Failed to load stage-create marker: "+markerErr.Error())
-						return
+						return nil, &icebergRequestError{http.StatusInternalServerError, "InternalServerError", "Failed to load stage-create marker: " + markerErr.Error()}
 					}
 				}
 				if latestMarker != nil {
@@ -145,25 +209,21 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 					stagedFileName := path.Base(stagedMetadataLocation)
 					stagedBucket, stagedPath, parseLocationErr := parseS3Location(stagedLocation)
 					if parseLocationErr != nil {
-						writeError(w, http.StatusInternalServerError, "InternalServerError", "Invalid staged metadata location: "+parseLocationErr.Error())
-						return
+						return nil, &icebergRequestError{http.StatusInternalServerError, "InternalServerError", "Invalid staged metadata location: " + parseLocationErr.Error()}
 					}
 					if err := confineMetadataLocation(stagedBucket, stagedPath, bucketName); err != nil {
-						writeError(w, http.StatusBadRequest, "BadRequestException", err.Error())
-						return
+						return nil, &icebergRequestError{http.StatusBadRequest, "BadRequestException", err.Error()}
 					}
-					stagedMetadataBytes, loadErr := s.loadMetadataFile(r.Context(), stagedBucket, stagedPath, stagedFileName)
+					stagedMetadataBytes, loadErr := s.loadMetadataFile(ctx, stagedBucket, stagedPath, stagedFileName)
 					if loadErr != nil {
 						// a staged create's empty placeholder is no template
 						if !errors.Is(loadErr, filer_pb.ErrNotFound) && !errors.Is(loadErr, errEmptyMetadataFile) {
-							writeError(w, http.StatusInternalServerError, "InternalServerError", "Failed to load staged metadata: "+loadErr.Error())
-							return
+							return nil, &icebergRequestError{http.StatusInternalServerError, "InternalServerError", "Failed to load staged metadata: " + loadErr.Error()}
 						}
 					} else if len(stagedMetadataBytes) > 0 {
 						stagedMetadata, parseErr := table.ParseMetadataBytes(stagedMetadataBytes)
 						if parseErr != nil {
-							writeError(w, http.StatusInternalServerError, "InternalServerError", "Failed to parse staged metadata: "+parseErr.Error())
-							return
+							return nil, &icebergRequestError{http.StatusInternalServerError, "InternalServerError", "Failed to parse staged metadata: " + parseErr.Error()}
 						}
 						// Staged metadata is only a template for table creation; commit starts from version 1.
 						baseMetadata = stagedMetadata
@@ -175,17 +235,16 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 
-				hasAssertCreate := hasAssertCreateRequirement(req.Requirements)
+				hasAssertCreate := hasAssertCreateRequirement(commit.Requirements)
 				hasStagedTemplate := baseMetadata != nil
 				if !(stageCreateEnabled && (hasAssertCreate || hasStagedTemplate)) {
-					writeError(w, http.StatusNotFound, "NoSuchTableException", fmt.Sprintf("Table does not exist: %s", tableName))
-					return
+					return nil, &icebergRequestError{http.StatusNotFound, "NoSuchTableException", fmt.Sprintf("Table does not exist: %s", tableName)}
 				}
 				var stagedAt time.Time
 				if latestMarker != nil {
 					stagedAt, _ = time.Parse(time.RFC3339Nano, latestMarker.CreatedAt)
 				}
-				authCtx := r.Context()
+				authCtx := ctx
 				if !stagedAt.IsZero() {
 					authCtx = s3tables.WithTableStagedAt(authCtx, stagedAt)
 				}
@@ -193,18 +252,16 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 				// file before the create that authorizes it. The gate takes a
 				// metadata file's location, as that create passes it.
 				if authErr := s.authorizeCreateTable(authCtx, bucketARN, namespace, tableName, identityName, location+"/metadata/v1.metadata.json"); authErr != nil {
-					writeManagerError(w, authErr)
-					return
+					return nil, managerRequestError(authErr)
 				}
 
-				for _, requirement := range req.Requirements {
+				for _, requirement := range commit.Requirements {
 					validateAgainst := table.Metadata(nil)
 					if hasStagedTemplate && requirement.GetType() != requirementAssertCreate {
 						validateAgainst = baseMetadata
 					}
 					if requirementErr := requirement.Validate(validateAgainst); requirementErr != nil {
-						writeError(w, http.StatusConflict, "CommitFailedException", "Requirement failed: "+requirementErr.Error())
-						return
+						return nil, &icebergRequestError{http.StatusConflict, "CommitFailedException", "Requirement failed: " + requirementErr.Error()}
 					}
 				}
 
@@ -212,24 +269,21 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 					var buildErr error
 					if baseMetadata, buildErr = newTableMetadata(tableUUID, location, nil, nil, nil, nil); buildErr != nil {
 						glog.Errorf("Iceberg: CommitTable placeholder metadata for %s: %v", tableName, buildErr)
-						writeError(w, http.StatusInternalServerError, "InternalServerError", "Failed to build current metadata")
-						return
+						return nil, &icebergRequestError{http.StatusInternalServerError, "InternalServerError", "Failed to build current metadata"}
 					}
 				}
 
 				createBucket, createPath, createLocErr := parseS3Location(location)
 				if createLocErr != nil {
-					writeError(w, http.StatusInternalServerError, "InternalServerError", "Invalid table location: "+createLocErr.Error())
-					return
+					return nil, &icebergRequestError{http.StatusInternalServerError, "InternalServerError", "Invalid table location: " + createLocErr.Error()}
 				}
 				if err := confineMetadataLocation(createBucket, createPath, bucketName); err != nil {
-					writeError(w, http.StatusBadRequest, "BadRequestException", err.Error())
-					return
+					return nil, &icebergRequestError{http.StatusBadRequest, "BadRequestException", err.Error()}
 				}
 
 				repairManifests(location)
 
-				result, reqErr := s.finalizeCreateOnCommit(r.Context(), createOnCommitInput{
+				result, reqErr := s.finalizeCreateOnCommit(ctx, createOnCommitInput{
 					bucketARN:         bucketARN,
 					markerBucket:      bucketName,
 					namespace:         namespace,
@@ -240,39 +294,32 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 					baseMetadata:      baseMetadata,
 					baseMetadataLoc:   baseMetadataLocation,
 					baseMetadataVer:   baseMetadataVersion,
-					updates:           req.Updates,
+					updates:           updates,
 					statisticsUpdates: statisticsUpdates,
 					stagedAt:          stagedAt,
 				})
 				if reqErr != nil {
-					writeError(w, reqErr.status, reqErr.errType, reqErr.message)
-					return
+					return nil, reqErr
 				}
-				writeJSON(w, http.StatusOK, result)
-				return
+				return result, nil
 			}
 			glog.V(1).Infof("Iceberg: CommitTable GetTable error: %v", err)
-			writeManagerError(w, err)
-			return
+			return nil, managerRequestError(err)
 		}
-		if reqErr := s.authorizeCommit(r.Context(), bucketARN, namespace, tableName, identityName); reqErr != nil {
-			writeError(w, reqErr.status, reqErr.errType, reqErr.message)
-			return
+		if reqErr := s.authorizeCommit(ctx, bucketARN, namespace, tableName, identityName); reqErr != nil {
+			return nil, reqErr
 		}
 		if reqErr := refuseCatalogOnlyCommit(getResp, tableName); reqErr != nil {
-			writeError(w, reqErr.status, reqErr.errType, reqErr.message)
-			return
+			return nil, reqErr
 		}
 
 		location := tableLocation(getResp, bucketName, namespace, tableName)
 		locBucket, locPath, locErr := parseS3Location(location)
 		if locErr != nil {
-			writeError(w, http.StatusInternalServerError, "InternalServerError", "Invalid table location: "+locErr.Error())
-			return
+			return nil, &icebergRequestError{http.StatusInternalServerError, "InternalServerError", "Invalid table location: " + locErr.Error()}
 		}
 		if err := confineMetadataLocation(locBucket, locPath, bucketName); err != nil {
-			writeError(w, http.StatusBadRequest, "BadRequestException", err.Error())
-			return
+			return nil, &icebergRequestError{http.StatusBadRequest, "BadRequestException", err.Error()}
 		}
 		tableUUID := uuid.Nil
 		if getResp.Metadata != nil && getResp.Metadata.Iceberg != nil && getResp.Metadata.Iceberg.TableUUID != "" {
@@ -281,19 +328,17 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		currentBytes, err := s.currentMetadataBytes(r.Context(), getResp, bucketName)
+		currentBytes, err := s.currentMetadataBytes(ctx, getResp, bucketName)
 		if err != nil {
 			glog.Errorf("Iceberg: CommitTable load current metadata for %s: %v", tableName, err)
-			writeError(w, http.StatusInternalServerError, "InternalServerError", "Failed to load current metadata")
-			return
+			return nil, &icebergRequestError{http.StatusInternalServerError, "InternalServerError", "Failed to load current metadata"}
 		}
 		var currentMetadata table.Metadata
 		if len(currentBytes) > 0 {
 			cached, parseErr := tableMetadataCache.parse(bucketName, getResp.MetadataLocation, currentBytes)
 			if parseErr != nil {
 				glog.Errorf("Iceberg: Failed to parse current metadata for %s: %v", tableName, parseErr)
-				writeError(w, http.StatusInternalServerError, "InternalServerError", "Failed to parse current metadata")
-				return
+				return nil, &icebergRequestError{http.StatusInternalServerError, "InternalServerError", "Failed to parse current metadata"}
 			}
 			currentMetadata = cached.parsed
 			// A record that kept only a metadata location carries no UUID of
@@ -309,8 +354,7 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 			currentMetadata, err = newTableMetadata(tableUUID, location, nil, nil, nil, nil)
 			if err != nil {
 				glog.Errorf("Iceberg: CommitTable placeholder metadata for %s: %v", tableName, err)
-				writeError(w, http.StatusInternalServerError, "InternalServerError", "Failed to build current metadata")
-				return
+				return nil, &icebergRequestError{http.StatusInternalServerError, "InternalServerError", "Failed to build current metadata"}
 			}
 		}
 		// the stored UUID follows the metadata the commit builds on, not a
@@ -319,35 +363,33 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 			tableUUID = u
 		}
 
-		for _, requirement := range req.Requirements {
+		for _, requirement := range commit.Requirements {
 			if err := requirement.Validate(currentMetadata); err != nil {
-				writeError(w, http.StatusConflict, "CommitFailedException", "Requirement failed: "+err.Error())
-				return
+				return nil, &icebergRequestError{http.StatusConflict, "CommitFailedException", "Requirement failed: " + err.Error()}
 			}
 		}
 
 		repairManifests(location)
+		if reqErr := refuseStaleSnapshots(currentMetadata, updates); reqErr != nil {
+			return nil, reqErr
+		}
 
 		builder, err := table.MetadataBuilderFromBase(currentMetadata, getResp.MetadataLocation)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "InternalServerError", "Failed to create metadata builder: "+err.Error())
-			return
+			return nil, &icebergRequestError{http.StatusInternalServerError, "InternalServerError", "Failed to create metadata builder: " + err.Error()}
 		}
-		for _, update := range req.Updates {
+		for _, update := range updates {
 			if err := update.Apply(builder); err != nil {
-				writeError(w, http.StatusBadRequest, "BadRequestException", "Failed to apply update: "+err.Error())
-				return
+				return nil, &icebergRequestError{http.StatusBadRequest, "BadRequestException", "Failed to apply update: " + err.Error()}
 			}
 		}
 
 		newMetadata, err := builder.Build()
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "BadRequestException", "Failed to build new metadata: "+err.Error())
-			return
+			return nil, &icebergRequestError{http.StatusBadRequest, "BadRequestException", "Failed to build new metadata: " + err.Error()}
 		}
 		if reqErr := keepsLocation(currentMetadata, newMetadata); reqErr != nil {
-			writeError(w, reqErr.status, reqErr.errType, reqErr.message)
-			return
+			return nil, reqErr
 		}
 
 		metadataVersion := getResp.MetadataVersion + 1
@@ -356,15 +398,13 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 
 		metadataBytes, err := json.Marshal(newMetadata)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "InternalServerError", "Failed to serialize metadata: "+err.Error())
-			return
+			return nil, &icebergRequestError{http.StatusInternalServerError, "InternalServerError", "Failed to serialize metadata: " + err.Error()}
 		}
 		// iceberg-go does not currently support set/remove-statistics updates in MetadataBuilder.
 		// Patch the encoded metadata JSON and parse it back to keep the response object consistent.
 		metadataBytes, err = applyStatisticsUpdates(metadataBytes, statisticsUpdates)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "BadRequestException", "Failed to apply statistics updates: "+err.Error())
-			return
+			return nil, &icebergRequestError{http.StatusBadRequest, "BadRequestException", "Failed to apply statistics updates: " + err.Error()}
 		}
 		metadataBytes = refreshDefaultNameMapping(metadataBytes, newMetadata)
 		// Same spec-compliance fixup we apply on create-table; ensures
@@ -374,23 +414,19 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 		metadataBytes = ensureMetadataSpecCompliance(metadataBytes)
 		newMetadata, err = table.ParseMetadataBytes(metadataBytes)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "InternalServerError", "Failed to parse committed metadata: "+err.Error())
-			return
+			return nil, &icebergRequestError{http.StatusInternalServerError, "InternalServerError", "Failed to parse committed metadata: " + err.Error()}
 		}
 
 		metadataBucket, metadataPath, err := parseS3Location(location)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "InternalServerError", "Invalid table location: "+err.Error())
-			return
+			return nil, &icebergRequestError{http.StatusInternalServerError, "InternalServerError", "Invalid table location: " + err.Error()}
 		}
 		if err := confineMetadataLocation(metadataBucket, metadataPath, bucketName); err != nil {
-			writeError(w, http.StatusBadRequest, "BadRequestException", err.Error())
-			return
+			return nil, &icebergRequestError{http.StatusBadRequest, "BadRequestException", err.Error()}
 		}
-		metadataFileName, newMetadataLocation, err = s.stageCommitMetadata(r.Context(), metadataBucket, metadataPath, location, metadataFileName, metadataBytes)
+		metadataFileName, newMetadataLocation, err = s.stageCommitMetadata(ctx, metadataBucket, metadataPath, location, metadataFileName, metadataBytes)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "InternalServerError", "Failed to save metadata file: "+err.Error())
-			return
+			return nil, &icebergRequestError{http.StatusInternalServerError, "InternalServerError", "Failed to save metadata file: " + err.Error()}
 		}
 
 		updateReq := &s3tables.UpdateTableRequest{
@@ -411,20 +447,19 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 
 		err = s.filerClient.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
 			mgrClient := s3tables.NewManagerClient(client)
-			return s.tablesManager.Execute(r.Context(), mgrClient, "UpdateTable", updateReq, nil, identityName)
+			return s.tablesManager.Execute(ctx, mgrClient, "UpdateTable", updateReq, nil, identityName)
 		})
 		if err == nil {
 			tableMetadataCache.remember(bucketName, newMetadataLocation, metadataBytes, newMetadata, getResp.MetadataLocation)
-			result := CommitTableResponse{
+			result := &CommitTableResponse{
 				MetadataLocation: newMetadataLocation,
 				Metadata:         newMetadata,
 			}
-			writeJSON(w, http.StatusOK, result)
-			return
+			return result, nil
 		}
 
 		if isS3TablesConflict(err) {
-			if cleanupErr := s.deleteMetadataFile(r.Context(), metadataBucket, metadataPath, metadataFileName); cleanupErr != nil {
+			if cleanupErr := s.deleteMetadataFile(ctx, metadataBucket, metadataPath, metadataFileName); cleanupErr != nil {
 				glog.V(1).Infof("Iceberg: failed to cleanup metadata file %s on conflict: %v", newMetadataLocation, cleanupErr)
 			}
 			if attempt < maxCommitAttempts {
@@ -432,15 +467,72 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 				sleepBeforeCommitRetry(attempt)
 				continue
 			}
-			writeError(w, http.StatusConflict, "CommitFailedException", "Version token mismatch")
-			return
+			return nil, &icebergRequestError{http.StatusConflict, "CommitFailedException", "Version token mismatch"}
 		}
 
-		if cleanupErr := s.deleteMetadataFile(r.Context(), metadataBucket, metadataPath, metadataFileName); cleanupErr != nil {
+		if cleanupErr := s.deleteMetadataFile(ctx, metadataBucket, metadataPath, metadataFileName); cleanupErr != nil {
 			glog.V(1).Infof("Iceberg: failed to cleanup metadata file %s after update failure: %v", newMetadataLocation, cleanupErr)
 		}
 		logManagerError("CommitTable UpdateTable", err)
-		writeManagerError(w, err)
-		return
+		return nil, managerRequestError(err)
 	}
+}
+
+// refuseStaleSnapshots refuses, as a lost race, a snapshot built on metadata
+// another commit has since moved: its sequence number is not past the table's
+// last one, or, on a v3 table, its first-row-id is behind the table's
+// next-row-id. iceberg-go checks the sequence number only for a snapshot with a
+// parent, as Iceberg Java does, so a first snapshot on main would land with a
+// sequence number a commit to another branch already took; and it refuses a
+// stale first-row-id as a bad update. Both answer 409 CommitFailedException,
+// the signal to rebuild on fresh metadata, whatever requirements the commit
+// asserted.
+func refuseStaleSnapshots(base table.Metadata, updates table.Updates) *icebergRequestError {
+	if base.Version() < 2 {
+		return nil
+	}
+	lastSequenceNumber, nextRowID := base.LastSequenceNumber(), base.NextRowID()
+	for _, update := range updates {
+		if update.Action() != table.UpdateAddSnapshot {
+			continue
+		}
+		snapshot, err := addedSnapshot(update)
+		if err != nil {
+			return &icebergRequestError{http.StatusBadRequest, "BadRequestException", "Invalid add-snapshot update: " + err.Error()}
+		}
+		if snapshot.SequenceNumber <= lastSequenceNumber {
+			return &icebergRequestError{http.StatusConflict, "CommitFailedException", fmt.Sprintf(
+				"Snapshot %d has sequence number %d, not past the table's last sequence number %d", snapshot.SnapshotID, snapshot.SequenceNumber, lastSequenceNumber)}
+		}
+		lastSequenceNumber = snapshot.SequenceNumber
+		if base.Version() >= 3 && snapshot.FirstRowID != nil {
+			if *snapshot.FirstRowID < nextRowID {
+				return &icebergRequestError{http.StatusConflict, "CommitFailedException", fmt.Sprintf(
+					"Snapshot %d has first-row-id %d, behind the table's next-row-id %d", snapshot.SnapshotID, *snapshot.FirstRowID, nextRowID)}
+			}
+			if snapshot.AddedRows != nil {
+				nextRowID = *snapshot.FirstRowID + *snapshot.AddedRows
+			}
+		}
+	}
+	return nil
+}
+
+// addedSnapshot reads the snapshot of an add-snapshot update in its REST form,
+// since iceberg-go does not export the update's type.
+func addedSnapshot(update table.Update) (*table.Snapshot, error) {
+	raw, err := json.Marshal(update)
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Snapshot *table.Snapshot `json:"snapshot"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, err
+	}
+	if parsed.Snapshot == nil {
+		return nil, errors.New("no snapshot")
+	}
+	return parsed.Snapshot, nil
 }
