@@ -107,6 +107,19 @@ func (e *icebergRequestError) Error() string {
 	return fmt.Sprintf("%s: %s", e.errType, e.message)
 }
 
+func (e *icebergRequestError) Status() int  { return e.status }
+func (e *icebergRequestError) Type() string { return e.errType }
+
+// RequestError is an error the catalog refuses a request with: the HTTP status
+// and the Iceberg error type (CommitFailedException, NoSuchTableException, and
+// so on) its REST endpoint answers with. A caller inside the process reads it
+// with errors.As.
+type RequestError interface {
+	error
+	Status() int
+	Type() string
+}
+
 type createOnCommitInput struct {
 	bucketARN         string
 	markerBucket      string
