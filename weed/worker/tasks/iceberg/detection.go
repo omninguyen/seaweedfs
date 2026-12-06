@@ -483,7 +483,7 @@ func (h *Handler) tableNeedsMaintenance(
 				return true, nil
 			}
 		case "rewrite_position_delete_files":
-			if hasRowLineage(meta.Version()) {
+			if s3tables.HasRowLineage(meta.Version()) {
 				continue // the rewrite would add position-delete files, which a v3 table must not get (skipDeleteRewriteV3)
 			}
 			manifests, err := getCurrentManifests()
@@ -652,7 +652,7 @@ func compactionEligibility(
 	}
 
 	// Deletion vectors exist only from format version 3.
-	if hasRowLineage(meta.Version()) {
+	if s3tables.HasRowLineage(meta.Version()) {
 		var deleteEntries []iceberg.ManifestEntry
 		for _, mf := range manifests {
 			if mf.ManifestContent() != iceberg.ManifestContentDeletes {

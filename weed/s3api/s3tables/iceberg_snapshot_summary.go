@@ -1,15 +1,14 @@
-package iceberg
+package s3tables
 
 import (
 	"strconv"
 
 	"github.com/apache/iceberg-go"
 	"github.com/apache/iceberg-go/table"
-	"github.com/seaweedfs/seaweedfs/weed/mq/topictable"
 )
 
 // Snapshot summary property names from the Iceberg spec. iceberg-go keeps its
-// own copies unexported, so the maintenance operations spell them here.
+// own copies unexported, so they are spelled here.
 const (
 	summaryAddedDataFiles      = "added-data-files"
 	summaryDeletedDataFiles    = "deleted-data-files"
@@ -36,15 +35,15 @@ const (
 	summaryTotalEqDeletes   = "total-equality-deletes"
 )
 
-// snapshotSummary accumulates the files a maintenance operation adds to and
-// removes from a table, and renders them as an Iceberg snapshot summary.
+// SnapshotSummary accumulates the files a commit adds to and removes from a
+// table, and renders them as an Iceberg snapshot summary.
 //
 // Engines read a table's size straight out of the current snapshot summary —
 // PyIceberg's inspect.snapshots, Trino's $snapshots and Spark's DESCRIBE all
 // report total-records, total-data-files and total-files-size verbatim — so a
 // maintenance snapshot carrying only its own labels blanks those numbers for
 // the whole table until the next writer commits.
-type snapshotSummary struct {
+type SnapshotSummary struct {
 	addedFilesSize, removedFilesSize     int64
 	addedDataFiles, removedDataFiles     int64
 	addedRecords, removedRecords         int64
@@ -55,7 +54,8 @@ type snapshotSummary struct {
 	addedEqDeletes, removedEqDeletes     int64
 }
 
-func (s *snapshotSummary) addFile(df iceberg.DataFile) {
+// AddFile counts a file the snapshot adds.
+func (s *SnapshotSummary) AddFile(df iceberg.DataFile) {
 	s.addedFilesSize += df.FileSizeBytes()
 	switch df.ContentType() {
 	case iceberg.EntryContentData:
@@ -72,7 +72,8 @@ func (s *snapshotSummary) addFile(df iceberg.DataFile) {
 	}
 }
 
-func (s *snapshotSummary) removeFile(df iceberg.DataFile) {
+// RemoveFile counts a file the snapshot removes.
+func (s *SnapshotSummary) RemoveFile(df iceberg.DataFile) {
 	s.removedFilesSize += df.FileSizeBytes()
 	switch df.ContentType() {
 	case iceberg.EntryContentData:
@@ -89,7 +90,7 @@ func (s *snapshotSummary) removeFile(df iceberg.DataFile) {
 	}
 }
 
-// build renders the summary for a snapshot replacing parent: the operation's
+// Build renders the summary for a snapshot replacing parent: the operation's
 // own labels, the added/removed counters, and the running totals.
 //
 // A total is carried forward only when the parent recorded it. Iceberg treats a
@@ -98,9 +99,9 @@ func (s *snapshotSummary) removeFile(df iceberg.DataFile) {
 // with millions of rows into "total-records: 0". Leaving the field out lets a
 // reader fall back to the manifests instead of believing a made-up number.
 //
-// A topic table's offset map rides along unless the operation sets its own: a
-// rewrite keeps the rows, so the offsets the table holds stay the same.
-func (s snapshotSummary) build(operation table.Operation, parent *table.Snapshot, labels map[string]string) *table.Summary {
+// Each of the carry properties the parent recorded rides along unless the
+// operation sets its own.
+func (s SnapshotSummary) Build(operation table.Operation, parent *table.Snapshot, labels map[string]string, carry ...string) *table.Summary {
 	props := iceberg.Properties{}
 	for k, v := range labels {
 		props[k] = v
@@ -139,9 +140,11 @@ func (s snapshotSummary) build(operation table.Operation, parent *table.Snapshot
 			previous[key] = "0"
 		}
 	}
-	if offsets, ok := previous[topictable.OffsetsProperty]; ok {
-		if _, set := props[topictable.OffsetsProperty]; !set {
-			props[topictable.OffsetsProperty] = offsets
+	for _, key := range carry {
+		if value, ok := previous[key]; ok {
+			if _, set := props[key]; !set {
+				props[key] = value
+			}
 		}
 	}
 	carryTotal := func(key string, added, removed int64) {
