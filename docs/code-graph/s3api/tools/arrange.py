@@ -111,6 +111,11 @@ NAME_COLLISIONS = {
      'weed/s3api/s3notification/forwarder.go', '.start()'),       # start :=
     ('weed/worker/tasks/iceberg/topic_table_copy.go', 'deleteCoveredLogs()',
      'weed/filer/filechunk_manifest.go', '.held()'),              # parameter held
+    # found at ee547ef3 by matching the caller's parameters too; both predate it
+    ('weed/filer/filer_notify.go', '.ReadPersistedLogBuffer()',
+     'weed/server/filer_grpc_server_sub_meta.go', 'eachLogEntryFn()'),  # parameter eachLogEntryFn
+    ('weed/filer/filechunk_manifest.go', 'retriedStreamFetchChunkData()',
+     'weed/filer/stream.go', 'refreshUrls()'),                    # parameter refreshUrls
     # a bare call onto a method: the caller never writes .name(, so the
     # callee is local
     ('weed/server/filer_grpc_server_batch_lookup.go', 'lookupDirectoryEntries()',
