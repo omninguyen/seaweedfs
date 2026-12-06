@@ -38,6 +38,8 @@ func StageSnapshotDeletePage(ctx context.Context, st ListChainStore, base uint64
 	if err != nil {
 		return ListRef{}, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, ListStageRequestTimeout)
+	defer cancel()
 	h, found, err := st.ReadHead(ctx)
 	if err != nil {
 		return ListRef{}, err
@@ -81,38 +83,43 @@ func adoptDeleteIntentPage(ctx context.Context, st ListChainStore, volume Volume
 	}
 	writer := deleteIntentWriter(base, ref)
 	for round := 0; round < maxEnsureRounds; round++ {
-		meta, found, err := st.Stat(ctx, rel)
-		if err != nil {
-			return err
-		}
-		if !found {
-			return ErrListPageMissing
-		}
-		if meta.Volume != volume {
-			return ErrIdentity
-		}
-		h, exists, err := st.ReadHead(ctx)
-		if err != nil {
-			return err
-		}
-		if !exists {
-			return ErrHeadAbsent
-		}
-		if h.VolumeID != volume {
-			return ErrIdentity
-		}
-		if err := deleteIntentWindow(h, base); err != nil {
-			return err
-		}
-		if meta.Session == writer && meta.Mark == "" {
-			return nil
-		}
-		err = st.Reuse(ctx, rel, meta, writer)
+		err := func() error {
+			ctx, cancel := context.WithTimeout(ctx, ListStageRequestTimeout)
+			defer cancel()
+			meta, found, err := st.Stat(ctx, rel)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return ErrListPageMissing
+			}
+			if meta.Volume != volume {
+				return ErrIdentity
+			}
+			h, exists, err := st.ReadHead(ctx)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				return ErrHeadAbsent
+			}
+			if h.VolumeID != volume {
+				return ErrIdentity
+			}
+			if err := deleteIntentWindow(h, base); err != nil {
+				return err
+			}
+			if meta.Session == writer && meta.Mark == "" {
+				return nil
+			}
+			return st.Reuse(ctx, rel, meta, writer)
+		}()
 		if errors.Is(err, ErrPrecondition) {
 			continue
 		}
 		return err
 	}
+
 	return fmt.Errorf("%w: delete intent page kept moving during adoption", ErrPrecondition)
 }
 
@@ -164,6 +171,18 @@ func RunDeleteSnapshotWithIntent(ctx context.Context, st ListChainStore, base ui
 			}
 			if !found || meta.Volume != h.VolumeID || meta.Session != deleteIntentWriter(base, ref) || meta.Mark != "" {
 				return ErrPrecondition
+			}
+			// Read the page again now that this run owns its tag. A stalled
+			// update from another run of the same delete can land between
+			// the read above and the adoption, putting a deleted page's data
+			// reference on this entry; once this run's tag is on it, no such
+			// update passes. An intent published over a page whose data is
+			// gone could never be consumed. The filer frees chunks from a
+			// deletion queue, so this sees only data already freed.
+			again := c
+			again.Ref = ref
+			if _, err := readListPage(ctx, st, h.VolumeID, again); err != nil {
+				return fmt.Errorf("%w: delete intent page changed during adoption: %w", ErrPrecondition, err)
 			}
 			return nil
 		}); err != nil {
@@ -217,6 +236,7 @@ func pendingDeleteIntent(h Head, expected *ListCursor) error {
 // over guest writes. Every object still passes the normal live-root and
 // conditional removal checks in Cleaner.removePlanned.
 func RunConsumeSnapshotDeleteIntent(ctx context.Context, st ListChainStore, r *Reader) (Head, error) {
+	ctx = maintenanceReads(WithMaintenancePhase(ctx, MaintenanceIntent), 1)
 	var after *ListCursor
 	attempted := false
 	h, err := runTransition(ctx, st, CauseListAdvance, func(h Head) (Head, bool, error) {

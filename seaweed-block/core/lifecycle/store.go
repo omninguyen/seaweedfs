@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -67,9 +66,11 @@ type VolumeRecord struct {
 
 // FileStore persists one JSON record per volume ID.
 type FileStore struct {
-	mu      sync.Mutex
-	dir     string
-	records map[string]VolumeRecord
+	mu                   sync.Mutex
+	dir                  string
+	writeErr             error // a failed put requires reopen before another mutation
+	onPersistenceFailure PersistenceFailureHandler
+	records              map[string]VolumeRecord
 	// snap mirrors records as an immutable copy, republished at every change
 	// of records, for lock-free renewal-path reads.
 	snap atomic.Pointer[map[string]VolumeRecord]
@@ -97,6 +98,14 @@ func (s *FileStore) GetVolumeSnapshot(volumeID string) (VolumeRecord, bool) {
 	return rec, ok
 }
 
+// SetPersistenceFailureHandler installs the process host policy before serving.
+// The callback runs under the writer mutex and must not reenter the store.
+func (s *FileStore) SetPersistenceFailureHandler(handler PersistenceFailureHandler) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onPersistenceFailure = handler
+}
+
 // OpenFileStore opens or creates a lifecycle intent store.
 func OpenFileStore(dir string) (*FileStore, error) {
 	if dir == "" {
@@ -110,15 +119,7 @@ func OpenFileStore(dir string) (*FileStore, error) {
 		return nil, fmt.Errorf("lifecycle: mkdir %q: %w", dir, err)
 	}
 	// INV-LIFECYCLE-STORE-DURABLE-001: existence does not prove durability.
-	// Every open syncs the full ancestor chain, also after a failed first open.
-	for parent := filepath.Dir(dir); ; parent = filepath.Dir(parent) {
-		if err := syncBindingParent(parent); err != nil {
-			log.Printf("lifecycle: could not sync %s (%v): the store directory entry may not survive a crash right after its creation", parent, err)
-		}
-		if parent == filepath.Dir(parent) {
-			break
-		}
-	}
+	syncStoreAncestors(dir)
 
 	s := &FileStore{
 		dir:     dir,
@@ -126,6 +127,11 @@ func OpenFileStore(dir string) (*FileStore, error) {
 	}
 	if err := s.load(); err != nil {
 		return nil, err
+	}
+	// Visible names can come from a failed directory barrier. Recover their
+	// durability before publication or an equal create can acknowledge them.
+	if err := syncRecordDirectory(dir); err != nil {
+		return nil, &RecordPersistenceError{Store: dir, Record: "<recovery>", Err: err}
 	}
 	s.publishLocked()
 	return s, nil
@@ -137,6 +143,9 @@ func (s *FileStore) CreateVolume(spec VolumeSpec) (VolumeRecord, error) {
 	spec = normalizeVolumeSpec(spec)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := recoveryRequired(s.writeErr); err != nil {
+		return VolumeRecord{}, err
+	}
 	if existing, ok := s.records[spec.VolumeID]; ok {
 		if existing.Spec.SourceVolume != spec.SourceVolume || existing.Spec.SourceLayoutID != spec.SourceLayoutID || existing.Spec.SourceSnapshot != spec.SourceSnapshot || existing.Spec.CreateRequestID != spec.CreateRequestID {
 			return VolumeRecord{}, ErrVolumeConflict
@@ -221,6 +230,9 @@ func (s *FileStore) CreateVolume(spec VolumeSpec) (VolumeRecord, error) {
 func (s *FileStore) RedrawPendingLayoutID(volumeID, rejectedID string) (VolumeRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := recoveryRequired(s.writeErr); err != nil {
+		return VolumeRecord{}, err
+	}
 	rec, ok := s.records[volumeID]
 	if !ok {
 		return VolumeRecord{}, ErrVolumeNotFound
@@ -301,6 +313,9 @@ func (s *FileStore) settlePendingLayoutIDLocked(rec VolumeRecord) (VolumeRecord,
 func (s *FileStore) MarkStoreReady(volumeID, layoutID string) (VolumeRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := recoveryRequired(s.writeErr); err != nil {
+		return VolumeRecord{}, err
+	}
 	rec, ok := s.records[volumeID]
 	if !ok {
 		return VolumeRecord{}, ErrVolumeNotFound
@@ -362,11 +377,14 @@ func (s *FileStore) DeleteVolume(volumeID string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.records, volumeID)
-	s.publishLocked()
+	if err := recoveryRequired(s.writeErr); err != nil {
+		return err
+	}
 	if err := os.Remove(s.path(volumeID)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("lifecycle: remove %s: %w", volumeID, err)
 	}
+	delete(s.records, volumeID)
+	s.publishLocked()
 	return nil
 }
 
@@ -381,6 +399,9 @@ func (s *FileStore) AttachVolume(volumeID, nodeID string) (VolumeRecord, error) 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := recoveryRequired(s.writeErr); err != nil {
+		return VolumeRecord{}, err
+	}
 	rec, ok := s.records[volumeID]
 	if !ok {
 		return VolumeRecord{}, ErrVolumeNotFound
@@ -405,6 +426,9 @@ func (s *FileStore) DetachVolume(volumeID, nodeID string) (VolumeRecord, error) 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := recoveryRequired(s.writeErr); err != nil {
+		return VolumeRecord{}, err
+	}
 	rec, ok := s.records[volumeID]
 	if !ok {
 		return VolumeRecord{}, ErrVolumeNotFound
@@ -480,7 +504,11 @@ func (s *FileStore) putLocked(rec VolumeRecord) error {
 	if err != nil {
 		return fmt.Errorf("lifecycle: marshal %s: %w", rec.Spec.VolumeID, err)
 	}
-	return writeRecordDurably(s.dir, rec.Spec.VolumeID+".json", raw)
+	err = writeRecordDurably(s.dir, rec.Spec.VolumeID+".json", raw)
+	if err != nil {
+		latchPersistenceFailure(err, &s.writeErr, s.onPersistenceFailure)
+	}
+	return err
 }
 
 func (s *FileStore) path(volumeID string) string {

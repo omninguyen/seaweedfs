@@ -44,6 +44,7 @@ type MetaCache struct {
 	isCachedFn           func(fullpath util.FullPath) bool
 	invalidateFunc       func(EntryInvalidation)
 	onDirectoryUpdate    func(dir util.FullPath)
+	subscriptionEpoch    atomic.Int32            // first client epoch of the subscription, 0 for 1; see SetSubscriptionEpoch
 	subscribedTsNs       atomic.Int64            // log position of the last subscribed event handled; see SubscribedTsNs
 	pinnedChildFn        func(*filer.Entry) bool // a child a rebuild must not drop (local-only, not yet on the filer); nil disables
 	dropListingFn        func(dir util.FullPath) // drops a directory's cached listing; see dropListingsOf. nil disables
@@ -1156,6 +1157,33 @@ type EntryInvalidation struct {
 	// LiveHardLinkId is set on a delete that left other names holding the
 	// hard-linked file, by the count the filer kept its chunks on.
 	LiveHardLinkId []byte
+	// Inode and Crtime say which file the event is about, from the entry it
+	// carries (for a vacated path, the entry that left it): the inode number
+	// the file's creator stored and its creation time in seconds, zero where
+	// unknown. HardLink marks an entry known by its link record instead. A
+	// writer that renames tmp files into place recreates the same name every
+	// few seconds, so a delayed event can find a later file at its path.
+	Inode    uint64
+	Crtime   int64
+	HardLink bool
+}
+
+// identifiedBy fills in which file the invalidation is about from entry.
+func (inv EntryInvalidation) identifiedBy(entry *filer_pb.Entry) EntryInvalidation {
+	if attributes := entry.GetAttributes(); attributes != nil {
+		inv.Inode, inv.Crtime = attributes.Inode, attributes.Crtime
+	}
+	inv.HardLink = len(entry.GetHardLinkId()) > 0
+	return inv
+}
+
+// FileInode is the inode number of the file the event is about, or zero when
+// the event cannot tell it: no number recorded, or a hard link.
+func (inv EntryInvalidation) FileInode() uint64 {
+	if inv.HardLink {
+		return 0
+	}
+	return inv.Inode
 }
 
 type metadataResponseSideEffects struct {
@@ -1785,10 +1813,17 @@ func collectEntryInvalidations(resp *filer_pb.SubscribeMetadataResponse) []Entry
 		}
 		if message.OldEntry.Name != message.NewEntry.Name || resp.Directory != newDir {
 			newKey := util.NewFullPath(newDir, message.NewEntry.Name)
-			invalidations = append(invalidations, EntryInvalidation{Path: oldKey, TsNs: resp.TsNs, Signatures: signatures, RenamedTo: newKey, WasDirectory: message.OldEntry.IsDirectory})
-			invalidations = append(invalidations, EntryInvalidation{Path: newKey, Entry: message.NewEntry, TsNs: resp.TsNs, Signatures: signatures})
+			// The file that left the old name is the one the rename moved;
+			// an event that names only the old entry is identified by the
+			// moved one, which keeps its attributes.
+			left := message.OldEntry
+			if left.GetAttributes() == nil {
+				left = message.NewEntry
+			}
+			invalidations = append(invalidations, EntryInvalidation{Path: oldKey, TsNs: resp.TsNs, Signatures: signatures, RenamedTo: newKey, WasDirectory: message.OldEntry.IsDirectory}.identifiedBy(left))
+			invalidations = append(invalidations, EntryInvalidation{Path: newKey, Entry: message.NewEntry, TsNs: resp.TsNs, Signatures: signatures}.identifiedBy(message.NewEntry))
 		} else {
-			invalidations = append(invalidations, EntryInvalidation{Path: oldKey, Entry: message.NewEntry, TsNs: resp.TsNs, Signatures: signatures})
+			invalidations = append(invalidations, EntryInvalidation{Path: oldKey, Entry: message.NewEntry, TsNs: resp.TsNs, Signatures: signatures}.identifiedBy(message.NewEntry))
 		}
 		return invalidations
 	}
@@ -1799,12 +1834,12 @@ func collectEntryInvalidations(resp *filer_pb.SubscribeMetadataResponse) []Entry
 			newDir = message.NewParentPath
 		}
 		newKey := util.NewFullPath(newDir, message.NewEntry.Name)
-		invalidations = append(invalidations, EntryInvalidation{Path: newKey, Entry: message.NewEntry, TsNs: resp.TsNs, Signatures: signatures})
+		invalidations = append(invalidations, EntryInvalidation{Path: newKey, Entry: message.NewEntry, TsNs: resp.TsNs, Signatures: signatures}.identifiedBy(message.NewEntry))
 	}
 
 	if filer_pb.IsDelete(resp) && message.OldEntry != nil {
 		oldKey := util.NewFullPath(resp.Directory, message.OldEntry.Name)
-		invalidation := EntryInvalidation{Path: oldKey, TsNs: resp.TsNs, Deleted: true, Signatures: signatures, WasDirectory: message.OldEntry.IsDirectory}
+		invalidation := EntryInvalidation{Path: oldKey, TsNs: resp.TsNs, Deleted: true, Signatures: signatures, WasDirectory: message.OldEntry.IsDirectory}.identifiedBy(message.OldEntry)
 		if len(message.OldEntry.HardLinkId) > 0 && message.OldEntry.HardLinkCounter > 1 {
 			invalidation.LiveHardLinkId = message.OldEntry.HardLinkId
 		}
@@ -1812,6 +1847,15 @@ func collectEntryInvalidations(resp *filer_pb.SubscribeMetadataResponse) []Entry
 	}
 
 	return invalidations
+}
+
+// SetSubscriptionEpoch sets the client epoch the metadata subscription starts
+// at (default 1; each reconnect adds one). The filer refuses a second
+// subscription of the same client id and epoch while it still knows the first,
+// and replaces one of a lower epoch. A mount that took another over keeps its
+// client id, so it starts above the epoch its predecessor reached.
+func (mc *MetaCache) SetSubscriptionEpoch(epoch int32) {
+	mc.subscriptionEpoch.Store(epoch)
 }
 
 // SubscribedTsNs is the log position of the last event the metadata

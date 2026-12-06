@@ -431,7 +431,7 @@ rebuild, delete safety, or cleanup must start as a separate gated phase.
   ANA change count advances, no-provider OAES remains zero, and the AER
   single-slot limit remains enforced.
 - Phase 128 is closed for live Linux host validation of ANA Change Notice. The
-  m02 kernel `nvme:nvme_async_event` tracepoint observed
+  node-b kernel `nvme:nvme_async_event` tracepoint observed
   `NVME_AEN=0x0c0302` during standalone r1->r2 failover, the ANA log change
   count advanced, host path state refreshed, mounted I/O remained correct, and
   cleanup was clean.
@@ -593,7 +593,7 @@ rebuild, delete safety, or cleanup must start as a separate gated phase.
   thresholds. The implementation was removed; `walstore` remains the default
   and `parallel-walstore` remains opt-in.
 - Closed experiment: Phase 169's segmented group-commit candidate passed
-  format, bounded-owner, durability, failure, and recovery gates. Its m02
+  format, bounded-owner, durability, failure, and recovery gates. Its node-b
   optimistic upper bound grouped `1.348` entries/segment but four writers
   reached only `0.772x` one writer and `0.990x` the positioned control. The
   implementation was removed before checkpoint/rebuild integration.
@@ -795,7 +795,7 @@ credible light-use product:
 
 ### Track G: Test Management Control Plane
 
-- Current: runner scenarios write result/status bundles, but M01/M02 shared lab
+- Current: runner scenarios write result/status bundles, but node-a/node-b shared lab
   ownership is still mostly implicit.
 - Closed: Phase 33 TestOps failure hardening. The runner and helpers now
   exercise negative paths, collect useful failure snapshots, assert no false
@@ -1164,11 +1164,11 @@ Approximate engineering effort if scope remains tight:
   baseline and corrects stale audit wording: ANA log/Identify/provider and CSI
   single-path NVMe stage/unstage are present. Phase 100 closed the Kubernetes
   CSI NVMe multipath attach follow-up for the supported lab path.
-- Operation milestone release readiness is active and blocked only on matching
-  published images. Run `scripts/run-operation-milestone-release-readiness.ps1`
-  plus the published-image Day-1 smoke before marking the operation milestone
-  released. Development has moved ahead in parallel; this does not mark the
-  operation milestone released.
+- Operation milestone release readiness is blocked only on matching published
+  images. Its readiness script ran against the project lab and is kept outside
+  this repository with the lab scenarios; run it and the published-image Day-1
+  smoke there before marking the operation milestone released. Development has
+  moved ahead in parallel; this does not mark the operation milestone released.
 - Phase 100 Kubernetes CSI NVMe Multipath Attach is closed. It implements and
   gates the path from dynamic PVC `protocol=nvme` and `replicationFactor=2` to
   master NVMe frontend grouping, CSI `nvmeAddrs` publish context, NodeStage
@@ -1275,7 +1275,7 @@ Approximate engineering effort if scope remains tight:
   fixes remained. The finished plan is
   `internal/docs/finished-plans/phase172_finishedplan_wal_materialization_pipeline.md`.
 - Phase 173 Storage Execution Architecture Decision is closed with no backend
-  candidate. The exact Linux fixed-work baseline passed on dedicated m02 NVMe;
+  candidate. The exact Linux fixed-work baseline passed on dedicated node-b NVMe;
   shipped logical work reconciled with product counters, `strace`, perf,
   profiles, iostat, and checkpoint evidence. D3 then found no stable
   owner/queue, writeback-interference, or media-separation signal and closed

@@ -31,6 +31,9 @@ type BCatalog struct {
 	base       string
 	cleanMu    sync.Mutex
 	cursors    map[VolumeRef]*cleanCursor
+	// chunkGuard: the startup probe saw the filer refuse a mismatched
+	// IF_CHUNKS_EQUAL update; every store it opens sends the condition.
+	chunkGuard bool
 }
 
 // NewBCatalog returns the catalog of the volumes under base.
@@ -49,7 +52,27 @@ func (c *BCatalog) Store(v VolumeRef) (*LayoutStore, error) {
 	}
 	counts, _ := c.headWrites.LoadOrStore(v.Dir(), s.headWrites)
 	s.headWrites = counts.(*headWriteCounters)
+	s.chunkGuard = c.chunkGuard
 	return s, nil
+}
+
+// Metadata change protections, as /status and the startup log name them.
+const (
+	MetadataGuardChunks = "filer_chunk_condition" // the probe saw IF_CHUNKS_EQUAL enforced; the page re-read stays as well
+	// MetadataGuardReread: enforcement was not established. The filer
+	// applied the probe, or did not answer it definitely, or this client
+	// cannot send the condition; it says nothing about what the filer
+	// supports. The re-read is the only check.
+	MetadataGuardReread = "page_reread_only"
+)
+
+// MetadataGuard names the protection this catalog's metadata changes run
+// under, decided once by the startup probe.
+func (c *BCatalog) MetadataGuard() string {
+	if c.chunkGuard {
+		return MetadataGuardChunks
+	}
+	return MetadataGuardReread
 }
 
 func (c *BCatalog) open(v VolumeRef) (*LayoutStore, *layout.Reader, error) {
@@ -112,6 +135,12 @@ func (c *BCatalog) ReadHeadObserved(ctx context.Context, v VolumeRef) (layout.He
 // DeleteSnapshot removes the named snapshot; refused while it has
 // dependents.
 func (c *BCatalog) DeleteSnapshot(ctx context.Context, v VolumeRef, name string) (layout.Head, error) {
+	done, err := c.acquirePublishers(ctx, v)
+	if err != nil {
+		return layout.Head{}, err
+	}
+	defer done()
+
 	s, err := c.Store(v)
 	if err != nil {
 		return layout.Head{}, err
@@ -160,7 +189,7 @@ func (c *BCatalog) Restore(ctx context.Context, src VolumeRef, snapshot string, 
 	if !found {
 		return layout.Head{}, layout.ErrMissing
 	}
-	return layout.CreateTarget(ctx, ss, sr, snapshot, ts, layout.Volume{ID: target.ID, Name: target.Name, Format: layout.VolumeFormat, Geometry: source.Geometry}, copyRoot)
+	return layout.CreateTarget(ctx, c.publishingStore(src, ss), sr, snapshot, c.publishingStore(target, ts), layout.Volume{ID: target.ID, Name: target.Name, Format: layout.VolumeFormat, Geometry: source.Geometry}, copyRoot)
 }
 
 func (c *BCatalog) fetchVerified(ctx context.Context, s *LayoutStore, v VolumeRef, rel string, want layout.Hash) ([]byte, error) {
@@ -190,7 +219,7 @@ func (c *BCatalog) ReleaseTarget(ctx context.Context, src, target VolumeRef) (la
 	if err != nil {
 		return layout.Head{}, err
 	}
-	return layout.OperatorReleaseDependent(ctx, ss, ts, tr, target.ID)
+	return layout.OperatorReleaseDependent(ctx, c.publishingStore(src, ss), c.publishingStore(target, ts), tr, target.ID)
 }
 
 // DeleteVolume deletes the volume in the kernel's order. The sources it is
@@ -223,10 +252,10 @@ func (c *BCatalog) DeleteVolume(ctx context.Context, v VolumeRef, auth layout.De
 		if err != nil {
 			return nil, err
 		}
-		sources = append(sources, ss)
+		sources = append(sources, c.publishingStore(o, ss))
 	}
 	list := func(ctx context.Context) ([]string, error) { return c.listObjects(ctx, v) }
-	if err := layout.DeleteVolume(ctx, s, auth, v.ID, sources, s, list, progress...); err != nil {
+	if err := layout.DeleteVolume(ctx, c.publishingStore(v, s), auth, v.ID, sources, s, list, progress...); err != nil {
 		return skipped, err
 	}
 	return skipped, s.deleteSnapshotOperations(ctx)
@@ -283,7 +312,7 @@ func rootRefs(ctx context.Context, r *layout.Reader, rn layout.RootName) ([]layo
 	return out, err
 }
 
-// listObjects lists the volume's pool, segment and root entries.
+// listObjects lists the volume's pool, segment, root and immutable list entries.
 func (c *BCatalog) listObjects(ctx context.Context, v VolumeRef) ([]string, error) {
 	dir := path.Join(c.base, v.Dir())
 	var out []string
@@ -300,7 +329,7 @@ func (c *BCatalog) listObjects(ctx context.Context, v VolumeRef) ([]string, erro
 			out = append(out, path.Join(layout.PoolDir, b, n))
 		}
 	}
-	for _, sub := range []string{layout.SegDir, layout.RootDir} {
+	for _, sub := range []string{layout.SegDir, layout.RootDir, layout.ListDir} {
 		names, err := c.listAll(ctx, path.Join(dir, sub))
 		if err != nil {
 			return nil, err
@@ -337,6 +366,12 @@ type Usage struct {
 	Dependents    int `json:"dependents"`
 	OwnChunks     int `json:"own_chunks"`
 	ForeignChunks int `json:"foreign_chunks"`
+	// MetadataGuard names the protection of the volume's metadata changes:
+	// filer_chunk_condition (the startup probe saw the filer enforce the
+	// chunk condition) or page_reread_only (enforcement was not established
+	// at startup; delete intent pages are re-read). Absent when the catalog
+	// ran no probe.
+	MetadataGuard string `json:"metadata_guard,omitempty"`
 }
 
 // Usage reads the volume's usage from its HEAD and current root.
@@ -352,7 +387,7 @@ func (c *BCatalog) Usage(ctx context.Context, v VolumeRef) (Usage, error) {
 	if !found {
 		return Usage{}, layout.ErrHeadAbsent
 	}
-	u := Usage{Snapshots: len(h.Snapshots)}
+	u := Usage{Snapshots: len(h.Snapshots), MetadataGuard: c.MetadataGuard()}
 	for _, sn := range h.Snapshots {
 		u.Dependents += len(sn.Dependents)
 	}

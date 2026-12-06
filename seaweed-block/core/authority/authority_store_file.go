@@ -32,8 +32,9 @@ func SetPutAfterRenameFaultForTest(hook func(DurableRecord) error) {
 // non-nil error replaces that step's result. Tests only.
 var dirFault atomic.Pointer[func(step string) error]
 
-// ExitDurabilityUnknown is the process exit code of the fail-stop after a
-// record's rename whose durability is unknown (sysexits EX_IOERR).
+// ExitDurabilityUnknown is the process exit code of a fail-stop whose
+// persisted outcome is unknown (sysexits EX_IOERR): an authority record's
+// rename here, or blockmaster's lifecycle store persistence failure.
 const ExitDurabilityUnknown = 74
 
 // failStopDurabilityUnknown ends the process: the rename is done but the
@@ -385,4 +386,27 @@ func (s *FileAuthorityStore) Close() error {
 	defer s.mu.Unlock()
 	s.closed = true
 	return nil
+}
+
+// RetireDeletedVolume is called only by Publisher under a permanent delete
+// reservation. Removal is idempotent; an uncertain sync keeps the in-memory
+// line until retry, while the reservation prevents grants across a restart.
+func (s *FileAuthorityStore) RetireDeletedVolume(volume string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return fmt.Errorf("authority_store: closed")
+	}
+	if volume == "" {
+		return fmt.Errorf("authority_store: empty retirement volume")
+	}
+	if err := os.Remove(s.volumePath(volume)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("authority_store: retire: %w", err)
+	}
+	dir, err := os.Open(s.dir)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }

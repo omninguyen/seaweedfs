@@ -41,6 +41,10 @@ import (
 // Config holds the master host construction inputs. Flag parsing
 // lives in cmd/blockmaster; this type is the testable seam.
 type Config struct {
+	// EphemeralLauncherState: the launcher renders generated blockvolume
+	// state on an emptyDir (no --launcher-state-hostpath); cluster status
+	// then says that it loses all data whenever a holder pod restarts.
+	EphemeralLauncherState bool
 	// Auth authenticates and authorizes every gRPC call (phase 0): nil is
 	// development mode (plaintext; every call is marked so, and the node
 	// checks admit it).
@@ -95,9 +99,13 @@ type Config struct {
 	LayoutCreateVolume func(context.Context, lifecycle.VolumeSpec) error
 	// Restore creation reads the source VOLUME's immutable geometry before
 	// persisting the target, then replays CreateTarget using that record.
-	LayoutReadVolume   func(context.Context, lifecycle.VolumeSpec) (layout.Volume, error)
-	LayoutReadHead     func(context.Context, lifecycle.VolumeSpec) (layout.Head, error)
-	LayoutCreateTarget func(context.Context, lifecycle.VolumeSpec, lifecycle.VolumeSpec, string) error
+	LayoutReadVolume func(context.Context, lifecycle.VolumeSpec) (layout.Volume, error)
+	LayoutReadHead   func(context.Context, lifecycle.VolumeSpec) (layout.Head, error)
+	// LayoutRetirementReadHead uses a separate transport so background outage
+	// reads cannot change the serving catalog connection's reconnect state.
+	// Embedded callers may leave it nil to reuse their injected HEAD reader.
+	LayoutRetirementReadHead func(context.Context, lifecycle.VolumeSpec) (layout.Head, error)
+	LayoutCreateTarget       func(context.Context, lifecycle.VolumeSpec, lifecycle.VolumeSpec, string) error
 
 	// FrontendPublicationRuntimeHTTP enables the frontend publication runtime
 	// HTTP surface. It is disabled by default and only confirms a post-failback
@@ -116,6 +124,11 @@ type Config struct {
 	// StatusListen, when non-empty, serves the read-only status endpoint
 	// GET /status/workspace-lease on this loopback address.
 	StatusListen string
+
+	// FailStopLifecycleWrites exits the process on uncertain lifecycle-store
+	// persistence. The supervised blockmaster executable enables it; embedders
+	// that leave it off must reopen a failed store before attempting mutations.
+	FailStopLifecycleWrites bool
 
 	// Logger is used for structured startup and error logging. If
 	// nil, the default log package logger is used.
@@ -143,6 +156,11 @@ type Host struct {
 	attest              *storeAttestations // primaries' attested write-ACK stores
 	healthMu            sync.Mutex         // orders replica health events with their accepted heartbeats (#128 rule 6)
 	log                 *log.Logger
+	gateNoteMu          sync.Mutex        // guards gateNoteLast and gateReplaces
+	gateNoteLast        map[string]string // per kind, the last skip or drop a product-loop tick logged (noteGate)
+	gateReplaces        []gateReplace     // this tick's replace decisions, reported after the submit (reportReplaces)
+	primaryLossMu       sync.Mutex        // guards primaryLoss
+	primaryLoss         primaryLosses     // per volume, the recorded loss of the current primary (primary_loss.go)
 	boot                *bootstrap.DurableAuthorityBootstrap
 	ctrl                *authority.TopologyController
 	obs                 *authority.ObservationHost
@@ -169,6 +187,16 @@ type Host struct {
 	// RPC registration/place/move/ACK/delete and product ticks serialize here.
 	// Order: workspaceMu -> publisher or lifecycle store locks (not reversed).
 	workspaceMu sync.Mutex
+	// specDesired is configured before Start; only spec-removed names retire.
+	specDesired map[string]bool
+	// noWork contains only post-lease, monotone deleting/deleted HEAD proofs.
+	noWork sync.Map
+	// retirementMu serializes the background worker and explicit retirement passes.
+	// Retry times are disposable pacing, never retirement evidence. Entries
+	// exist only for current reserved volume records; no retirement history.
+	retirementMu    sync.Mutex
+	retirementNext  map[string]time.Time
+	retirementAfter string
 	// bindingRetry: volumes whose binding reconcile failed, retried with the
 	// next call's own volume (workspaceMu held).
 	bindingRetry    map[string]bool
@@ -254,6 +282,10 @@ func New(cfg Config) (*Host, error) {
 	if lg == nil {
 		lg = log.Default()
 	}
+	var persistenceFailure lifecycle.PersistenceFailureHandler
+	if cfg.FailStopLifecycleWrites {
+		persistenceFailure = lifecycleFailStop(lg)
+	}
 
 	holder := &publisherHolder{}
 	ctrlCfg := cfg.ControllerConfig
@@ -302,10 +334,19 @@ func New(cfg Config) (*Host, error) {
 	// the master's state it reads.
 	lifecycleStores, err := openLifecycleStores(cfg.LifecycleStoreDir)
 	if err != nil {
+		var failure *lifecycle.RecordPersistenceError
+		if persistenceFailure != nil && errors.As(err, &failure) {
+			persistenceFailure(failure)
+		}
 		_ = boot.Close()
 		return nil, fmt.Errorf("master.New: lifecycle stores: %w", err)
 	}
-	// A new cluster starts at the current level (r2.869): with no prior
+	if lifecycleStores != nil && persistenceFailure != nil {
+		lifecycleStores.Nodes.SetPersistenceFailureHandler(persistenceFailure)
+		lifecycleStores.Placements.SetPersistenceFailureHandler(persistenceFailure)
+		lifecycleStores.Volumes.SetPersistenceFailureHandler(persistenceFailure)
+	}
+	// A new cluster starts at the current level: with no prior
 	// state in any master store (no authority record reloaded or skipped, no
 	// attestation file, no volume, node, placement or deletion in the
 	// lifecycle stores), the master writes the level-1 envelope durably now,
@@ -611,6 +652,7 @@ func (h *Host) Start() context.Context {
 	}()
 
 	h.obs.Start(ctx)
+	h.startRetirementWorker(ctx)
 
 	h.wg.Add(1)
 	go func() {
