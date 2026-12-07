@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/seaweedfs/seaweedfs/weed/s3api/s3tables"
 	util_http "github.com/seaweedfs/seaweedfs/weed/util/http"
 )
 
@@ -111,7 +112,7 @@ func (f *fakeFilerServer) enableAssign(volumeServer string) {
 func TestSaveFilerFileKeepsSmallContentInline(t *testing.T) {
 	fakeServer, client := startFakeFiler(t)
 
-	content := []byte(strings.Repeat("m", inlineContentLimit))
+	content := []byte(strings.Repeat("m", s3tables.InlineFileLimit))
 	if err := saveFilerFile(context.Background(), client, "/buckets/lake/ns/tbl/metadata", "snap.avro", content); err != nil {
 		t.Fatalf("saveFilerFile: %v", err)
 	}
@@ -136,7 +137,7 @@ func TestSaveFilerFileChunksLargeContent(t *testing.T) {
 	volumeServer := startFakeVolumeServer(t)
 	fakeServer.enableAssign(volumeServer.hostPort(t))
 
-	content := make([]byte, 3*filerFileChunkSize/2)
+	content := make([]byte, 3*s3tables.FileChunkSize/2)
 	for i := range content {
 		content[i] = byte(i)
 	}
@@ -180,7 +181,7 @@ func TestSaveFilerFileChunksLargeContent(t *testing.T) {
 func TestSaveFilerFileFailsWhenUploadFails(t *testing.T) {
 	fakeServer, client := startFakeFiler(t)
 
-	content := make([]byte, filerFileChunkSize+1)
+	content := make([]byte, s3tables.FileChunkSize+1)
 	err := saveFilerFile(context.Background(), client, "/buckets/lake/ns/tbl/data", "compact-2.parquet", content)
 	if err == nil {
 		t.Fatal("expected an error when no volume can be assigned")
