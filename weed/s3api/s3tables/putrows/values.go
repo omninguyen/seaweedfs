@@ -235,6 +235,13 @@ func parseTime(s string) (arrow.Time64, error) {
 }
 
 func clockMicros(s string) (int64, error) {
+	ns, err := clockFraction(s, 6)
+	return ns / 1000, err
+}
+
+// clockFraction reads "HH:MM:SS" and an optional fraction of 1 to digits
+// digits as nanoseconds since midnight.
+func clockFraction(s string, digits int) (int64, error) {
 	clock, fraction, hasFraction := strings.Cut(s, ".")
 	if len(clock) != 8 || clock[2] != ':' || clock[5] != ':' || !allDigits(clock[:2]) || !allDigits(clock[3:5]) || !allDigits(clock[6:]) {
 		return 0, fmt.Errorf("%s is not a time in the form HH:MM:SS", quoteValue(s))
@@ -245,24 +252,58 @@ func clockMicros(s string) (int64, error) {
 	if h > 23 || m > 59 || sec > 59 {
 		return 0, fmt.Errorf("%s is not a time of day", quoteValue(s))
 	}
-	us := int64(h*3600+m*60+sec) * 1_000_000
+	ns := int64(h*3600+m*60+sec) * 1_000_000_000
 	if hasFraction {
-		if fraction == "" || len(fraction) > 6 || !allDigits(fraction) {
-			return 0, fmt.Errorf("%s has a fraction of other than 1 to 6 digits", quoteValue(s))
+		if fraction == "" || len(fraction) > digits || !allDigits(fraction) {
+			return 0, fmt.Errorf("%s has a fraction of other than 1 to %d digits", quoteValue(s), digits)
 		}
-		f, _ := strconv.Atoi(fraction + strings.Repeat("0", 6-len(fraction)))
-		us += int64(f)
+		f, _ := strconv.Atoi(fraction + strings.Repeat("0", 9-len(fraction)))
+		ns += int64(f)
 	}
-	return us, nil
+	return ns, nil
 }
 
 // parseTimestamp reads "<date>T<time>" as microseconds since the epoch. With
 // zone, the time is followed by Z or a UTC offset (+HH:MM or -HH:MM) and is
 // converted to UTC; without, it has no zone.
 func parseTimestamp(s string, zone bool) (arrow.Timestamp, error) {
+	secs, ns, err := timestampParts(s, zone, 6)
+	if err != nil {
+		return 0, err
+	}
+	return arrow.Timestamp(secs*1_000_000 + ns/1000), nil
+}
+
+// parseTimestampNs reads a timestamp as parseTimestamp does, with up to 9
+// fraction digits, as nanoseconds since the epoch, which hold the years 1677
+// to 2262.
+func parseTimestampNs(s string, zone bool) (arrow.Timestamp, error) {
+	secs, ns, err := timestampParts(s, zone, 9)
+	if err != nil {
+		return 0, err
+	}
+	v, ok := epochNanos(secs, ns)
+	if !ok {
+		return 0, fmt.Errorf("%s is out of the range of nanosecond timestamps, 1677-09-21 to 2262-04-11", quoteValue(s))
+	}
+	return arrow.Timestamp(v), nil
+}
+
+// epochNanos is secs seconds and ns nanoseconds since the epoch in
+// nanoseconds, and whether that fits an int64.
+func epochNanos(secs, ns int64) (int64, bool) {
+	n := new(big.Int).Mul(big.NewInt(secs), big.NewInt(1_000_000_000))
+	n.Add(n, big.NewInt(ns))
+	return n.Int64(), n.IsInt64()
+}
+
+// timestampParts reads "<date>T<time>", the time's fraction of up to digits
+// digits, as the seconds since the epoch, in UTC for a zone, and the
+// nanoseconds past them.
+func timestampParts(s string, zone bool, digits int) (int64, int64, error) {
 	day, clock, ok := strings.Cut(s, "T")
 	if !ok {
-		return 0, fmt.Errorf("%s is not a timestamp in the form <date>T<time>", quoteValue(s))
+		return 0, 0, fmt.Errorf("%s is not a timestamp in the form <date>T<time>", quoteValue(s))
 	}
 	offset := 0
 	if zone {
@@ -272,12 +313,12 @@ func parseTimestamp(s string, zone bool) (arrow.Timestamp, error) {
 		case len(clock) > 6 && (clock[len(clock)-6] == '+' || clock[len(clock)-6] == '-'):
 			o := clock[len(clock)-6:]
 			if o[3] != ':' || !allDigits(o[1:3]) || !allDigits(o[4:]) {
-				return 0, fmt.Errorf("%s has an offset not in the form +HH:MM", quoteValue(s))
+				return 0, 0, fmt.Errorf("%s has an offset not in the form +HH:MM", quoteValue(s))
 			}
 			h, _ := strconv.Atoi(o[1:3])
 			m, _ := strconv.Atoi(o[4:])
 			if h > 23 || m > 59 {
-				return 0, fmt.Errorf("%s has an offset beyond 23:59", quoteValue(s))
+				return 0, 0, fmt.Errorf("%s has an offset beyond 23:59", quoteValue(s))
 			}
 			offset = (h*60 + m) * 60
 			if o[0] == '-' {
@@ -285,20 +326,20 @@ func parseTimestamp(s string, zone bool) (arrow.Timestamp, error) {
 			}
 			clock = clock[:len(clock)-6]
 		default:
-			return 0, fmt.Errorf("%s has no zone: end it with Z or a UTC offset", quoteValue(s))
+			return 0, 0, fmt.Errorf("%s has no zone: end it with Z or a UTC offset", quoteValue(s))
 		}
 	} else if strings.ContainsAny(clock, "Z+-") {
-		return 0, fmt.Errorf("%s has a zone, which a timestamp without time zone does not take", quoteValue(s))
+		return 0, 0, fmt.Errorf("%s has a zone, which a timestamp without time zone does not take", quoteValue(s))
 	}
 	t, err := civilDate(day)
 	if err != nil {
-		return 0, fmt.Errorf("%s: %w", quoteValue(s), err)
+		return 0, 0, fmt.Errorf("%s: %w", quoteValue(s), err)
 	}
-	us, err := clockMicros(clock)
+	ns, err := clockFraction(clock, digits)
 	if err != nil {
-		return 0, fmt.Errorf("%s: %w", quoteValue(s), err)
+		return 0, 0, fmt.Errorf("%s: %w", quoteValue(s), err)
 	}
-	return arrow.Timestamp(t.Unix()*1_000_000 + us - int64(offset)*1_000_000), nil
+	return t.Unix() + ns/1_000_000_000 - int64(offset), ns % 1_000_000_000, nil
 }
 
 // parseUUID reads the hyphenated form, in either case.

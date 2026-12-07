@@ -404,6 +404,58 @@ func TestPutRows(t *testing.T) {
 		}
 	})
 
+	t.Run("a v3 table of the new types", func(t *testing.T) {
+		status, body := icebergRequest(t, http.MethodPost, "/v1/"+bucketName+"/namespaces/sales/tables", map[string]any{
+			"name": "v3types",
+			"schema": map[string]any{"type": "struct", "schema-id": 0, "fields": []map[string]any{
+				{"id": 1, "name": "id", "type": "long", "required": true},
+				{"id": 2, "name": "u", "type": "unknown", "required": false},
+				{"id": 3, "name": "v", "type": "variant", "required": false},
+				{"id": 4, "name": "g", "type": "geometry", "required": false},
+				{"id": 5, "name": "tn", "type": "timestamp_ns", "required": false},
+			}},
+			"properties": map[string]string{"format-version": "3"},
+		})
+		require.Equal(t, http.StatusOK, status, "create table: %s", body)
+		got, err := tables.GetTable("arn:aws:s3tables:"+testRegion+":"+testAccountID+":bucket/"+bucketName, []string{"sales"}, "v3types")
+		require.NoError(t, err)
+		tb := putRowsTable{bucket: bucketName, namespace: "sales", name: "v3types", arn: got.TableARN}
+
+		accepted, err := putRows(client, tb.arn, []byte(`{"id":1,"u":null,"v":{"metadata":"AQAA","value":"DCo="},"g":"0101000000000000000000f03f000000000000f03f","tn":"2026-01-15T13:45:30.123456789"}`+"\n"+`{"id":2}`))
+		require.NoError(t, err)
+		assert.EqualValues(t, 2, accepted)
+
+		// the same columns in Avro: unknown left out, the variant a record
+		str := func(b []byte, s string) []byte { return append(binary.AppendVarint(b, int64(len(s))), s...) }
+		sync := []byte(randomString(16))
+		avro := binary.AppendVarint([]byte("Obj\x01"), 1)
+		avro = str(avro, "avro.schema")
+		avro = str(avro, `{"type":"record","name":"row","fields":[{"name":"id","type":"long"},`+
+			`{"name":"v","type":{"type":"record","name":"var","fields":[{"name":"metadata","type":"bytes"},{"name":"value","type":"bytes"}]}},`+
+			`{"name":"tn","type":{"type":"long","logicalType":"local-timestamp-nanos"}}]}`)
+		avro = append(binary.AppendVarint(avro, 0), sync...)
+		row := binary.AppendVarint(nil, 3)
+		row = str(row, "\x01\x00\x00")
+		row = str(row, "\x0c\x2a")
+		row = binary.AppendVarint(row, 1768484730123456789)
+		avro = binary.AppendVarint(avro, 1)
+		avro = binary.AppendVarint(avro, int64(len(row)))
+		avro = append(append(avro, row...), sync...)
+		accepted, err = putAvroRows(client, tb.arn, avro)
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, accepted)
+		assert.Equal(t, "3", tb.totalRecords(t))
+
+		for location := range tb.committedDataFiles(t, objects) {
+			reader, err := file.NewParquetReader(bytes.NewReader(readObject(t, objects, location)))
+			require.NoError(t, err)
+			for i := 0; i < reader.MetaData().Schema.NumColumns(); i++ {
+				assert.NotEqual(t, "u", reader.MetaData().Schema.Column(i).Path(), "the unknown column is in %s", location)
+			}
+			reader.Close()
+		}
+	})
+
 	t.Run("refusals", func(t *testing.T) {
 		v1 := newPutRowsTable(t, tables, bucketName, "legacy", 1)
 		_, err := putRows(client, v1.arn, rows(0, 1, 8))

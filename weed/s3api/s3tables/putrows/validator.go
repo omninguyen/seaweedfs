@@ -15,6 +15,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/parquet/variant"
 	"github.com/apache/iceberg-go"
 	"github.com/apache/iceberg-go/table"
 )
@@ -337,8 +338,14 @@ func valueBits(conv converter, v any) int64 {
 		return int64(c.bits)
 	case dateConv:
 		return 32
-	case timeConv, timestampConv:
+	case timeConv, timestampConv, timestampNsConv:
 		return 64
+	case variantConv:
+		v, _ := v.(variant.Value)
+		return 64 + 8*int64(len(v.Metadata().Bytes())+len(v.Bytes()))
+	case geoConv:
+		b, _ := v.([]byte)
+		return 32 + 8*int64(len(b))
 	case decimalConv, uuidConv:
 		return 128
 	case stringConv:

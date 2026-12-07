@@ -61,12 +61,18 @@ func compile(t iceberg.Type, depth int, column string) (converter, error) {
 	case *iceberg.StructType:
 		return compileStruct(t.FieldList, depth, column)
 	case *iceberg.ListType:
+		if containsType(t.Element, isUnknown) {
+			return nil, fmt.Errorf("column %s holds unknown in a list, which PutRows does not write", column)
+		}
 		element, err := compile(t.Element, depth+1, column+".element")
 		if err != nil {
 			return nil, err
 		}
 		return &listConv{element: element, required: t.ElementRequired}, nil
 	case *iceberg.MapType:
+		if containsType(t.ValueType, isUnknown) {
+			return nil, fmt.Errorf("column %s holds unknown in a map, which PutRows does not write", column)
+		}
 		value, err := compile(t.ValueType, depth+1, column+".value")
 		if err != nil {
 			return nil, err
@@ -78,9 +84,15 @@ func compile(t iceberg.Type, depth int, column string) (converter, error) {
 		if err != nil {
 			return nil, err
 		}
-		m := &mapConv{key: key, value: value, valueRequired: t.ValueRequired}
+		m := &mapConv{key: key, value: value, valueRequired: t.ValueRequired, geoKey: containsType(t.KeyType, isGeo)}
 		m.keyPrimitive, _ = key.(primitive)
 		return m, nil
+	case iceberg.UnknownType:
+		return unknownConv{}, nil
+	case iceberg.VariantType:
+		return variantConv{}, nil
+	case iceberg.GeometryType, iceberg.GeographyType:
+		return geoConv{}, nil
 	}
 	return compilePrimitive(t, column)
 }
@@ -95,6 +107,9 @@ func compileStruct(fields []iceberg.NestedField, depth int, column string) (*str
 		conv, err := compile(f.Type, depth+1, name)
 		if err != nil {
 			return nil, err
+		}
+		if _, ok := f.Type.(iceberg.UnknownType); ok && f.Required {
+			return nil, fmt.Errorf("column %s has type unknown and is required, which no value can fill", name)
 		}
 		col := field{nested: f, conv: conv}
 		if f.WriteDefault != nil {
@@ -242,11 +257,21 @@ type mapConv struct {
 	key, value    converter
 	keyPrimitive  primitive // nil for a struct, list or map key
 	valueRequired bool
+	geoKey        bool // a key that is or holds geometry or geography: only empty maps
 }
 
 func (m *mapConv) decode(r *rowReader, tok json.Token, column string) (any, error) {
 	if tok != json.Delim('{') {
 		return nil, r.schemaError(column, "expected an object, got %s", describe(tok))
+	}
+	if m.geoKey {
+		if r.dec.More() {
+			return nil, r.schemaError(column, errGeoKeyedMap)
+		}
+		if _, err := r.token(); err != nil {
+			return nil, err
+		}
+		return mapValue{}, nil
 	}
 	if m.keyPrimitive == nil {
 		return nil, r.schemaError(column, "PutRows does not yet write maps whose keys are structs, lists or maps in JSON")
@@ -447,6 +472,10 @@ func compilePrimitive(t iceberg.Type, column string) (primitive, error) {
 		return timestampConv{}, nil
 	case iceberg.TimestampTzType:
 		return timestampConv{zone: true}, nil
+	case iceberg.TimestampNsType:
+		return timestampNsConv{}, nil
+	case iceberg.TimestampTzNsType:
+		return timestampNsConv{zone: true}, nil
 	case iceberg.StringType:
 		return stringConv{}, nil
 	case iceberg.UUIDType:
@@ -745,7 +774,7 @@ func fieldDefault(conv converter, t iceberg.Type, raw any) (any, error) {
 	case primitive:
 		return defaultValue(c, t, raw)
 	}
-	return nil, fmt.Errorf("a list or map default, which PutRows does not write")
+	return nil, fmt.Errorf("a default of type %s, which PutRows does not write", t)
 }
 
 // defaultValue converts a primitive's write-default, as iceberg-go holds it, to

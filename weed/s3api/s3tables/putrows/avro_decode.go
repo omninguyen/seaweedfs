@@ -398,8 +398,21 @@ func compileAvroValue(ws *avroSchema, t iceberg.Type, conv converter, required b
 		case ws.kind == avroLong && ws.logical == "time-micros":
 			return avroTime(func(r *avroReader) (int64, error) { return r.long() }), nil
 		}
-	case iceberg.TimestampType, iceberg.TimestampTzType:
+	case iceberg.TimestampType, iceberg.TimestampTzType, iceberg.TimestampNsType, iceberg.TimestampTzNsType:
 		return compileAvroTimestamp(ws, t, column, mismatch)
+	case iceberg.UnknownType:
+		if ws.kind == avroNull {
+			return avroFunc(func(*avroReader, string) (any, error) { return nil, nil }), nil
+		}
+	case iceberg.VariantType:
+		return compileAvroVariant(ws, column, mismatch)
+	case iceberg.GeometryType, iceberg.GeographyType:
+		if ws.kind == avroBytes && plain {
+			return avroFunc(func(r *avroReader, _ string) (any, error) {
+				b, err := r.bytes()
+				return append([]byte{}, b...), err
+			}), nil
+		}
 	case iceberg.StringType:
 		if ws.kind == avroString && plain {
 			return avroFunc(func(r *avroReader, _ string) (any, error) { return r.text() }), nil
@@ -552,26 +565,44 @@ func compileAvroTimestamp(ws *avroSchema, t iceberg.Type, column string, mismatc
 	default:
 		return nil, mismatch()
 	}
-	_, zoned := t.(iceberg.TimestampTzType)
+	var zoned, nanos bool
+	switch t.(type) {
+	case iceberg.TimestampTzType:
+		zoned = true
+	case iceberg.TimestampNsType:
+		nanos = true
+	case iceberg.TimestampTzNsType:
+		zoned, nanos = true, true
+	}
 	switch {
-	case unit == "nanos":
+	case unit == "nanos" && !nanos:
 		return nil, fmt.Errorf("column %s holds microseconds, and nanosecond values would lose precision", column)
 	case instant && !zoned:
 		return nil, fmt.Errorf("column %s has no time zone, and the writer schema has an instant (%s): use a zone-less timestamp", column, ws)
 	case !instant && zoned:
 		return nil, fmt.Errorf("column %s has a time zone, and the writer schema has a zone-less timestamp (%s): use an instant", column, ws)
 	}
-	millis := unit == "millis"
+	// the factor from the writer's unit to the column's
+	factor, columnUnit := int64(1), "microseconds"
+	switch {
+	case nanos && unit == "millis":
+		factor = 1_000_000
+	case nanos && unit == "micros", !nanos && unit == "millis":
+		factor = 1000
+	}
+	if nanos {
+		columnUnit = "nanoseconds, 1677-09-21 to 2262-04-11"
+	}
 	return avroFunc(func(r *avroReader, column string) (any, error) {
 		v, err := r.long()
 		if err != nil {
 			return nil, err
 		}
-		if millis {
-			if v > math.MaxInt64/1000 || v < math.MinInt64/1000 {
-				return nil, r.schemaError(column, "%d milliseconds is out of the range of microseconds", v)
+		if factor > 1 {
+			if v > math.MaxInt64/factor || v < math.MinInt64/factor {
+				return nil, r.schemaError(column, "%d %s is out of the range of %s", v, unit, columnUnit)
 			}
-			v *= 1000
+			v *= factor
 		}
 		return arrow.Timestamp(v), nil
 	}), nil
@@ -656,7 +687,7 @@ func compileAvroMap(ws *avroSchema, t *iceberg.MapType, mc *mapConv, column stri
 		if err != nil {
 			return nil, err
 		}
-		return avroMapDecoder(nil, value, 1+avroMinSize(ws.values, map[*avroSchema]bool{})), nil
+		return avroMapDecoder(nil, value, 1+avroMinSize(ws.values, map[*avroSchema]bool{}), false), nil
 	}
 	if ws.kind != avroArray || ws.logical != "map" {
 		return nil, mismatch()
@@ -675,7 +706,7 @@ func compileAvroMap(ws *avroSchema, t *iceberg.MapType, mc *mapConv, column stri
 	if err != nil {
 		return nil, err
 	}
-	return avroMapDecoder(key, value, avroMinSize(entry, map[*avroSchema]bool{})), nil
+	return avroMapDecoder(key, value, avroMinSize(entry, map[*avroSchema]bool{}), mc.geoKey), nil
 }
 
 func mapValuesOf(ws *avroSchema) *avroSchema {
@@ -691,7 +722,7 @@ func mapValuesOf(ws *avroSchema) *avroSchema {
 // avroMapDecoder reads map blocks, whose entries take at least entrySize
 // bytes; a nil key decoder reads Avro map keys, the strings that start each
 // entry.
-func avroMapDecoder(key, value avroDecoder, entrySize int) avroDecoder {
+func avroMapDecoder(key, value avroDecoder, entrySize int, geoKey bool) avroDecoder {
 	return avroFunc(func(r *avroReader, column string) (any, error) {
 		var mv mapValue
 		seen := map[any]bool{}
@@ -702,6 +733,9 @@ func avroMapDecoder(key, value avroDecoder, entrySize int) avroDecoder {
 			}
 			if n == 0 {
 				return mv, nil
+			}
+			if geoKey {
+				return nil, r.schemaError(column, errGeoKeyedMap)
 			}
 			if err := r.claim(n, entrySize); err != nil {
 				return nil, err
@@ -731,4 +765,43 @@ func avroMapDecoder(key, value avroDecoder, entrySize int) avroDecoder {
 			}
 		}
 	})
+}
+
+// compileAvroVariant reads a variant from a record of two bytes fields,
+// metadata and value, neither with a logical type: the unshredded Parquet
+// variant encoding. The record may carry "logicalType": "variant".
+func compileAvroVariant(ws *avroSchema, column string, mismatch func() error) (avroDecoder, error) {
+	if ws.kind != avroRecord || ws.logical != "" && ws.logical != "variant" {
+		return nil, mismatch()
+	}
+	metadataAt, valueAt := -1, -1
+	for i, f := range ws.fields {
+		if f.typ.kind != avroBytes || f.typ.logical != "" {
+			return nil, fmt.Errorf("column %s: the fields of a variant record are bytes with no logical type, and %s is %s", column, f.name, f.typ)
+		}
+		switch f.name {
+		case "metadata":
+			metadataAt = i
+		case "value":
+			valueAt = i
+		}
+	}
+	if len(ws.fields) != 2 || metadataAt < 0 || valueAt < 0 {
+		return nil, fmt.Errorf("column %s: a variant record has two bytes fields, metadata and value", column)
+	}
+	return avroFunc(func(r *avroReader, column string) (any, error) {
+		var parts [2][]byte
+		for i := range parts {
+			b, err := r.bytes()
+			if err != nil {
+				return nil, err
+			}
+			parts[i] = b
+		}
+		v, err := newVariant(parts[metadataAt], parts[valueAt])
+		if err != nil {
+			return nil, r.schemaError(column, "%v", err)
+		}
+		return v, nil
+	}), nil
 }

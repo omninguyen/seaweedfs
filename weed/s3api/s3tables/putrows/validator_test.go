@@ -417,10 +417,12 @@ func TestNewValidatorRefusesTables(t *testing.T) {
 		fields, reason string
 		partition      []iceberg.PartitionField
 	}{
-		"variant column":             {`{"id":1,"name":"v","type":"variant","required":false}`, "does not write", nil},
-		"unknown column":             {`{"id":1,"name":"v","type":"unknown","required":false}`, "does not write", nil},
-		"timestamp_ns column":        {`{"id":1,"name":"v","type":"timestamp_ns","required":false}`, "does not write", nil},
-		"geometry column":            {`{"id":1,"name":"v","type":"geometry","required":false}`, "does not write", nil},
+		"required unknown":       {`{"id":1,"name":"u","type":"unknown","required":true}`, "no value can fill", nil},
+		"unknown in a list":      {`{"id":1,"name":"l","type":{"type":"list","element-id":2,"element":"unknown","element-required":false},"required":false}`, "unknown in a list", nil},
+		"unknown in a map value": {`{"id":1,"name":"m","type":{"type":"map","key-id":2,"key":"int","value-id":3,"value":{"type":"struct","fields":[{"id":4,"name":"u","type":"unknown","required":false}]},"value-required":false},"required":false}`, "unknown in a map", nil},
+		"variant map key":        {`{"id":1,"name":"m","type":{"type":"map","key-id":2,"key":"variant","value-id":3,"value":"int","value-required":false},"required":false}`, "variant", nil},
+		"identity of a geometry": {`{"id":1,"name":"g","type":"geometry","required":false}`, "cannot apply",
+			[]iceberg.PartitionField{{SourceIDs: []int{1}, FieldID: 1000, Name: "g", Transform: iceberg.IdentityTransform{}}}},
 		"fixed(0) map key":           {`{"id":1,"name":"m","type":{"type":"map","key-id":2,"key":"fixed[0]","value-id":3,"value":"int","value-required":false},"required":false}`, "fixed(0)", nil},
 		"unknown inside a key":       {`{"id":1,"name":"m","type":{"type":"map","key-id":2,"key":{"type":"struct","fields":[{"id":4,"name":"u","type":"unknown","required":false}]},"value-id":3,"value":"int","value-required":false},"required":false}`, "m.key.u", nil},
 		"too deep":                   {`{"id":1,"name":"v","type":` + deep + `,"required":false}`, "deeper than", nil},
