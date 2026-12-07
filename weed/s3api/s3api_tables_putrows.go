@@ -34,10 +34,18 @@ const (
 	// fall in: each is a data file written within the request.
 	putRowsMaxPartitions = 1_000
 	putRowsMaxTableARN   = 2048
-	// putRowsMemoryFactor is how many times its decoded payload a request
-	// holds at its peak: the Arrow records, and a Parquet file written from
-	// them. It is an estimate until a benchmark settles it.
-	putRowsMemoryFactor = 3
+	// putRowsBaseCharge and putRowsMemoryFactor are the memory a request
+	// holds live at its peak beside its body: a part of its own (the Parquet
+	// writer and its codec) and a part that grows with the data decoded from
+	// the payload (the Arrow records, then each data file). They cover what
+	// BenchmarkPutRowsMemory in weed/s3api/s3tables/putrows measured with the
+	// collector running continuously, about 20 to 50 MiB plus 0.7 to 3.3
+	// times the payload, strings costing the most: at most 59 MiB for an
+	// 8 MiB payload and 189 MiB for a 48 MiB one. With the default GOGC the
+	// heap also carries garbage, up to twice that, which the upload budget
+	// leaves out for uploads too.
+	putRowsBaseCharge   = 32 << 20
+	putRowsMemoryFactor = 4
 )
 
 // The error codes PutRows answers with, as AWS names them.
@@ -153,9 +161,10 @@ func (s3a *S3ApiServer) admitPutRows(f http.HandlerFunc) http.HandlerFunc {
 }
 
 // putRowsCharge is the memory a PutRows request may hold: its body, which
-// checking the signature may read whole, and putRowsMemoryFactor times the
-// data decoded from it, which a gzip body unzips to up to the limit whatever
-// its own length. Like an upload's, the charge is capped at half the budget.
+// checking the signature may read whole, putRowsBaseCharge, and
+// putRowsMemoryFactor times the data decoded from the body, which a gzip
+// body unzips to up to the limit whatever its own length. Like an upload's,
+// the charge is capped at half the budget.
 func putRowsCharge(r *http.Request, limit int64) int64 {
 	body := r.ContentLength
 	if body < 0 || body > putRowsMaxPayload {
@@ -165,7 +174,7 @@ func putRowsCharge(r *http.Request, limit int64) int64 {
 	if isGzipEncoded(r) {
 		decoded = putRowsMaxPayload
 	}
-	charge := body + putRowsMemoryFactor*decoded
+	charge := body + putRowsBaseCharge + putRowsMemoryFactor*decoded
 	if limit > 0 {
 		charge = min(charge, max(limit/2, 1))
 	}

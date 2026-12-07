@@ -353,12 +353,13 @@ func TestPutRowsCharge(t *testing.T) {
 		limit int64
 		want  int64
 	}{
-		{request(1000, ""), 0, 4000},
-		{request(1000, "gzip"), 0, 1000 + 3*putRowsMaxPayload},
-		{request(-1, ""), 0, 4 * putRowsMaxPayload},
-		{request(1<<30, ""), 0, 4 * putRowsMaxPayload},
+		{request(1000, ""), 0, putRowsBaseCharge + 5000},
+		{request(1000, "gzip"), 0, putRowsBaseCharge + 1000 + 4*putRowsMaxPayload},
+		{request(-1, ""), 0, putRowsBaseCharge + 5*putRowsMaxPayload},
+		{request(1<<30, ""), 0, putRowsBaseCharge + 5*putRowsMaxPayload},
 		{request(1000, ""), 6000, 3000},
-		{request(0, ""), 0, 1},
+		{request(0, ""), 0, putRowsBaseCharge},
+		{request(0, ""), 1, 1},
 	} {
 		if got := putRowsCharge(tc.r, tc.limit); got != tc.want {
 			t.Errorf("charge of %d bytes %q under %d: %d, want %d", tc.r.ContentLength, tc.r.Header.Get("Content-Encoding"), tc.limit, got, tc.want)
