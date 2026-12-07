@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -647,18 +648,25 @@ func TestReadReleasesOnError(t *testing.T) {
 // A default a schema built in code holds as a Go int becomes an int only
 // when it fits one.
 func TestTypedIntDefaults(t *testing.T) {
-	for _, tc := range []struct {
+	type intCase struct {
 		typ  iceberg.Type
 		raw  any
 		want any
-	}{
+	}
+	cases := []intCase{
 		{iceberg.PrimitiveTypes.Int32, 7, int32(7)},
 		{iceberg.PrimitiveTypes.Int32, math.MinInt32, int32(math.MinInt32)},
-		{iceberg.PrimitiveTypes.Int32, math.MaxInt32 + 1, nil},
-		{iceberg.PrimitiveTypes.Int32, math.MinInt32 - 1, nil},
-		{iceberg.PrimitiveTypes.Int64, math.MaxInt32 + 1, int64(math.MaxInt32 + 1)},
 		{iceberg.PrimitiveTypes.Int32, int64(7), nil},
-	} {
+	}
+	if strconv.IntSize == 64 {
+		// an int beyond an int32 exists only where int has 64 bits
+		above, below := int64(math.MaxInt32)+1, int64(math.MinInt32)-1
+		cases = append(cases,
+			intCase{iceberg.PrimitiveTypes.Int32, int(above), nil},
+			intCase{iceberg.PrimitiveTypes.Int32, int(below), nil},
+			intCase{iceberg.PrimitiveTypes.Int64, int(above), above})
+	}
+	for _, tc := range cases {
 		got, err := typedDefault(tc.typ, tc.raw)
 		if tc.want == nil {
 			if err == nil {
