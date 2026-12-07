@@ -180,6 +180,8 @@ func (s3a *S3ApiServer) registerS3TablesRoutes(router *mux.Router) {
 	router.Methods(http.MethodGet).Path("/get-table").MatcherFunc(serviceMatcher).
 		HandlerFunc(track(s3a.authenticateS3Tables(s3TablesApi.handleRestOperation("GetTable", buildGetTableRequest)), "S3Tables-GetTable"))
 
+	s3a.registerPutRowsRoute(router, serviceMatcher, s3TablesApi)
+
 	// Every S3 Tables operation this gateway serves has a route above. A request
 	// signed for s3tables that none of them took is answered here: the /{bucket}
 	// routers registered later would run it as an S3 request on a bucket named
