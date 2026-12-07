@@ -859,3 +859,46 @@ func TestReadBoundsRowValues(t *testing.T) {
 		t.Fatalf("rows each within the limit: %v", err)
 	}
 }
+
+// Records that outgrow what the caller holds memory for ask it to hold
+// more, a step ahead, and stop at its refusal.
+func TestReadGrowsTheCharge(t *testing.T) {
+	v := validatorOf(t, manyDecimalColumns(100)) // 1,600 bytes a row at least
+	rows := strings.TrimSuffix(strings.Repeat("{}\n", 10_000), "\n")
+	var asked []int64
+	limits := Limits{MaxBytes: 50 << 20, Charged: 1 << 20, Grow: func(size int64) error {
+		asked = append(asked, size)
+		return nil
+	}}
+	if _, err := read(t, v, rows, limits); err != nil {
+		t.Fatal(err)
+	}
+	// 16 MB of records: asked once past 1 MiB, then each step, a row in
+	held := int64(1 << 20)
+	for _, size := range asked {
+		if size <= held+GrowStep || size > held+GrowStep+1600 {
+			t.Fatalf("asked for %v, holding %d before %d", asked, held, size)
+		}
+		held = size
+	}
+	if held < 16_000_000 || held-GrowStep > 16_000_000 {
+		t.Fatalf("asked for %v, for 16,000,000 bytes of records", asked)
+	}
+
+	refused := errors.New("no room")
+	limits.Grow = func(size int64) error { return refused }
+	if _, err := read(t, v, rows, limits); !errors.Is(err, refused) {
+		t.Fatalf("got %v, want the refusal", err)
+	}
+
+	limits = Limits{MaxBytes: 3 << 20, Charged: 1 << 20, Grow: func(size int64) error {
+		if size > 3<<20 {
+			t.Errorf("asked for %d, past MaxBytes", size)
+		}
+		return nil
+	}}
+	var le *LimitError
+	if _, err := read(t, v, rows, limits); !errors.As(err, &le) {
+		t.Fatalf("got %v, want MaxBytes", err)
+	}
+}

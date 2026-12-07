@@ -13,6 +13,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/iceberg-go/table"
@@ -23,6 +25,7 @@ import (
 	"github.com/seaweedfs/seaweedfs/weed/s3api/s3_constants"
 	"github.com/seaweedfs/seaweedfs/weed/s3api/s3tables"
 	"github.com/seaweedfs/seaweedfs/weed/s3api/s3tables/putrows"
+	"github.com/seaweedfs/seaweedfs/weed/util"
 )
 
 const (
@@ -136,28 +139,141 @@ func withPutRowsBodyLimit(f http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// admitPutRows holds a request until the memory it can use fits the
-// gateway's in-flight upload budget (-concurrentUploadLimitMB), and refuses it
-// with TooManyRequestsException when it does not fit in time.
+// putRowsDefaultBudget is the memory PutRows requests share when the gateway
+// sets no upload budget (-concurrentUploadLimitMB, -concurrentFileUploadLimit):
+// unlike an upload, which streams, a PutRows request holds what it reads.
+const putRowsDefaultBudget = 1 << 30
+
+// errPutRowsBusy is a request the gateway has no memory for.
+var errPutRowsBusy = errors.New("the gateway is busy, retry the request")
+
+// admitPutRows holds a request until the memory it can use fits the budget,
+// and refuses it with TooManyRequestsException when it does not fit in time.
+// The budget is the gateway's in-flight upload budget when it has one, else
+// putRowsDefaultBudget of PutRows' own.
 func (s3a *S3ApiServer) admitPutRows(f http.HandlerFunc) http.HandlerFunc {
+	return s3a.newPutRowsAdmission().admit(f)
+}
+
+// putRowsAdmission admits PutRows requests against a memory budget.
+type putRowsAdmission struct {
+	cb      *CircuitBreaker // the upload budget, or nil for own
+	own     *putRowsLimiter
+	limit   int64 // the budget's bytes, 0 for no limit
+	timeout time.Duration
+}
+
+func (s3a *S3ApiServer) newPutRowsAdmission() *putRowsAdmission {
+	a := &putRowsAdmission{timeout: s3a.option.InflightUploadDataTimeout}
+	if s3a.cb != nil && (s3a.option.ConcurrentUploadLimit != 0 || s3a.option.ConcurrentFileUploadLimit != 0) {
+		a.cb, a.limit = s3a.cb, s3a.option.ConcurrentUploadLimit
+	} else {
+		a.limit = putRowsDefaultBudget
+		a.own = &putRowsLimiter{cond: sync.NewCond(&sync.Mutex{}), limit: a.limit}
+	}
+	return a
+}
+
+func (a *putRowsAdmission) admit(f http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s3a.cb == nil || (s3a.option.ConcurrentUploadLimit == 0 && s3a.option.ConcurrentFileUploadLimit == 0) {
-			f(w, r)
-			return
+		charge := putRowsCharge(r, a.limit)
+		var err error
+		if a.cb != nil {
+			err = a.cb.reserveUploadSlot(r.Context(), charge)
+		} else {
+			err = a.own.reserve(r.Context(), a.timeout, charge)
 		}
-		charge := putRowsCharge(r, s3a.option.ConcurrentUploadLimit)
-		if err := s3a.cb.reserveUploadSlot(r.Context(), charge); err != nil {
+		if err != nil {
 			// Refused without reading the body, as an upload is.
 			if r.ProtoMajor == 1 {
 				w.Header().Set("Connection", "close")
 			}
-			glog.V(1).Infof("PutRows from %s: no room for %d bytes within %v: %v", r.RemoteAddr, charge, s3a.option.InflightUploadDataTimeout, err)
-			writePutRowsError(w, &putRowsError{http.StatusTooManyRequests, putRowsTooMany, "the gateway is busy, retry the request"})
+			glog.V(1).Infof("PutRows from %s: no room for %d bytes within %v: %v", r.RemoteAddr, charge, a.timeout, err)
+			writePutRowsError(w, &putRowsError{http.StatusTooManyRequests, putRowsTooMany, errPutRowsBusy.Error()})
 			return
 		}
-		defer s3a.cb.releaseUploadSlot(charge)
-		f(w, r)
+		held := &putRowsReservation{admission: a, ctx: r.Context(), held: charge, decoded: putRowsDecodedCharge(r)}
+		defer func() {
+			if a.cb != nil {
+				a.cb.releaseUploadSlot(charge)
+				a.cb.releaseUploadBytes(held.held - charge)
+			} else {
+				a.own.release(held.held)
+			}
+		}()
+		f(w, r.WithContext(context.WithValue(r.Context(), putRowsReservationKey{}, held)))
 	}
+}
+
+// putRowsReservation is the memory an admitted request holds of the budget,
+// for decoded bytes of data, which grows as the request's records outgrow
+// it. It is the request's own, not shared between goroutines.
+type putRowsReservation struct {
+	admission *putRowsAdmission
+	ctx       context.Context
+	held      int64
+	decoded   int64
+}
+
+type putRowsReservationKey struct{}
+
+func putRowsReservationOf(ctx context.Context) *putRowsReservation {
+	held, _ := ctx.Value(putRowsReservationKey{}).(*putRowsReservation)
+	return held
+}
+
+// growTo holds memory for records of size bytes, putRowsMemoryFactor times
+// what they add to the data decoded, as far as half the budget, the most a
+// request is charged.
+func (h *putRowsReservation) growTo(size int64) error {
+	if size <= h.decoded {
+		return nil
+	}
+	extra := putRowsMemoryFactor * (size - h.decoded)
+	if limit := h.admission.limit; limit > 0 {
+		extra = min(extra, max(limit/2, 1)-h.held)
+	}
+	h.decoded = size
+	if extra <= 0 {
+		return nil
+	}
+	var err error
+	if a := h.admission; a.cb != nil {
+		err = a.cb.reserveUploadBytes(h.ctx, extra)
+	} else {
+		err = a.own.reserve(h.ctx, a.timeout, extra)
+	}
+	if err != nil {
+		glog.V(1).Infof("PutRows: no room for %d more bytes within %v: %v", extra, h.admission.timeout, err)
+		return errPutRowsBusy
+	}
+	h.held += extra
+	return nil
+}
+
+// putRowsLimiter is a memory budget of PutRows' own.
+type putRowsLimiter struct {
+	cond     *sync.Cond
+	inFlight int64
+	limit    int64
+}
+
+// reserve takes n bytes, waiting up to timeout, when positive, for room.
+func (l *putRowsLimiter) reserve(ctx context.Context, timeout time.Duration, n int64) error {
+	l.cond.L.Lock()
+	defer l.cond.L.Unlock()
+	if err := util.WaitUntil(ctx, l.cond, timeout, func() bool { return util.UploadAdmits(l.inFlight, n, l.limit) }); err != nil {
+		return err
+	}
+	l.inFlight += n
+	return nil
+}
+
+func (l *putRowsLimiter) release(n int64) {
+	l.cond.L.Lock()
+	defer l.cond.L.Unlock()
+	l.inFlight -= n
+	l.cond.Broadcast()
 }
 
 // putRowsCharge is the memory a PutRows request may hold: its body, which
@@ -170,15 +286,22 @@ func putRowsCharge(r *http.Request, limit int64) int64 {
 	if body < 0 || body > putRowsMaxPayload {
 		body = putRowsMaxPayload
 	}
-	decoded := body
-	if isGzipEncoded(r) {
-		decoded = putRowsMaxPayload
-	}
-	charge := body + putRowsBaseCharge + putRowsMemoryFactor*decoded
+	charge := body + putRowsBaseCharge + putRowsMemoryFactor*putRowsDecodedCharge(r)
 	if limit > 0 {
 		charge = min(charge, max(limit/2, 1))
 	}
 	return max(charge, 1)
+}
+
+// putRowsDecodedCharge is the data decoded from the body that the charge
+// covers at first: the body's length, or the limit for a body that can
+// inflate to it. Records that outgrow it grow the charge (growTo).
+func putRowsDecodedCharge(r *http.Request) int64 {
+	body := r.ContentLength
+	if body < 0 || body > putRowsMaxPayload || isGzipEncoded(r) {
+		return putRowsMaxPayload
+	}
+	return body
 }
 
 func isGzipEncoded(r *http.Request) bool {
@@ -356,7 +479,11 @@ func (h *putRowsHandler) readRows(r *http.Request, validator *putrows.Validator,
 		payload = &cappedReader{r: zr, left: h.maxPayload, err: errUnzippedTooLarge}
 	}
 
-	batches, err := validator.Read(payload, memory.DefaultAllocator, h.limits)
+	limits := h.limits
+	if held := putRowsReservationOf(r.Context()); held != nil {
+		limits.Charged, limits.Grow = held.decoded, held.growTo
+	}
+	batches, err := validator.Read(payload, memory.DefaultAllocator, limits)
 	if err != nil {
 		return nil, h.bodyError(body, sum, expected, err)
 	}
@@ -397,6 +524,8 @@ func (h *putRowsHandler) bodyError(body io.Reader, sum hash.Hash, expected []byt
 		return &putRowsError{http.StatusBadRequest, putRowsBadRow, schemaErr.Error()}
 	case errors.As(readErr, &formatErr), errors.As(readErr, &limitErr), errors.Is(readErr, errUnzippedTooLarge):
 		return badPutRows("%v", readErr)
+	case errors.Is(readErr, errPutRowsBusy):
+		return &putRowsError{http.StatusTooManyRequests, putRowsTooMany, readErr.Error()}
 	case errors.Is(readErr, gzip.ErrHeader), errors.Is(readErr, gzip.ErrChecksum), errors.As(readErr, &corrupt), errors.Is(readErr, io.ErrUnexpectedEOF):
 		return badPutRows("the body is not valid gzip: %v", readErr)
 	}

@@ -434,3 +434,96 @@ func TestPutRowsBodyLimitForSignature(t *testing.T) {
 		t.Fatalf("limit %d, want %d", limit, putRowsMaxPayload)
 	}
 }
+
+// With no upload budget set, PutRows requests share a budget of their own.
+func TestPutRowsDefaultBudget(t *testing.T) {
+	s3a := setupRoutingTestServer(t)
+	s3a.option.ConcurrentUploadLimit, s3a.option.ConcurrentFileUploadLimit = 0, 0
+	s3a.option.InflightUploadDataTimeout = 50 * time.Millisecond
+	a := s3a.newPutRowsAdmission()
+	if a.cb != nil || a.own == nil || a.limit != putRowsDefaultBudget {
+		t.Fatalf("admission %+v, want a budget of %d of its own", a, putRowsDefaultBudget)
+	}
+
+	a.own.inFlight = putRowsDefaultBudget
+	reached := false
+	w := httptest.NewRecorder()
+	a.admit(func(http.ResponseWriter, *http.Request) { reached = true })(w, putRowsRequest([]byte(threeRows), nil))
+	if reached || w.Code != http.StatusTooManyRequests || !strings.Contains(w.Body.String(), putRowsTooMany) {
+		t.Fatalf("reached %v, %d %s; want 429 %s", reached, w.Code, w.Body.String(), putRowsTooMany)
+	}
+
+	a.own.inFlight = 0
+	w = httptest.NewRecorder()
+	a.admit(func(w http.ResponseWriter, r *http.Request) {
+		reached = true
+		if a.own.inFlight == 0 || putRowsReservationOf(r.Context()) == nil {
+			t.Error("nothing reserved while the request runs")
+		}
+	})(w, putRowsRequest([]byte(threeRows), nil))
+	if !reached || a.own.inFlight != 0 {
+		t.Fatalf("reached %v, %d bytes still reserved; want the reservation released", reached, a.own.inFlight)
+	}
+}
+
+// Records that outgrow what a request was charged hold more of the budget,
+// putRowsMemoryFactor times what they add, as far as half the budget.
+func TestPutRowsGrowsItsCharge(t *testing.T) {
+	const limit = 100 << 20
+	for name, a := range map[string]*putRowsAdmission{
+		"own budget": {own: &putRowsLimiter{cond: sync.NewCond(new(sync.Mutex)), limit: limit}, limit: limit, timeout: 50 * time.Millisecond},
+		"upload budget": func() *putRowsAdmission {
+			s3a := setupRoutingTestServer(t)
+			s3a.option.ConcurrentUploadLimit = limit
+			s3a.option.InflightUploadDataTimeout = 50 * time.Millisecond
+			s3a.cb = &CircuitBreaker{s3a: s3a}
+			s3a.inFlightDataLimitCond = sync.NewCond(new(sync.Mutex))
+			return s3a.newPutRowsAdmission()
+		}(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			inFlight := func() int64 {
+				if a.cb != nil {
+					return a.cb.s3a.inFlightDataSize.Load()
+				}
+				return a.own.inFlight
+			}
+			w := httptest.NewRecorder()
+			a.admit(func(w http.ResponseWriter, r *http.Request) {
+				held := putRowsReservationOf(r.Context())
+				charged := held.held
+				if err := held.growTo(held.decoded + (1 << 20)); err != nil {
+					t.Fatal(err)
+				}
+				if held.held != charged+putRowsMemoryFactor<<20 || inFlight() != held.held {
+					t.Errorf("held %d, %d in flight after growing by 1 MiB from %d", held.held, inFlight(), charged)
+				}
+				if err := held.growTo(putRowsMaxPayload); err != nil {
+					t.Fatal(err)
+				}
+				if held.held != limit/2 {
+					t.Errorf("held %d, want at most half the budget, %d", held.held, limit/2)
+				}
+			})(w, putRowsRequest([]byte(threeRows), nil))
+			if inFlight() != 0 {
+				t.Fatalf("%d bytes still reserved after the request", inFlight())
+			}
+		})
+	}
+}
+
+// A request whose records need more memory than the budget has room for is
+// answered TooManyRequestsException.
+func TestPutRowsRefusedMoreMemory(t *testing.T) {
+	h, filer := putRowsTestTable(t, "2")
+	a := &putRowsAdmission{own: &putRowsLimiter{cond: sync.NewCond(new(sync.Mutex)), limit: 1 << 20, inFlight: 1 << 20}, limit: 1 << 20, timeout: 20 * time.Millisecond}
+	r := ownerRequest(putRowsRequest([]byte(threeRows), nil))
+	r = r.WithContext(context.WithValue(r.Context(), putRowsReservationKey{}, &putRowsReservation{admission: a, ctx: r.Context()}))
+	status, code, message := serve(h, r)
+	if status != http.StatusTooManyRequests || code != putRowsTooMany {
+		t.Fatalf("%d %s %q, want 429 %s", status, code, message, putRowsTooMany)
+	}
+	if head := loadEvents(t, filer).CurrentSnapshot(); head != nil {
+		t.Fatalf("snapshot %d committed by a refused request", head.SnapshotID)
+	}
+}

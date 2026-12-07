@@ -57,7 +57,17 @@ type Limits struct {
 	MaxRows       int
 	MaxPartitions int   // distinct partitions the rows fall in
 	MaxBytes      int64 // the data decoded from the rows: the records' buffers
+
+	// Grow, when set, is told each size the records reach past Charged, the
+	// size the caller already holds memory for, a step of GrowStep ahead
+	// and at most MaxBytes: few bytes of payload can fill many columns. Its
+	// error, a refusal to hold more, stops the read and comes back as it is.
+	Charged int64
+	Grow    func(size int64) error
 }
+
+// GrowStep is how far ahead of the records Limits.Grow is asked to hold.
+const GrowStep = 4 << 20
 
 // Batch is the rows of one partition, in the order the payload holds them.
 // Partition has the values of the partition spec's fields by field id, nil
@@ -214,9 +224,11 @@ func (v *Validator) collect(mem memory.Allocator, limits Limits, rows func(add f
 	var batches []*pending
 	byKey := map[string]*pending{}
 	// the bits the rows add to the records at least, to stop rows whose
-	// records outgrow MaxBytes before they are all held: a few bytes of
-	// payload can fill many columns with nulls or defaults
+	// records outgrow MaxBytes, or what the caller holds memory for, before
+	// they are all held: a few bytes of payload can fill many columns with
+	// nulls or defaults
 	var bits int64
+	charged := limits.Charged
 	release := func() {
 		for _, b := range batches {
 			b.builder.Release()
@@ -227,10 +239,21 @@ func (v *Validator) collect(mem memory.Allocator, limits Limits, rows func(add f
 		if limits.MaxRows > 0 && row > limits.MaxRows {
 			return &LimitError{Reason: fmt.Sprintf("the payload has more than %d rows", limits.MaxRows)}
 		}
-		if limits.MaxBytes > 0 {
-			if bits += valueBits(v.root, values); bits/8 > limits.MaxBytes {
-				return &LimitError{Reason: fmt.Sprintf("the data decoded from the payload is larger than %d bytes", limits.MaxBytes)}
+		if limits.MaxBytes > 0 || limits.Grow != nil {
+			bits += valueBits(v.root, values)
+		}
+		if limits.MaxBytes > 0 && bits/8 > limits.MaxBytes {
+			return &LimitError{Reason: fmt.Sprintf("the data decoded from the payload is larger than %d bytes", limits.MaxBytes)}
+		}
+		if limits.Grow != nil && bits/8 > charged {
+			next := bits/8 + GrowStep
+			if limits.MaxBytes > 0 {
+				next = min(next, limits.MaxBytes)
 			}
+			if err := limits.Grow(next); err != nil {
+				return err
+			}
+			charged = next
 		}
 		partition, key := v.partitionOf(values)
 		b := byKey[key]

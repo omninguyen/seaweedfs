@@ -192,6 +192,33 @@ func (cb *CircuitBreaker) releaseUploadSlot(charged int64) {
 	cb.s3a.inFlightDataLimitCond.Broadcast()
 }
 
+// reserveUploadBytes reserves charged more bytes for an upload that holds a
+// slot already, waiting as reserveUploadSlot does. The caller releases
+// exactly charged with releaseUploadBytes.
+func (cb *CircuitBreaker) reserveUploadBytes(ctx context.Context, charged int64) error {
+	s3a := cb.s3a
+	s3a.inFlightDataLimitCond.L.Lock()
+	defer s3a.inFlightDataLimitCond.L.Unlock()
+	err := util.WaitUntil(ctx, s3a.inFlightDataLimitCond, s3a.option.InflightUploadDataTimeout, func() bool {
+		return util.UploadAdmits(s3a.inFlightDataSize.Load(), charged, s3a.option.ConcurrentUploadLimit)
+	})
+	if err != nil {
+		return err
+	}
+	stats.S3InFlightUploadBytesGauge.Set(float64(s3a.inFlightDataSize.Add(charged)))
+	return nil
+}
+
+func (cb *CircuitBreaker) releaseUploadBytes(charged int64) {
+	if charged == 0 {
+		return
+	}
+	cb.s3a.inFlightDataLimitCond.L.Lock()
+	defer cb.s3a.inFlightDataLimitCond.L.Unlock()
+	stats.S3InFlightUploadBytesGauge.Set(float64(cb.s3a.inFlightDataSize.Add(-charged)))
+	cb.s3a.inFlightDataLimitCond.Broadcast()
+}
+
 // reserveUploadSlot reserves charged bytes and one upload slot, waiting up to
 // the in-flight upload timeout for room, or returns why it could not: ctx's
 // error, or the wait's timeout. The caller releases exactly charged.
