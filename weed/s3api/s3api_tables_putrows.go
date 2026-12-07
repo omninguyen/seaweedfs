@@ -39,9 +39,9 @@ const (
 	// writer and its codec) and a part that grows with the data decoded from
 	// the payload (the Arrow records, then each data file). They cover what
 	// BenchmarkPutRowsMemory in weed/s3api/s3tables/putrows measured with the
-	// collector running continuously: for JSON about 20 to 50 MiB plus 0.7 to
-	// 3.3 times the payload, strings costing the most, at most 59 MiB for an
-	// 8 MiB payload and 189 MiB for a 48 MiB one; for Avro, whose binary
+	// collector running continuously: for JSON about 16 to 52 MiB plus 0.3 to
+	// 3.2 times the payload, strings costing the most, at most 60 MiB for an
+	// 8 MiB payload and 185 MiB for a 48 MiB one; for Avro, whose binary
 	// values are denser, about 14 to 50 MiB plus 2.7 to 3.9 times the data
 	// decoded, at most 77 MiB for 8 MiB and 230 MiB for 48 MiB, about
 	// 238 MiB at the limit. With the default GOGC the heap also carries
