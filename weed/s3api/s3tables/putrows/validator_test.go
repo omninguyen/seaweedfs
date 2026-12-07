@@ -71,7 +71,7 @@ func wantSchemaError(t *testing.T, err error, row int, column, reason string) {
 const idColumn = `{"id":1,"name":"id","type":"long","required":false}`
 
 func TestReadFraming(t *testing.T) {
-	v := validatorOf(t, idColumn)
+	v := validatorOf(t, idColumn+`,{"id":2,"name":"s","type":"string","required":false}`)
 	for name, tc := range map[string]struct {
 		payload string
 		row     int
@@ -89,6 +89,7 @@ func TestReadFraming(t *testing.T) {
 		"array":                     {"[1]", 1, "not a JSON object"},
 		"scalar":                    {"1", 1, "not a JSON object"},
 		"two objects on a line":     {"{\"id\":1}{\"id\":2}", 1, "more than one JSON value"},
+		"a brace too many":          {"{\"id\":1}}", 1, "invalid JSON after the row's object"},
 		"trailing comma":            {"{\"id\":1,}", 1, "invalid JSON"},
 		"single quotes":             {"{'id':1}", 1, "invalid JSON"},
 		"comment":                   {"{\"id\":1/*one*/}", 1, "invalid JSON"},
@@ -108,7 +109,7 @@ func TestReadFraming(t *testing.T) {
 		"one row":                   `{"id":1}`,
 		"one line feed at the end":  "{\"id\":1}\n{\"id\":2}\n",
 		"whitespace between tokens": "{ \"id\" :\t1 }",
-		"escaped line feed":         `{"id":1}`,
+		"escaped line feed":         `{"id":1,"s":"a\nb"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := read(t, v, payload, Limits{}); err != nil {
@@ -433,6 +434,13 @@ func TestNewValidatorRefusesTables(t *testing.T) {
 			[]iceberg.PartitionField{{SourceIDs: []int{1}, FieldID: 1000, Name: "x_bucket", Transform: iceberg.BucketTransform{NumBuckets: 4}}}},
 		"unknown transform": {`{"id":1,"name":"x","type":"int","required":false}`, "does not know",
 			[]iceberg.PartitionField{{SourceIDs: []int{1}, FieldID: 1000, Name: "x_z", Transform: iceberg.UnknownTransform{}}}},
+		"no transform": {`{"id":1,"name":"x","type":"int","required":false}`, "no transform",
+			[]iceberg.PartitionField{{SourceIDs: []int{1}, FieldID: 1000, Name: "x"}}},
+		"bucket of no buckets": {`{"id":1,"name":"x","type":"int","required":false}`, "no bucket",
+			[]iceberg.PartitionField{{SourceIDs: []int{1}, FieldID: 1000, Name: "x_bucket", Transform: iceberg.BucketTransform{NumBuckets: 0}}}},
+		"truncate to no width": {`{"id":1,"name":"x","type":"string","required":false}`, "no width",
+			[]iceberg.PartitionField{{SourceIDs: []int{1}, FieldID: 1000, Name: "x_trunc", Transform: iceberg.TruncateTransform{Width: 0}}}},
+		"no columns": {``, "with columns", nil},
 		"source in a list": {`{"id":1,"name":"l","type":{"type":"list","element-id":2,"element":"int","element-required":false},"required":false}`, "inside a list or map",
 			[]iceberg.PartitionField{{SourceIDs: []int{2}, FieldID: 1000, Name: "e", Transform: iceberg.IdentityTransform{}}}},
 	} {
@@ -746,5 +754,34 @@ func TestNumberDefaultsOnlyForNumbers(t *testing.T) {
 		if v, err := defaultValue(c.p, c.t, json.Number("5")); err == nil {
 			t.Errorf("%s default from the number 5: %v, want a refusal", c.t, v)
 		}
+	}
+}
+
+// A field partition evolution voided is always null, and its source may have
+// been dropped from the schema since.
+func TestReadVoidPartitionOfDroppedColumn(t *testing.T) {
+	v := validatorOf(t, eventColumns, append(eventPartition,
+		iceberg.PartitionField{SourceIDs: []int{99}, FieldID: 1004, Name: "gone_void", Transform: iceberg.VoidTransform{}})...)
+	batches, err := read(t, v, `{"id":1,"loc":{"country":"VN"}}`, Limits{})
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if value, ok := batches[0].Partition[1004]; !ok || value != nil {
+		t.Fatalf("partition %v, want field 1004 null", batches[0].Partition)
+	}
+}
+
+// A partition value that is a column's write-default is the batch's own.
+func TestReadPartitionBytesAreCopies(t *testing.T) {
+	v := validatorOf(t, `{"id":1,"name":"b","type":"binary","required":false,"write-default":"0A0B"}`,
+		iceberg.PartitionField{SourceIDs: []int{1}, FieldID: 1000, Name: "b", Transform: iceberg.IdentityTransform{}})
+	batches, err := read(t, v, "{}\n{}", Limits{})
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	b := batches[0].Partition[1000].([]byte)
+	b[0] = 0xFF
+	if v.root.fields[0].def.([]byte)[0] != 0x0A {
+		t.Fatal("writing to a batch's partition value changed the column's default")
 	}
 }

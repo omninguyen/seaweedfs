@@ -88,8 +88,8 @@ type partitionSource struct {
 // keyed by a type no value of can be written, a write-default it cannot read,
 // or a partition field it cannot compute.
 func NewValidator(schema *iceberg.Schema, spec iceberg.PartitionSpec) (*Validator, error) {
-	if schema == nil {
-		return nil, errors.New("rows need a schema")
+	if schema == nil || schema.NumFields() == 0 {
+		return nil, errors.New("rows need a schema with columns")
 	}
 	root, err := compileStruct(schema.Fields(), 0, "")
 	if err != nil {
@@ -111,6 +111,22 @@ func NewValidator(schema *iceberg.Schema, spec iceberg.PartitionSpec) (*Validato
 }
 
 func compilePartitionSource(schema *iceberg.Schema, root *structConv, f iceberg.PartitionField) (partitionSource, error) {
+	switch transform := f.Transform.(type) {
+	case nil:
+		return partitionSource{}, fmt.Errorf("partition field %s has no transform", f.Name)
+	case iceberg.VoidTransform:
+		// always null, and the source of a field partition evolution voided
+		// may have been dropped from the schema since
+		return partitionSource{fieldID: f.FieldID, transform: transform}, nil
+	case iceberg.BucketTransform:
+		if transform.NumBuckets <= 0 {
+			return partitionSource{}, fmt.Errorf("partition field %s has %s, which has no bucket to put a row in", f.Name, transform)
+		}
+	case iceberg.TruncateTransform:
+		if transform.Width <= 0 {
+			return partitionSource{}, fmt.Errorf("partition field %s has %s, which truncates to no width", f.Name, transform)
+		}
+	}
 	if len(f.SourceIDs) > 1 {
 		return partitionSource{}, fmt.Errorf("partition field %s has %d source columns, which PutRows does not write", f.Name, len(f.SourceIDs))
 	}
@@ -171,7 +187,8 @@ func indexOfField(fields []iceberg.NestedField, id int) int {
 // each partition. The whole payload is read or none of it: a payload at fault
 // gets a *FormatError, *SchemaError or *LimitError naming the first row at
 // fault, an error reading body comes back as it is, and either way no records
-// are returned. The caller releases the records.
+// are returned. The caller releases the records. A row is read whole, so the
+// caller bounds body, as an HTTP handler bounds a request's.
 func (v *Validator) Read(body io.Reader, mem memory.Allocator, limits Limits) ([]Batch, error) {
 	if mem == nil {
 		mem = memory.DefaultAllocator
@@ -267,7 +284,11 @@ func (v *Validator) decodeRow(row int, line []byte) ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+	switch _, err := dec.Token(); {
+	case errors.Is(err, io.EOF):
+	case err != nil:
+		return nil, &FormatError{Row: row, Reason: "invalid JSON after the row's object: " + err.Error()}
+	default:
 		return nil, &FormatError{Row: row, Reason: "the row holds more than one JSON value"}
 	}
 	return values.([]any), nil
@@ -282,11 +303,18 @@ func (v *Validator) partitionOf(values []any) (map[int]any, string) {
 	partition := make(map[int]any, len(v.partition))
 	var key strings.Builder
 	for _, source := range v.partition {
-		var value any
-		if src := sourceValue(values, source.path); src != nil {
-			if out := source.transform.Apply(iceberg.Optional[iceberg.Literal]{Val: source.conv.literal(src), Valid: true}); out.Valid {
-				value = out.Val.Any()
+		var value any // a void field's stays null
+		if source.conv != nil {
+			if src := sourceValue(values, source.path); src != nil {
+				if out := source.transform.Apply(iceberg.Optional[iceberg.Literal]{Val: source.conv.literal(src), Valid: true}); out.Valid {
+					value = out.Val.Any()
+				}
 			}
+		}
+		if b, ok := value.([]byte); ok {
+			// the row's value may be a column's write-default, which every
+			// row shares
+			value = bytes.Clone(b)
 		}
 		partition[source.fieldID] = value
 		writeKey(&key, value)

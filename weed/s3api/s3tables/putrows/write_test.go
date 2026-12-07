@@ -98,7 +98,11 @@ func TestValidatorIsReusable(t *testing.T) {
 	if _, err := read(t, v, `{"id":"x"}`, Limits{}); err == nil {
 		t.Fatal("a refused payload read")
 	}
-	if _, err := v.Read(strings.NewReader(`{"id":1}`), nil, Limits{}); err != nil {
+	batches, err := v.Read(strings.NewReader(`{"id":1}`), nil, Limits{})
+	if err != nil {
 		t.Fatalf("read with the default allocator: %v", err)
+	}
+	for _, b := range batches {
+		b.Record.Release()
 	}
 }
