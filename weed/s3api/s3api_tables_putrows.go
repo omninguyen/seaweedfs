@@ -92,7 +92,8 @@ var (
 )
 
 // putRowsHandler serves PutRows: POST /tables/rows?tableArn=..., a body of
-// rows in JSON, written to the table as one snapshot before it answers.
+// rows in JSON or in an Avro object container file, written to the table as
+// one snapshot before it answers.
 type putRowsHandler struct {
 	// authorize checks the caller of r may write rows to the table tableARN
 	// names.
@@ -279,8 +280,9 @@ func (l *putRowsLimiter) release(n int64) {
 // putRowsCharge is the memory a PutRows request may hold: its body, which
 // checking the signature may read whole, putRowsBaseCharge, and
 // putRowsMemoryFactor times the data decoded from the body, which a gzip
-// body unzips to up to the limit whatever its own length. Like an upload's,
-// the charge is capped at half the budget.
+// body unzips, and an Avro file's codec decompresses, to up to the limit
+// whatever the body's own length. Like an upload's, the charge is capped at
+// half the budget.
 func putRowsCharge(r *http.Request, limit int64) int64 {
 	body := r.ContentLength
 	if body < 0 || body > putRowsMaxPayload {
@@ -295,10 +297,11 @@ func putRowsCharge(r *http.Request, limit int64) int64 {
 
 // putRowsDecodedCharge is the data decoded from the body that the charge
 // covers at first: the body's length, or the limit for a body that can
-// inflate to it. Records that outgrow it grow the charge (growTo).
+// inflate to it, gzip or an Avro file, whose codec can. Records that outgrow
+// it grow the charge (growTo).
 func putRowsDecodedCharge(r *http.Request) int64 {
 	body := r.ContentLength
-	if body < 0 || body > putRowsMaxPayload || isGzipEncoded(r) {
+	if body < 0 || body > putRowsMaxPayload || isGzipEncoded(r) || r.Header.Get("x-amz-payload-format") == "AVRO" {
 		return putRowsMaxPayload
 	}
 	return body
@@ -353,10 +356,9 @@ func (h *putRowsHandler) putRows(r *http.Request) (int64, *putRowsError) {
 	if channel := query.Get("channelId"); channel != "" && channel != "default" {
 		return 0, badPutRows("channel %q does not exist: only the default channel is supported", channel)
 	}
-	switch format := r.Header.Get("x-amz-payload-format"); format {
-	case "JSON":
-	case "AVRO":
-		return 0, badPutRows("AVRO payloads are not supported yet, send JSON")
+	format := r.Header.Get("x-amz-payload-format")
+	switch format {
+	case "JSON", "AVRO":
 	case "":
 		return 0, badPutRows("x-amz-payload-format is required")
 	default:
@@ -397,7 +399,7 @@ func (h *putRowsHandler) putRows(r *http.Request) (int64, *putRowsError) {
 		return 0, badPutRows("%v", err)
 	}
 
-	batches, perr := h.readRows(r, validator, sum, expected)
+	batches, perr := h.readRows(r, format, validator, sum, expected)
 	if perr != nil {
 		return 0, perr
 	}
@@ -463,10 +465,10 @@ func putRowsChecksumHeader(algorithm string) string {
 	return "x-amz-checksum-" + strings.ToLower(algorithm)
 }
 
-// readRows reads the rows of the body, checked against its checksum and the
-// payload limits, into batches of the table's columns. On an error no batch
-// is returned.
-func (h *putRowsHandler) readRows(r *http.Request, validator *putrows.Validator, sum hash.Hash, expected []byte) ([]putrows.Batch, *putRowsError) {
+// readRows reads the rows of the body, in format, checked against its
+// checksum and the payload limits, into batches of the table's columns. On an
+// error no batch is returned.
+func (h *putRowsHandler) readRows(r *http.Request, format string, validator *putrows.Validator, sum hash.Hash, expected []byte) ([]putrows.Batch, *putRowsError) {
 	if r.Body == nil {
 		return nil, badPutRows("the payload has no rows")
 	}
@@ -486,7 +488,14 @@ func (h *putRowsHandler) readRows(r *http.Request, validator *putrows.Validator,
 	if held := putRowsReservationOf(r.Context()); held != nil {
 		limits.Charged, limits.Grow = held.decoded, held.growTo
 	}
-	batches, err := validator.Read(payload, memory.DefaultAllocator, limits)
+	var batches []putrows.Batch
+	var err error
+	if format == "AVRO" {
+		opts := putrows.AvroOptions{Compressed: isGzipEncoded(r), MaxDecodedBytes: h.maxPayload}
+		batches, err = validator.ReadAvro(payload, memory.DefaultAllocator, limits, opts)
+	} else {
+		batches, err = validator.Read(payload, memory.DefaultAllocator, limits)
+	}
 	if err != nil {
 		return nil, h.bodyError(body, sum, expected, gzipped, err)
 	}

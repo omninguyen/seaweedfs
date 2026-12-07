@@ -2,9 +2,11 @@ package s3tables
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -187,6 +189,51 @@ func rows(first, n, noteBytes int) []byte {
 	return []byte(b.String())
 }
 
+// avroRows is rows(first, n, 8) as an Avro object container file whose
+// codec is deflate, in blocks of 100 rows.
+func avroRows(t *testing.T, first, n int) []byte {
+	t.Helper()
+	str := func(b []byte, s string) []byte { return append(binary.AppendVarint(b, int64(len(s))), s...) }
+	sync := []byte(randomString(16))
+	file := binary.AppendVarint([]byte("Obj\x01"), 2)
+	file = str(file, "avro.schema")
+	file = str(file, `{"type":"record","name":"event","fields":[{"name":"id","type":"long"},`+
+		`{"name":"at","type":{"type":"long","logicalType":"timestamp-micros"}},{"name":"note","type":["null","string"]}]}`)
+	file = str(str(file, "avro.codec"), "deflate")
+	file = append(binary.AppendVarint(file, 0), sync...)
+	for start := first; start < first+n; start += 100 {
+		count := min(100, first+n-start)
+		var block []byte
+		for i := start; i < start+count; i++ {
+			block = binary.AppendVarint(block, int64(i))
+			block = binary.AppendVarint(block, time.Date(2024, 1, 2+i%2, 10, 0, 0, 0, time.UTC).UnixMicro())
+			block = str(binary.AppendVarint(block, 1), randomString(8))
+		}
+		var deflated bytes.Buffer
+		fw, err := flate.NewWriter(&deflated, flate.DefaultCompression)
+		require.NoError(t, err)
+		_, err = fw.Write(block)
+		require.NoError(t, err)
+		require.NoError(t, fw.Close())
+		file = binary.AppendVarint(file, int64(count))
+		file = binary.AppendVarint(file, int64(deflated.Len()))
+		file = append(append(file, deflated.Bytes()...), sync...)
+	}
+	return file
+}
+
+func putAvroRows(client *awss3tables.Client, arn string, payload []byte) (int64, error) {
+	out, err := client.PutRows(context.Background(), &awss3tables.PutRowsInput{
+		TableARN:      aws.String(arn),
+		PayloadFormat: awstypes.PayloadFormatAvro,
+		Payload:       payload,
+	})
+	if err != nil {
+		return 0, err
+	}
+	return aws.ToInt64(out.AcceptedRows), nil
+}
+
 func errorCode(err error) string {
 	var apiErr smithy.APIError
 	if errors.As(err, &apiErr) {
@@ -275,6 +322,23 @@ func TestPutRows(t *testing.T) {
 		assert.Equal(t, "50", tb.totalRecords(t))
 	})
 
+	t.Run("an Avro file lands as JSON rows do", func(t *testing.T) {
+		tb := newPutRowsTable(t, tables, bucketName, "avro", 2)
+		accepted, err := putAvroRows(client, tb.arn, avroRows(t, 0, 1000))
+		require.NoError(t, err)
+		assert.EqualValues(t, 1000, accepted)
+		assert.Equal(t, "1000", tb.totalRecords(t))
+		files := tb.committedDataFiles(t, objects)
+		require.Len(t, files, 2)
+		for location, count := range files {
+			reader, err := file.NewParquetReader(bytes.NewReader(readObject(t, objects, location)))
+			require.NoError(t, err)
+			assert.EqualValues(t, 500, reader.NumRows(), "rows of %s", location)
+			assert.EqualValues(t, 500, count, "rows of %s in the manifest", location)
+			reader.Close()
+		}
+	})
+
 	t.Run("a bad row commits nothing", func(t *testing.T) {
 		tb := newPutRowsTable(t, tables, bucketName, "refused", 2)
 		_, err := putRows(client, tb.arn, append(rows(0, 2, 8), []byte(`{"id":"three","at":"2024-01-02T10:00:00Z"}`)...))
@@ -349,9 +413,11 @@ func TestPutRows(t *testing.T) {
 		_, err = putRows(client, missing, rows(0, 1, 8))
 		assert.Equal(t, "NotFoundException", errorCode(err), "missing table: %v", err)
 
-		_, err = client.PutRows(context.Background(), &awss3tables.PutRowsInput{
-			TableARN: aws.String(v1.arn), PayloadFormat: awstypes.PayloadFormatAvro, Payload: []byte("Obj"),
-		})
-		assert.Equal(t, "BadRequestException", errorCode(err), "AVRO: %v", err)
+		v2 := newPutRowsTable(t, tables, bucketName, "avro-refused", 2)
+		_, err = putAvroRows(client, v2.arn, []byte("Obj"))
+		assert.Equal(t, "BadRequestException", errorCode(err), "cut Avro file: %v", err)
+		_, err = putAvroRows(client, v2.arn, rows(0, 1, 8))
+		assert.Equal(t, "BadRequestException", errorCode(err), "JSON sent as AVRO: %v", err)
+		assert.Equal(t, "0", v2.totalRecords(t))
 	})
 }

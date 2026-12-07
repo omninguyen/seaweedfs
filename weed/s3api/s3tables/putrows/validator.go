@@ -34,9 +34,10 @@ func (e *FormatError) Error() string {
 	return fmt.Sprintf("row %d: %s", e.Row, e.Reason)
 }
 
-// SchemaError is a row that is valid JSON but does not fit the table's
-// schema: an unknown column, a value of the wrong type, a required column
-// left out or null.
+// SchemaError is a row that is valid JSON or Avro but does not fit the
+// table's schema: an unknown column, a value of the wrong type, a required
+// column left out or null. Row is 0 for an Avro file's writer schema that
+// does not fit, which refuses every row.
 type SchemaError struct {
 	Row    int
 	Column string
@@ -44,6 +45,12 @@ type SchemaError struct {
 }
 
 func (e *SchemaError) Error() string {
+	switch {
+	case e.Row == 0 && e.Column == "": // the payload's own schema, an Avro file's
+		return e.Reason
+	case e.Row == 0:
+		return fmt.Sprintf("column %s: %s", e.Column, e.Reason)
+	}
 	return fmt.Sprintf("row %d, column %s: %s", e.Row, e.Column, e.Reason)
 }
 

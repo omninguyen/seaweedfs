@@ -1,6 +1,7 @@
 package putrows
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"math/rand/v2"
@@ -207,24 +208,27 @@ func (c acceptingCatalog) CommitTable(context.Context, string, []string, string,
 // (peak/payload there is what the gateway charges a PutRows request against
 // its in-flight budget, as an upload is charged the buffers it holds); under
 // gc=100, the default, it adds the garbage the collector lets accumulate.
-// Run it with
+// The avro runs send the same rows as an Avro file with codec null, whose
+// size is then the data decoded from it, the measure of the charge. Run it
+// with
 //
 //	go test -run '^$' -bench PutRowsMemory -benchtime 2x ./weed/s3api/s3tables/putrows/
 func BenchmarkPutRowsMemory(b *testing.B) {
-	for _, gc := range []int{1, 100} {
-		for _, size := range []int{8 << 20, 48 << 20} {
-			for _, shape := range memoryShapes {
-				b.Run(fmt.Sprintf("gc=%d/%s/%dMiB", gc, shape.name, size>>20), func(b *testing.B) {
-					defer debug.SetGCPercent(debug.SetGCPercent(gc))
-					benchmarkPutRowsMemory(b, shape, size)
-				})
+	for _, format := range []string{"json", "avro"} {
+		for _, gc := range []int{1, 100} {
+			for _, size := range []int{8 << 20, 48 << 20} {
+				for _, shape := range memoryShapes {
+					b.Run(fmt.Sprintf("%s/gc=%d/%s/%dMiB", format, gc, shape.name, size>>20), func(b *testing.B) {
+						defer debug.SetGCPercent(debug.SetGCPercent(gc))
+						benchmarkPutRowsMemory(b, shape, size, format == "avro")
+					})
+				}
 			}
 		}
 	}
 }
 
-func benchmarkPutRowsMemory(b *testing.B, shape memoryShape, size int) {
-	payload := payloadOf(shape, size)
+func benchmarkPutRowsMemory(b *testing.B, shape memoryShape, size int, avro bool) {
 	schema := schemaOf(b, shape.columns)
 	spec := icebergtypes.NewPartitionSpec(shape.spec...)
 	meta, err := table.NewMetadata(schema, &spec, table.UnsortedSortOrder, "s3://warehouse/t", icebergtypes.Properties{"format-version": "2"})
@@ -235,6 +239,17 @@ func benchmarkPutRowsMemory(b *testing.B, shape memoryShape, size int) {
 	if err != nil {
 		b.Fatal(err)
 	}
+	payload := []byte(payloadOf(shape, size))
+	read := func() ([]Batch, error) {
+		return v.Read(bytes.NewReader(payload), memory.DefaultAllocator, Limits{MaxPartitions: 1000})
+	}
+	if avro {
+		// Avro takes fewer bytes than JSON for the same rows
+		payload = jsonToAvro(b, v, payloadOf(shape, 3*size), 4096, size)
+		read = func() ([]Batch, error) {
+			return v.ReadAvro(bytes.NewReader(payload), memory.DefaultAllocator, Limits{MaxPartitions: 1000}, AvroOptions{})
+		}
+	}
 	w := &Writer{Catalog: acceptingCatalog{meta}, Files: discardFiles{}}
 	var worst float64
 	b.SetBytes(int64(len(payload)))
@@ -243,7 +258,7 @@ func benchmarkPutRowsMemory(b *testing.B, shape memoryShape, size int) {
 		runtime.GC()
 		before := heapNow()
 		sampler := startHeapSampler()
-		batches, err := v.Read(strings.NewReader(payload), memory.DefaultAllocator, Limits{MaxPartitions: 1000})
+		batches, err := read()
 		if err != nil {
 			b.Fatal(err)
 		}
