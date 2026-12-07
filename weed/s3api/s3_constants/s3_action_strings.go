@@ -130,7 +130,8 @@ const (
 
 // S3 Tables action strings for policy evaluation.
 // Source of truth for the operation names: the dispatch switch in
-// weed/s3api/s3tables/handler.go. Keep this list in sync with that switch
+// weed/s3api/s3tables/handler.go, and PutRowsOperations in
+// weed/s3api/s3tables/putrows_authorize.go. Keep this list in sync with them
 // when operations are added, renamed, or removed.
 const (
 	// Table bucket operations
@@ -159,6 +160,12 @@ const (
 	S3TABLES_ACTION_UPDATE_TABLE   = "s3tables:UpdateTable"
 	S3TABLES_ACTION_DELETE_TABLE   = "s3tables:DeleteTable"
 	S3TABLES_ACTION_RENAME_TABLE   = "s3tables:RenameTable"
+
+	// Table data operations: PutRows needs all four
+	S3TABLES_ACTION_GET_TABLE_DATA                 = "s3tables:GetTableData"
+	S3TABLES_ACTION_PUT_TABLE_DATA                 = "s3tables:PutTableData"
+	S3TABLES_ACTION_GET_TABLE_METADATA_LOCATION    = "s3tables:GetTableMetadataLocation"
+	S3TABLES_ACTION_UPDATE_TABLE_METADATA_LOCATION = "s3tables:UpdateTableMetadataLocation"
 
 	// View operations
 	S3TABLES_ACTION_CREATE_VIEW = "s3tables:CreateView"

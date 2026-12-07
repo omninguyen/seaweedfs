@@ -132,3 +132,22 @@ func TestAuthorizePutRowsRefusesCatalogOnlyTable(t *testing.T) {
 	_, err := h.AuthorizePutRows(requestAs(s3tables.DefaultAccountID), filer, strings.Replace(putRowsTableARN, "orders", "dataset", 1))
 	wantTableError(t, err, s3tables.ErrCodeInvalidRequest, "Iceberg tables only")
 }
+
+// The actions a PutRows caller needs are declared where policies and the
+// admin UI look actions up.
+func TestPutRowsActionsAreDeclared(t *testing.T) {
+	declared := []string{
+		s3_constants.S3TABLES_ACTION_GET_TABLE_DATA,
+		s3_constants.S3TABLES_ACTION_PUT_TABLE_DATA,
+		s3_constants.S3TABLES_ACTION_GET_TABLE_METADATA_LOCATION,
+		s3_constants.S3TABLES_ACTION_UPDATE_TABLE_METADATA_LOCATION,
+	}
+	if len(s3tables.PutRowsOperations) != len(declared) {
+		t.Fatalf("%d operations, %d declared actions", len(s3tables.PutRowsOperations), len(declared))
+	}
+	for i, operation := range s3tables.PutRowsOperations {
+		if "s3tables:"+operation != declared[i] {
+			t.Errorf("operation %s is declared as %s", operation, declared[i])
+		}
+	}
+}
