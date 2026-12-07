@@ -157,7 +157,7 @@ func ReadEntry(ctx context.Context, filerClient filer_pb.FilerClient, entry *fil
 	}
 
 	util_http.InitGlobalHttpClient()
-	stream, err := filer.PrepareStreamContentWithThrottler(ctx, lookupFileID(filer.LookupFn(filerClient)), noVolumeJwt, entry.GetChunks(), 0, size, 0)
+	stream, err := filer.PrepareStreamContentWithThrottler(ctx, lookupFileID(filer.LookupFn(filerClient)), filer.JwtForVolumeServer, entry.GetChunks(), 0, size, 0)
 	if err != nil {
 		return nil, fmt.Errorf("read chunked file %s: %w", name, err)
 	}
@@ -175,8 +175,6 @@ type lookupFileID wdclient.LookupFileIdFunctionType
 func (fn lookupFileID) GetLookupFileIdFunction() wdclient.LookupFileIdFunctionType {
 	return wdclient.LookupFileIdFunctionType(fn)
 }
-
-func noVolumeJwt(string) string { return "" }
 
 // CacheRemoteOnly returns entry ready to read: as it is, or, for a file of a
 // remote-mounted bucket the local cluster does not hold, as the filer caches
