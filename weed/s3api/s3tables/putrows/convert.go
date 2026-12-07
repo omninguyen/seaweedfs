@@ -422,6 +422,11 @@ func (c intConv) key(s string) (any, error) {
 		return nil, err
 	}
 	if c.bits == 32 {
+		// parseInteger checked the range already; checking it again where the
+		// value narrows keeps the conversion safe on its own
+		if v < math.MinInt32 || v > math.MaxInt32 {
+			return nil, fmt.Errorf("%s is out of range for an int", s)
+		}
 		return int32(v), nil
 	}
 	return v, nil
