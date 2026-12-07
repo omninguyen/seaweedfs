@@ -198,7 +198,9 @@ func (d *avroRecordDecoder) decode(r *avroReader, _ string) (any, error) {
 // struct: by field-id, else by iceberg-field-name, else by name. A field that
 // matches no column is refused; a column no field fills takes its
 // write-default, or null, and a required one with neither refuses the file.
-func compileAvroRecord(ws *avroSchema, target *structConv, path string, depth int) (*avroRecordDecoder, error) {
+// A record inside a map key (inKey) has a field for every field of its
+// struct, an optional one too, as a key takes no defaults.
+func compileAvroRecord(ws *avroSchema, target *structConv, path string, depth int, inKey bool) (*avroRecordDecoder, error) {
 	if depth > maxFieldDepth {
 		return nil, fmt.Errorf("column %s is nested deeper than %d levels", path, maxFieldDepth)
 	}
@@ -233,7 +235,7 @@ func compileAvroRecord(ws *avroSchema, target *structConv, path string, depth in
 			return nil, fmt.Errorf("column %s is matched by more than one field of the writer schema", column)
 		}
 		filled[index] = true
-		dec, err := compileAvroValue(wf.typ, f.nested.Type, f.conv, f.nested.Required, column, depth+1)
+		dec, err := compileAvroValue(wf.typ, f.nested.Type, f.conv, f.nested.Required, column, depth+1, inKey)
 		if err != nil {
 			return nil, err
 		}
@@ -242,6 +244,8 @@ func compileAvroRecord(ws *avroSchema, target *structConv, path string, depth in
 	for i, f := range target.fields {
 		switch {
 		case filled[i]:
+		case inKey:
+			return nil, fmt.Errorf("column %s is a field of a map key, which the writer schema must give every field of its struct, and it leaves this one out", join(f.nested.Name))
 		case f.hasDefault:
 			d.defaults[i] = f.def
 		case f.nested.Required:
@@ -260,9 +264,9 @@ func byName(target *structConv, name string) int {
 
 // compileAvroValue is the decoder of the values of writer schema ws for a
 // column of type t, whose converter is conv.
-func compileAvroValue(ws *avroSchema, t iceberg.Type, conv converter, required bool, column string, depth int) (avroDecoder, error) {
+func compileAvroValue(ws *avroSchema, t iceberg.Type, conv converter, required bool, column string, depth int, inKey bool) (avroDecoder, error) {
 	if ws.kind == avroUnion {
-		return compileAvroUnion(ws, t, conv, required, column, depth)
+		return compileAvroUnion(ws, t, conv, required, column, depth, inKey)
 	}
 	if ws.logical != "" && ws.kind != avroEnum && !avroLogicalTypes[ws.logical] {
 		return nil, fmt.Errorf("column %s: the writer schema has logical type %q, which PutRows does not take", column, ws.logical)
@@ -396,12 +400,12 @@ func compileAvroValue(ws *avroSchema, t iceberg.Type, conv converter, required b
 			if !ok {
 				return nil, mismatch()
 			}
-			return compileAvroRecord(ws, sc, column, depth)
+			return compileAvroRecord(ws, sc, column, depth, inKey)
 		}
 	case *iceberg.ListType:
 		if ws.kind == avroArray && plain {
 			lc := conv.(*listConv)
-			items, err := compileAvroValue(ws.items, t.Element, lc.element, t.ElementRequired, column+".element", depth+1)
+			items, err := compileAvroValue(ws.items, t.Element, lc.element, t.ElementRequired, column+".element", depth+1, inKey)
 			if err != nil {
 				return nil, err
 			}
@@ -430,14 +434,14 @@ func compileAvroValue(ws *avroSchema, t iceberg.Type, conv converter, required b
 			}), nil
 		}
 	case *iceberg.MapType:
-		return compileAvroMap(ws, t, conv.(*mapConv), column, depth, mismatch)
+		return compileAvroMap(ws, t, conv.(*mapConv), column, depth, inKey, mismatch)
 	}
 	return nil, mismatch()
 }
 
 // compileAvroUnion takes a union of "null", as that string, and one other
 // type, in either order.
-func compileAvroUnion(ws *avroSchema, t iceberg.Type, conv converter, required bool, column string, depth int) (avroDecoder, error) {
+func compileAvroUnion(ws *avroSchema, t iceberg.Type, conv converter, required bool, column string, depth int, inKey bool) (avroDecoder, error) {
 	nullIndex, valueIndex := -1, -1
 	for i, b := range ws.branches {
 		switch {
@@ -450,7 +454,7 @@ func compileAvroUnion(ws *avroSchema, t iceberg.Type, conv converter, required b
 	if len(ws.branches) != 2 || nullIndex < 0 || valueIndex < 0 {
 		return nil, fmt.Errorf(`column %s: the writer schema has a union other than "null" and one type, with "null" written as that string`, column)
 	}
-	inner, err := compileAvroValue(ws.branches[valueIndex], t, conv, required, column, depth)
+	inner, err := compileAvroValue(ws.branches[valueIndex], t, conv, required, column, depth, inKey)
 	if err != nil {
 		return nil, err
 	}
@@ -587,14 +591,12 @@ func compileAvroUUID(ws *avroSchema, column string, mismatch func() error) (avro
 }
 
 // compileAvroMap reads a map: an Avro map for string keys, or for keys of any
-// type an array of records, with "logicalType": "map", whose first field is
-// the key and second the value. Keys cannot be null, and two keys of the same
-// value are refused.
-func compileAvroMap(ws *avroSchema, t *iceberg.MapType, mc *mapConv, column string, depth int, mismatch func() error) (avroDecoder, error) {
-	if mc.keyPrimitive == nil {
-		return nil, fmt.Errorf("column %s: PutRows does not yet write maps whose keys are structs, lists or maps", column)
-	}
-	value, err := compileAvroValue(mapValuesOf(ws), t.ValueType, mc.value, t.ValueRequired, column+".value", depth+1)
+// type, a struct, a list or a map too, an array of records, with
+// "logicalType": "map", whose first field is the key and second the value.
+// Keys cannot be null, and two keys of the same value are refused, a map
+// key's entries compared in any order (comparableKey).
+func compileAvroMap(ws *avroSchema, t *iceberg.MapType, mc *mapConv, column string, depth int, inKey bool, mismatch func() error) (avroDecoder, error) {
+	value, err := compileAvroValue(mapValuesOf(ws), t.ValueType, mc.value, t.ValueRequired, column+".value", depth+1, inKey)
 	if ws.kind == avroMap && ws.logical == "" {
 		if _, ok := t.KeyType.(iceberg.StringType); !ok {
 			return nil, fmt.Errorf("column %s has %s keys, which an Avro map's string keys are not: use an array of key-value records with \"logicalType\": \"map\"", column, t.KeyType)
@@ -614,7 +616,7 @@ func compileAvroMap(ws *avroSchema, t *iceberg.MapType, mc *mapConv, column stri
 	if entry.fields[0].typ.kind == avroUnion {
 		return nil, fmt.Errorf("column %s: map keys cannot be nullable", column)
 	}
-	key, err2 := compileAvroValue(entry.fields[0].typ, t.KeyType, mc.key, true, column+".key", depth+1)
+	key, err2 := compileAvroValue(entry.fields[0].typ, t.KeyType, mc.key, true, column+".key", depth+1, true)
 	if err2 != nil {
 		return nil, err2
 	}

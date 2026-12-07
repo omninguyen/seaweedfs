@@ -54,7 +54,7 @@ func (v *Validator) ReadAvro(body io.Reader, mem memory.Allocator, limits Limits
 	if writer.kind != avroRecord {
 		return nil, &FormatError{Reason: "the writer schema is " + writer.String() + ", not a record of the row's fields"}
 	}
-	plan, err := compileAvroRecord(writer, v.root, "", 0)
+	plan, err := compileAvroRecord(writer, v.root, "", 0, false)
 	if err != nil {
 		return nil, &SchemaError{Reason: "the writer schema does not fit the table: " + err.Error()}
 	}
