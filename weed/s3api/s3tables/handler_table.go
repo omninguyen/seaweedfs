@@ -2146,13 +2146,18 @@ type tableAccess struct {
 	bucketMetadata tableBucketMetadata
 }
 
-// readTableAccess reads the table at tablePath and what governs access to it.
-// A missing table is filer_pb.ErrNotFound.
+// readTableAccess reads the table at tablePath and what governs access to it,
+// with a lookup of the table and one of its bucket: the table's policy and
+// tags come from the record its metadata was read from. A missing table is
+// filer_pb.ErrNotFound.
 func (h *S3TablesHandler) readTableAccess(ctx context.Context, filerClient FilerClient, bucketName, tablePath string) (*tableAccess, error) {
 	var a tableAccess
 	err := filerClient.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
-		// 1. Get Table Metadata
-		data, err := h.readTableMetadata(ctx, client, tablePath)
+		table, err := h.lookupEntry(ctx, client, tablePath)
+		if err != nil {
+			return err
+		}
+		data, err := tableMetadata(table)
 		if err != nil {
 			return err
 		}
@@ -2160,37 +2165,24 @@ func (h *S3TablesHandler) readTableAccess(ctx context.Context, filerClient Filer
 			return fmt.Errorf("failed to unmarshal table metadata: %w", err)
 		}
 		a.storedMetadata = data
-
-		// 2. Get Table Policy & Tags
-		policyData, err := h.getExtendedAttribute(ctx, client, tablePath, ExtendedKeyPolicy)
-		if err == nil {
-			a.tablePolicy = string(policyData)
-			a.storedPolicy = policyData
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch table policy: %w", err)
+		if policy, ok := table.Extended[ExtendedKeyPolicy]; ok {
+			a.tablePolicy, a.storedPolicy = string(policy), policy
 		}
-		a.tableTags, err = h.readTags(ctx, client, tablePath)
-		if err != nil {
+		if a.tableTags, err = tagsFromEntry(table); err != nil {
 			return err
 		}
 
-		// 3. Get Bucket Metadata, Policy & Tags
-		bucketPath := GetTableBucketPath(bucketName)
-		data, err = h.getExtendedAttribute(ctx, client, bucketPath, ExtendedKeyMetadata)
-		if err == nil {
+		bucket, err := h.lookupEntry(ctx, client, GetTableBucketPath(bucketName))
+		if err != nil {
+			return fmt.Errorf("failed to fetch bucket metadata: %w", err)
+		}
+		if data, err := extendedAttr(bucket, ExtendedKeyMetadata); err == nil {
 			if err := json.Unmarshal(data, &a.bucketMetadata); err != nil {
 				return fmt.Errorf("failed to unmarshal bucket metadata: %w", err)
 			}
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch bucket metadata: %w", err)
 		}
-		policyData, err = h.getExtendedAttribute(ctx, client, bucketPath, ExtendedKeyPolicy)
-		if err == nil {
-			a.bucketPolicy = string(policyData)
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch bucket policy: %w", err)
-		}
-		a.bucketTags, err = h.readTags(ctx, client, bucketPath)
+		a.bucketPolicy = policyFromEntry(bucket)
+		a.bucketTags, err = tagsFromEntry(bucket)
 		return err
 	})
 	if err != nil {
