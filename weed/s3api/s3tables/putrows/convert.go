@@ -146,6 +146,9 @@ func (s *structConv) decode(r *rowReader, tok json.Token, column string) (any, e
 	if tok != json.Delim('{') {
 		return nil, r.schemaError(column, "expected an object, got %s", describe(tok))
 	}
+	if err := r.hold(r.row, len(s.fields)); err != nil {
+		return nil, err
+	}
 	values := make([]any, len(s.fields))
 	set := make([]bool, len(s.fields))
 	for r.dec.More() {
@@ -210,6 +213,9 @@ func (l *listConv) decode(r *rowReader, tok json.Token, column string) (any, err
 	}
 	var values []any
 	for i := 0; r.dec.More(); i++ {
+		if err := r.hold(r.row, 1); err != nil {
+			return nil, err
+		}
 		v, err := r.value(l.element, fmt.Sprintf("%s[%d]", column, i), l.required)
 		if err != nil {
 			return nil, err
@@ -246,6 +252,9 @@ func (m *mapConv) decode(r *rowReader, tok json.Token, column string) (any, erro
 	var mv mapValue
 	seen := map[any]bool{}
 	for r.dec.More() {
+		if err := r.hold(r.row, 2); err != nil {
+			return nil, err
+		}
 		keyTok, err := r.token()
 		if err != nil {
 			return nil, err

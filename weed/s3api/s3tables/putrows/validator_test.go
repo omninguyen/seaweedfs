@@ -818,3 +818,44 @@ func (r endlessReader) Read(p []byte) (int, error) {
 	}
 	return n, nil
 }
+
+// A row stops at maxRowValues as it is read, whatever few bytes stand for
+// its values: structs of many fields, a long list. The budget is a row's.
+func TestReadBoundsRowValues(t *testing.T) {
+	var fields []string
+	for i := 1; i <= 100; i++ {
+		fields = append(fields, fmt.Sprintf(`{"id":%d,"name":"c%d","type":"boolean","required":false}`, 100+i, i))
+	}
+	v := validatorOf(t, `{"id":1,"name":"ls","type":{"type":"list","element-id":2,"element":{"type":"struct","fields":[`+strings.Join(fields, ",")+`]},"element-required":false},"required":false},
+{"id":3,"name":"li","type":{"type":"list","element-id":4,"element":"int","element-required":false},"required":false},
+{"id":5,"name":"m","type":{"type":"map","key-id":6,"key":"int","value-id":7,"value":"int","value-required":false},"required":false}`)
+	list := func(item string, n int) string {
+		return "[" + strings.TrimSuffix(strings.Repeat(item+",", n), ",") + "]"
+	}
+	var le *LimitError
+	for name, row := range map[string]string{
+		// 3 columns, then 101 values an item: the item and its 100 fields
+		"structs": `{"ls":` + list("{}", maxRowValues/101+1) + `}`,
+		"ints":    `{"li":` + list("0", maxRowValues-2) + `}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := read(t, v, row, Limits{}); !errors.As(err, &le) || !strings.Contains(le.Reason, "row 1 holds more than") {
+				t.Fatalf("got %v, want the row's value limit", err)
+			}
+		})
+	}
+	if _, err := read(t, v, `{"li":`+list("0", maxRowValues-3)+`}`, Limits{}); err != nil {
+		t.Fatalf("a row at the limit: %v", err)
+	}
+	var entries strings.Builder
+	for i := 0; i < maxRowValues/2; i++ {
+		fmt.Fprintf(&entries, `,"%d":0`, i)
+	}
+	if _, err := read(t, v, `{"m":{`+entries.String()[1:]+`}}`, Limits{}); !errors.As(err, &le) {
+		t.Fatalf("map: got %v, want the row's value limit", err)
+	}
+	half := `{"li":` + list("0", maxRowValues/2) + `}`
+	if _, err := read(t, v, half+"\n"+half+"\n"+half, Limits{}); err != nil {
+		t.Fatalf("rows each within the limit: %v", err)
+	}
+}

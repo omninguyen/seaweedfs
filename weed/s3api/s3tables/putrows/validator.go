@@ -435,6 +435,25 @@ func writeKey(key *strings.Builder, value any) {
 type rowReader struct {
 	dec *json.Decoder
 	row int
+	valueBudget
+}
+
+// maxRowValues bounds the values one row holds while it is read, before it
+// is appended to the records and MaxBytes counts it: a few bytes of payload
+// can stand for many values, a long list of booleans or structs of many
+// fields, and each is a slot of 16 bytes or more until the row is appended.
+const maxRowValues = 1 << 21
+
+// valueBudget counts the values of the row being read against maxRowValues:
+// a struct its fields, a list its items, a map two an entry.
+type valueBudget struct{ values int }
+
+// hold takes n values of row from the budget.
+func (b *valueBudget) hold(row, n int) error {
+	if b.values += n; b.values > maxRowValues {
+		return &LimitError{Reason: fmt.Sprintf("row %d holds more than %d values", row, maxRowValues)}
+	}
+	return nil
 }
 
 // token reads the next token; malformed JSON is a *FormatError.
