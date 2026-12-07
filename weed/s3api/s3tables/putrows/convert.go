@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
@@ -282,9 +284,14 @@ func (m *mapConv) decode(r *rowReader, tok json.Token, column string) (any, erro
 }
 
 // comparableKey is a map key as a value Go compares by the key's value: the
-// bytes of a binary or fixed as a string, and every NaN as one value.
+// bytes of a binary or fixed as a string, every NaN as one value, and a
+// struct, list or map key as the text of its canonical form (keyForm).
 func comparableKey(key any) any {
 	switch k := key.(type) {
+	case []any, mapValue:
+		var b strings.Builder
+		writeKeyForm(&b, k)
+		return compositeKey(b.String())
 	case []byte:
 		return string(k)
 	case float32:
@@ -300,6 +307,103 @@ func comparableKey(key any) any {
 }
 
 type nanKey struct{}
+
+// compositeKey is the canonical form of a struct, list or map key.
+type compositeKey string
+
+// writeKeyForm writes a canonical form of a map key's value: two values
+// equal as keys, as comparableKey compares primitives, have the same form.
+// Every part is tagged with its kind and a nested part carries its length,
+// so no two values share a form; a map's entries are in the order of their
+// keys' forms, as a map has no order of its own.
+func writeKeyForm(b *strings.Builder, v any) {
+	nested := func(tag byte, parts []string) {
+		b.WriteByte(tag)
+		for _, p := range parts {
+			b.WriteString(strconv.Itoa(len(p)))
+			b.WriteByte(':')
+			b.WriteString(p)
+		}
+		b.WriteByte(';')
+	}
+	form := func(v any) string {
+		var inner strings.Builder
+		writeKeyForm(&inner, v)
+		return inner.String()
+	}
+	switch v := v.(type) {
+	case nil:
+		b.WriteByte('n')
+	case []any: // a struct or a list
+		parts := make([]string, len(v))
+		for i, item := range v {
+			parts[i] = form(item)
+		}
+		nested('[', parts)
+	case mapValue:
+		entries := make([][2]string, len(v.keys))
+		for i := range v.keys {
+			entries[i] = [2]string{form(v.keys[i]), form(v.values[i])}
+		}
+		sort.Slice(entries, func(i, j int) bool { return entries[i][0] < entries[j][0] })
+		parts := make([]string, 0, 2*len(entries))
+		for _, e := range entries {
+			parts = append(parts, e[0], e[1])
+		}
+		nested('{', parts)
+	case bool:
+		if v {
+			b.WriteString("B1")
+		} else {
+			b.WriteString("B0")
+		}
+	case int32:
+		b.WriteByte('i')
+		b.WriteString(strconv.FormatInt(int64(v), 10))
+	case int64:
+		b.WriteByte('l')
+		b.WriteString(strconv.FormatInt(v, 10))
+	case float32:
+		writeFloatForm(b, 'f', float64(v))
+	case float64:
+		writeFloatForm(b, 'd', v)
+	case decimal128.Num:
+		b.WriteByte('m')
+		b.WriteString(v.BigInt().String())
+	case arrow.Date32:
+		b.WriteByte('D')
+		b.WriteString(strconv.FormatInt(int64(v), 10))
+	case arrow.Time64:
+		b.WriteByte('T')
+		b.WriteString(strconv.FormatInt(int64(v), 10))
+	case arrow.Timestamp:
+		b.WriteByte('S')
+		b.WriteString(strconv.FormatInt(int64(v), 10))
+	case string:
+		nested('s', []string{v})
+	case []byte:
+		nested('b', []string{string(v)})
+	case uuid.UUID:
+		b.WriteByte('u')
+		b.WriteString(hex.EncodeToString(v[:]))
+	default:
+		nested('?', []string{fmt.Sprintf("%T %v", v, v)})
+	}
+}
+
+// writeFloatForm writes a float as its bits, every NaN as one and -0 as 0,
+// as Go compares them.
+func writeFloatForm(b *strings.Builder, tag byte, f float64) {
+	b.WriteByte(tag)
+	switch {
+	case math.IsNaN(f):
+		b.WriteString("NaN")
+	case f == 0:
+		b.WriteByte('0')
+	default:
+		b.WriteString(strconv.FormatUint(math.Float64bits(f), 16))
+	}
+}
 
 func (m *mapConv) append(b array.Builder, v any) {
 	mb := b.(*array.MapBuilder)
