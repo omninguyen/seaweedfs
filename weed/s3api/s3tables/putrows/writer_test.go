@@ -27,17 +27,29 @@ func (f filerClient) WithFilerClient(_ bool, fn func(filer_pb.SeaweedFilerClient
 	return fn(f.client)
 }
 
+// serverCatalog is an *iceberg.Server as the writer's catalog: with no
+// identity, which the in-memory catalog lets through.
+type serverCatalog struct{ server *iceberg.Server }
+
+func (c serverCatalog) LoadTable(ctx context.Context, bucket string, namespace []string, name string) (string, table.Metadata, error) {
+	return c.server.LoadTable(ctx, bucket, namespace, name, "")
+}
+
+func (c serverCatalog) CommitTable(ctx context.Context, bucket string, namespace []string, name string, commit *iceberg.TableCommit) (*iceberg.CommitTableResponse, error) {
+	return c.server.CommitTable(ctx, bucket, namespace, name, "", commit)
+}
+
 var events = Table{Bucket: "warehouse", Namespace: []string{"sales"}, Name: "events"}
 
 // eventsTable is table warehouse/sales/events, partitioned by day(at), in a
 // catalog on an in-memory filer that trusts its callers, as the one PutRows
 // commits through after it authorized the request.
-func eventsTable(t *testing.T) (*iceberg.Server, *s3tablestest.MemFiler, FilerFiles) {
+func eventsTable(t *testing.T) (serverCatalog, *s3tablestest.MemFiler, FilerFiles) {
 	t.Helper()
 	return eventsTableVersion(t, 2)
 }
 
-func eventsTableVersion(t *testing.T, version int) (*iceberg.Server, *s3tablestest.MemFiler, FilerFiles) {
+func eventsTableVersion(t *testing.T, version int) (serverCatalog, *s3tablestest.MemFiler, FilerFiles) {
 	t.Helper()
 	ctx := context.Background()
 	fs := s3tablestest.Start(t)
@@ -60,8 +72,8 @@ func eventsTableVersion(t *testing.T, version int) (*iceberg.Server, *s3tableste
 		"properties": {"format-version":"%d"}}`, version)), &req); err != nil {
 		t.Fatalf("create table request: %v", err)
 	}
-	s := iceberg.NewServer(filerClient{fs.Client}, nil)
-	if _, _, err := s.CreateTable(ctx, events.Bucket, events.Namespace, req, ""); err != nil {
+	s := serverCatalog{iceberg.NewServer(filerClient{fs.Client}, nil)}
+	if _, _, err := s.server.CreateTable(ctx, events.Bucket, events.Namespace, req, ""); err != nil {
 		t.Fatalf("create table: %v", err)
 	}
 	return s, fs, FilerFiles{Filer: filerClient{fs.Client}, Bucket: events.Bucket}
@@ -69,7 +81,7 @@ func eventsTableVersion(t *testing.T, version int) (*iceberg.Server, *s3tableste
 
 func load(t *testing.T, s Catalog) table.Metadata {
 	t.Helper()
-	_, meta, err := s.LoadTable(context.Background(), events.Bucket, events.Namespace, events.Name, "")
+	_, meta, err := s.LoadTable(context.Background(), events.Bucket, events.Namespace, events.Name)
 	if err != nil {
 		t.Fatalf("load table: %v", err)
 	}
@@ -285,7 +297,7 @@ func TestAppendRefusesChangedTable(t *testing.T) {
 	competeOnce(t, fs, func() {
 		schema := icebergtypes.NewSchema(1, append(meta.CurrentSchema().Fields(),
 			icebergtypes.NestedField{ID: 4, Name: "note", Type: icebergtypes.PrimitiveTypes.String})...)
-		if _, err := s.CommitTable(ctx, events.Bucket, events.Namespace, events.Name, "", &iceberg.TableCommit{Updates: table.Updates{
+		if _, err := s.CommitTable(ctx, events.Bucket, events.Namespace, events.Name, &iceberg.TableCommit{Updates: table.Updates{
 			table.NewAddSchemaUpdate(schema), table.NewSetCurrentSchemaUpdate(-1),
 		}}); err != nil {
 			t.Errorf("schema change: %v", err)
@@ -319,16 +331,16 @@ func (e *requestError) Type() string  { return e.typ }
 // faultyCatalog answers commits with err, after committing them when
 // commitFirst is set.
 type faultyCatalog struct {
-	*iceberg.Server
+	serverCatalog
 	err         error
 	commitFirst bool
 	commits     int
 }
 
-func (c *faultyCatalog) CommitTable(ctx context.Context, bucket string, namespace []string, name, identity string, commit *iceberg.TableCommit) (*iceberg.CommitTableResponse, error) {
+func (c *faultyCatalog) CommitTable(ctx context.Context, bucket string, namespace []string, name string, commit *iceberg.TableCommit) (*iceberg.CommitTableResponse, error) {
 	c.commits++
 	if c.commitFirst {
-		if _, err := c.Server.CommitTable(ctx, bucket, namespace, name, identity, commit); err != nil {
+		if _, err := c.serverCatalog.CommitTable(ctx, bucket, namespace, name, commit); err != nil {
 			return nil, err
 		}
 	}
@@ -358,7 +370,7 @@ func TestAppendCommitFailures(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, fs, files := eventsTable(t)
-			catalog := &faultyCatalog{Server: s, err: tc.err, commitFirst: tc.commitFirst}
+			catalog := &faultyCatalog{serverCatalog: s, err: tc.err, commitFirst: tc.commitFirst}
 			w := newWriter(catalog, files)
 			w.Attempts = tc.attempts
 			meta := load(t, s)
@@ -437,7 +449,7 @@ func TestAppendRemovesFilesWhenStoringFails(t *testing.T) {
 func TestAppendCancelledBetweenAttempts(t *testing.T) {
 	s, fs, files := eventsTable(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	catalog := &faultyCatalog{Server: s, err: &requestError{http.StatusConflict, "CommitFailedException"}}
+	catalog := &faultyCatalog{serverCatalog: s, err: &requestError{http.StatusConflict, "CommitFailedException"}}
 	w := newWriter(catalog, files)
 	w.Backoff = func(int) time.Duration { cancel(); return time.Hour }
 	meta := load(t, s)
@@ -495,7 +507,7 @@ func TestAppendRebuildsOnFormatUpgrade(t *testing.T) {
 	batches := batchesFor(t, meta, twoDays)
 
 	competeOnce(t, fs, func() {
-		if _, err := s.CommitTable(ctx, events.Bucket, events.Namespace, events.Name, "", &iceberg.TableCommit{Updates: table.Updates{table.NewUpgradeFormatVersionUpdate(3)}}); err != nil {
+		if _, err := s.CommitTable(ctx, events.Bucket, events.Namespace, events.Name, &iceberg.TableCommit{Updates: table.Updates{table.NewUpgradeFormatVersionUpdate(3)}}); err != nil {
 			t.Errorf("upgrade: %v", err)
 		}
 		upgraded := load(t, s)
@@ -534,5 +546,72 @@ func TestAppendV3RowLineage(t *testing.T) {
 		if got := load(t, s).NextRowID(); got != want {
 			t.Fatalf("after append %d next-row-id %d, want %d", i, got, want)
 		}
+	}
+}
+
+// A schema or partition spec change that commits no snapshot moves nothing
+// main, the sequence number or the row ids assert: the append still sees it
+// and gives up rather than land files written for the table before it.
+func TestAppendRefusesMetadataOnlyChange(t *testing.T) {
+	ctx := context.Background()
+	for name, change := range map[string]func(meta table.Metadata) table.Updates{
+		"schema": func(meta table.Metadata) table.Updates {
+			schema := icebergtypes.NewSchema(1, append(meta.CurrentSchema().Fields(),
+				icebergtypes.NestedField{ID: 4, Name: "note", Type: icebergtypes.PrimitiveTypes.String})...)
+			return table.Updates{table.NewAddSchemaUpdate(schema), table.NewSetCurrentSchemaUpdate(-1)}
+		},
+		"partition spec": func(meta table.Metadata) table.Updates {
+			spec := icebergtypes.NewPartitionSpecID(1, icebergtypes.PartitionField{SourceIDs: []int{2}, FieldID: 1001, Name: "at_month", Transform: icebergtypes.MonthTransform{}})
+			return table.Updates{table.NewAddPartitionSpecUpdate(&spec, false), table.NewSetDefaultSpecUpdate(-1)}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, fs, files := eventsTable(t)
+			meta := load(t, s)
+			batches := batchesFor(t, meta, twoDays)
+			competeOnce(t, fs, func() {
+				if _, err := s.CommitTable(ctx, events.Bucket, events.Namespace, events.Name, &iceberg.TableCommit{Updates: change(meta)}); err != nil {
+					t.Errorf("change: %v", err)
+				}
+			})
+			_, err := newWriter(s, files).Append(ctx, events, meta, batches)
+			if !errors.Is(err, ErrTableChanged) {
+				t.Fatalf("error %v, want ErrTableChanged", err)
+			}
+			if load(t, s).CurrentSnapshot() != nil {
+				t.Fatal("files written for the old table were committed")
+			}
+			if data, avro := tableFiles(t, fs, meta); len(data)+len(avro) != 0 {
+				t.Fatalf("data %v, avro %v; want nothing left", data, avro)
+			}
+		})
+	}
+}
+
+// takenFiles finds every location taken by a file it did not write.
+type takenFiles struct {
+	FilerFiles
+	deleted []string
+}
+
+func (f *takenFiles) Create(context.Context, string, []byte) error {
+	return fmt.Errorf("create: %w", filer_pb.ErrEntryAlreadyExists)
+}
+
+func (f *takenFiles) Delete(ctx context.Context, location string) error {
+	f.deleted = append(f.deleted, location)
+	return f.FilerFiles.Delete(ctx, location)
+}
+
+// A create refused because a file is there already leaves that file alone.
+func TestAppendKeepsFilesItDidNotWrite(t *testing.T) {
+	s, _, files := eventsTable(t)
+	meta := load(t, s)
+	taken := &takenFiles{FilerFiles: files}
+	if _, err := newWriter(s, taken).Append(context.Background(), events, meta, batchesFor(t, meta, twoDays)); !errors.Is(err, filer_pb.ErrEntryAlreadyExists) {
+		t.Fatalf("error %v, want the taken location", err)
+	}
+	if len(taken.deleted) != 0 {
+		t.Fatalf("deleted %v, want nothing", taken.deleted)
 	}
 }
