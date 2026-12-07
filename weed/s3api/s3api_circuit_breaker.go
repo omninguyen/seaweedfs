@@ -113,17 +113,7 @@ func (cb *CircuitBreaker) Limit(f func(w http.ResponseWriter, r *http.Request), 
 			if !cb.waitForUploadSlot(w, r, charged) {
 				return
 			}
-			defer func() {
-				cb.s3a.inFlightDataLimitCond.L.Lock()
-				defer cb.s3a.inFlightDataLimitCond.L.Unlock()
-				// Decrement counters
-				newUploads := cb.s3a.inFlightUploads.Add(-1)
-				newSize := cb.s3a.inFlightDataSize.Add(-charged)
-				// Update metrics
-				stats.S3InFlightUploadCountGauge.Set(float64(newUploads))
-				stats.S3InFlightUploadBytesGauge.Set(float64(newSize))
-				cb.s3a.inFlightDataLimitCond.Broadcast()
-			}()
+			defer cb.releaseUploadSlot(charged)
 		}
 
 		// Apply circuit breaker logic
@@ -189,12 +179,27 @@ func (cb *CircuitBreaker) uploadCharge(r *http.Request) int64 {
 	return util.GatewayUploadCharge(declaredUploadSize(r), int64(cb.s3a.uploadChunkSize()), cb.s3a.option.ConcurrentUploadLimit)
 }
 
-// waitForUploadSlot reserves charged bytes and one upload slot, or writes the
-// rejection and returns false. The caller releases exactly charged.
-func (cb *CircuitBreaker) waitForUploadSlot(w http.ResponseWriter, r *http.Request, charged int64) bool {
+// releaseUploadSlot gives back what waitForUploadSlot reserved.
+func (cb *CircuitBreaker) releaseUploadSlot(charged int64) {
+	cb.s3a.inFlightDataLimitCond.L.Lock()
+	defer cb.s3a.inFlightDataLimitCond.L.Unlock()
+	// Decrement counters
+	newUploads := cb.s3a.inFlightUploads.Add(-1)
+	newSize := cb.s3a.inFlightDataSize.Add(-charged)
+	// Update metrics
+	stats.S3InFlightUploadCountGauge.Set(float64(newUploads))
+	stats.S3InFlightUploadBytesGauge.Set(float64(newSize))
+	cb.s3a.inFlightDataLimitCond.Broadcast()
+}
+
+// reserveUploadSlot reserves charged bytes and one upload slot, waiting up to
+// the in-flight upload timeout for room, or returns why it could not: ctx's
+// error, or the wait's timeout. The caller releases exactly charged.
+func (cb *CircuitBreaker) reserveUploadSlot(ctx context.Context, charged int64) error {
 	s3a := cb.s3a
 	s3a.inFlightDataLimitCond.L.Lock()
-	err := util.WaitUntil(r.Context(), s3a.inFlightDataLimitCond, s3a.option.InflightUploadDataTimeout, func() bool {
+	defer s3a.inFlightDataLimitCond.L.Unlock()
+	err := util.WaitUntil(ctx, s3a.inFlightDataLimitCond, s3a.option.InflightUploadDataTimeout, func() bool {
 		inFlightDataSize := s3a.inFlightDataSize.Load()
 		if !util.UploadAdmits(inFlightDataSize, charged, s3a.option.ConcurrentUploadLimit) {
 			glog.V(4).Infof("wait because inflight data %d + %d > %d", inFlightDataSize, charged, s3a.option.ConcurrentUploadLimit)
@@ -207,16 +212,23 @@ func (cb *CircuitBreaker) waitForUploadSlot(w http.ResponseWriter, r *http.Reque
 		}
 		return true
 	})
-	if err == nil {
-		// Increment counters
-		newUploads := s3a.inFlightUploads.Add(1)
-		newSize := s3a.inFlightDataSize.Add(charged)
-		// Update metrics
-		stats.S3InFlightUploadCountGauge.Set(float64(newUploads))
-		stats.S3InFlightUploadBytesGauge.Set(float64(newSize))
+	if err != nil {
+		return err
 	}
-	s3a.inFlightDataLimitCond.L.Unlock()
+	// Increment counters
+	newUploads := s3a.inFlightUploads.Add(1)
+	newSize := s3a.inFlightDataSize.Add(charged)
+	// Update metrics
+	stats.S3InFlightUploadCountGauge.Set(float64(newUploads))
+	stats.S3InFlightUploadBytesGauge.Set(float64(newSize))
+	return nil
+}
 
+// waitForUploadSlot reserves charged bytes and one upload slot, or writes the
+// rejection and returns false. The caller releases exactly charged.
+func (cb *CircuitBreaker) waitForUploadSlot(w http.ResponseWriter, r *http.Request, charged int64) bool {
+	s3a := cb.s3a
+	err := cb.reserveUploadSlot(r.Context(), charged)
 	if err == nil {
 		return true
 	}
