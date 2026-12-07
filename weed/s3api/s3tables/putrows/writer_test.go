@@ -19,6 +19,7 @@ import (
 	"github.com/seaweedfs/seaweedfs/weed/s3api/iceberg"
 	"github.com/seaweedfs/seaweedfs/weed/s3api/s3tables"
 	"github.com/seaweedfs/seaweedfs/weed/s3api/s3tables/s3tablestest"
+	"google.golang.org/grpc"
 )
 
 type filerClient struct{ client filer_pb.SeaweedFilerClient }
@@ -26,6 +27,9 @@ type filerClient struct{ client filer_pb.SeaweedFilerClient }
 func (f filerClient) WithFilerClient(_ bool, fn func(filer_pb.SeaweedFilerClient) error) error {
 	return fn(f.client)
 }
+
+func (f filerClient) AdjustedUrl(location *filer_pb.Location) string { return location.Url }
+func (f filerClient) GetDataCenter() string                          { return "" }
 
 // serverCatalog is an *iceberg.Server as the writer's catalog: with no
 // identity, which the in-memory catalog lets through.
@@ -474,6 +478,8 @@ func TestFilerFilesLocations(t *testing.T) {
 		"s3://warehouse/sales/events/x.parquet/",
 		"http://warehouse/sales/events/x.parquet",
 		"/buckets/warehouse/sales/events/x.parquet",
+		"s3://warehouse/sales/events\\x.parquet",
+		"s3://warehouse/sales/events/x\x00.parquet",
 	} {
 		if err := files.Create(ctx, location, []byte("x")); err == nil {
 			t.Errorf("created %s", location)
@@ -635,5 +641,71 @@ func TestAppendRebuildsOnUpgradeAlone(t *testing.T) {
 	head := meta.CurrentSnapshot()
 	if meta.Version() != 3 || head.SnapshotID != result.SnapshotID || head.FirstRowID == nil || *head.FirstRowID != 0 || meta.NextRowID() != 3 {
 		t.Fatalf("v%d head %+v next-row-id %d, want a v3 snapshot of rows 0 to 2", meta.Version(), head, meta.NextRowID())
+	}
+}
+
+// With a root, files are created and deleted only under it, the table's
+// location, while one anywhere in the bucket can still be read.
+func TestFilerFilesRoot(t *testing.T) {
+	_, _, files := eventsTable(t)
+	ctx := context.Background()
+	outside := "s3://warehouse/sales/other/metadata/snap.avro"
+	if err := files.Create(ctx, outside, []byte("list")); err != nil {
+		t.Fatalf("create without a root: %v", err)
+	}
+	files.Root = "s3://warehouse/sales/events/"
+	if err := files.Create(ctx, "s3://warehouse/sales/events-other/x.parquet", []byte("x")); err == nil {
+		t.Fatal("created outside the root, under a sibling sharing its prefix")
+	}
+	if err := files.Delete(ctx, outside); err == nil {
+		t.Fatal("deleted outside the root")
+	}
+	if data, err := files.Read(ctx, outside); err != nil || string(data) != "list" {
+		t.Fatalf("read %q, %v; want a file outside the root read", data, err)
+	}
+	if err := files.Create(ctx, "s3://warehouse/sales/events/data/x.parquet", []byte("x")); err != nil {
+		t.Fatalf("create under the root: %v", err)
+	}
+}
+
+// remoteFiler caches a remote-only entry as a remote mount's filer does.
+type remoteFiler struct {
+	filerClient
+	cached  *filer_pb.Entry
+	caching int
+}
+
+func (f *remoteFiler) WithFilerClient(_ bool, fn func(filer_pb.SeaweedFilerClient) error) error {
+	return fn(remoteClient{SeaweedFilerClient: f.client, filer: f})
+}
+
+type remoteClient struct {
+	filer_pb.SeaweedFilerClient
+	filer *remoteFiler
+}
+
+func (c remoteClient) CacheRemoteObjectToLocalCluster(_ context.Context, req *filer_pb.CacheRemoteObjectToLocalClusterRequest, _ ...grpc.CallOption) (*filer_pb.CacheRemoteObjectToLocalClusterResponse, error) {
+	c.filer.caching++
+	if req.MaxSize != maxReadSize {
+		return nil, fmt.Errorf("max size %d, want %d", req.MaxSize, maxReadSize)
+	}
+	return &filer_pb.CacheRemoteObjectToLocalClusterResponse{Entry: c.filer.cached}, nil
+}
+
+// A manifest list a remote mount holds only remotely is cached, then read.
+func TestFilerFilesReadsRemoteOnlyFiles(t *testing.T) {
+	_, fs, files := eventsTable(t)
+	location := "s3://warehouse/sales/events/metadata/snap.avro"
+	dir := path.Join(s3tables.TablesPath, "warehouse/sales/events/metadata")
+	if _, err := fs.Client.CreateEntry(context.Background(), &filer_pb.CreateEntryRequest{Directory: dir, Entry: &filer_pb.Entry{
+		Name: "snap.avro", Attributes: &filer_pb.FuseAttributes{FileSize: 4}, RemoteEntry: &filer_pb.RemoteEntry{RemoteSize: 4},
+	}}); err != nil {
+		t.Fatalf("seed remote-only entry: %v", err)
+	}
+	remote := &remoteFiler{filerClient: files.Filer.(filerClient), cached: &filer_pb.Entry{Name: "snap.avro", Content: []byte("list")}}
+	files.Filer = remote
+	data, err := files.Read(context.Background(), location)
+	if err != nil || string(data) != "list" || remote.caching != 1 {
+		t.Fatalf("read %q, %v after %d caching calls; want the cached file", data, err, remote.caching)
 	}
 }

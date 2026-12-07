@@ -18,6 +18,7 @@ import (
 	"github.com/apache/iceberg-go/table"
 	"github.com/gorilla/mux"
 	"github.com/seaweedfs/seaweedfs/weed/glog"
+	"github.com/seaweedfs/seaweedfs/weed/pb/filer_pb"
 	"github.com/seaweedfs/seaweedfs/weed/s3api/iceberg"
 	"github.com/seaweedfs/seaweedfs/weed/s3api/s3_constants"
 	"github.com/seaweedfs/seaweedfs/weed/s3api/s3tables"
@@ -85,7 +86,7 @@ type putRowsHandler struct {
 	// authorize checks the caller of r may write rows to the table tableARN
 	// names.
 	authorize  func(r *http.Request, tableARN string) (*s3tables.PutRowsTable, error)
-	filer      s3tables.FilerClient
+	filer      filer_pb.FilerClient
 	catalog    putrows.Catalog
 	maxPayload int64
 	limits     putrows.Limits
@@ -97,7 +98,7 @@ func newPutRowsHandler(tables *S3TablesApiServer) *putRowsHandler {
 
 // newPutRowsHandlerOn serves PutRows with the S3 Tables handler authorizing
 // requests and a catalog of its own over filer.
-func newPutRowsHandlerOn(handler *s3tables.S3TablesHandler, filer s3tables.FilerClient) *putRowsHandler {
+func newPutRowsHandlerOn(handler *s3tables.S3TablesHandler, filer filer_pb.FilerClient) *putRowsHandler {
 	return &putRowsHandler{
 		authorize: func(r *http.Request, tableARN string) (*s3tables.PutRowsTable, error) {
 			return handler.AuthorizePutRows(r, filer, tableARN)
@@ -276,7 +277,7 @@ func (h *putRowsHandler) putRows(r *http.Request) (int64, *putRowsError) {
 
 	writer := &putrows.Writer{
 		Catalog: h.catalog,
-		Files:   putrows.FilerFiles{Filer: h.filer, Bucket: target.BucketName},
+		Files:   putrows.FilerFiles{Filer: h.filer, Bucket: target.BucketName, Root: meta.Location()},
 	}
 	result, err := writer.Append(r.Context(), putrows.Table{Bucket: target.BucketName, Namespace: target.Namespace, Name: target.Name}, meta, batches)
 	if err != nil {
@@ -395,8 +396,11 @@ func (h *putRowsHandler) bodyError(body io.Reader, sum hash.Hash, expected []byt
 
 // putRowsCatalogError answers for an error of the catalog or the writer.
 func putRowsCatalogError(err error) *putRowsError {
-	if errors.Is(err, putrows.ErrTableChanged) {
+	switch {
+	case errors.Is(err, putrows.ErrTableChanged):
 		return &putRowsError{http.StatusConflict, putRowsInvalidState, err.Error() + ", retry the request"}
+	case errors.Is(err, s3tables.ErrUnsupportedTable):
+		return badPutRows("%v", err)
 	}
 	status := http.StatusInternalServerError
 	var tableErr *s3tables.S3TablesError

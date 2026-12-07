@@ -294,45 +294,15 @@ func lookupFileByIcebergPath(ctx context.Context, client filer_pb.SeaweedFilerCl
 }
 
 // cacheRemoteOnlyEntry downloads a remote-only entry's object to the local
-// cluster and returns the cached entry. maxSize bounds what the filer will
-// download: the entry it resolves at cache time can differ from the one
-// checked here, and the download would run to its full remote size. One
-// retry covers a cache call racing an uncache of the same entry; an entry
-// still remote-only after caching is an error.
+// cluster and returns the cached entry; see s3tables.CacheRemoteOnly.
 func cacheRemoteOnlyEntry(ctx context.Context, client filer_pb.SeaweedFilerClient, fullPath string, entry *filer_pb.Entry, maxSize int64) (*filer_pb.Entry, error) {
-	if !isRemoteOnly(entry) {
-		return entry, nil
-	}
-	dir, name := path.Dir(fullPath), path.Base(fullPath)
-	var err error
-	for attempt := 0; attempt < 2 && isRemoteOnly(entry); attempt++ {
-		var resp *filer_pb.CacheRemoteObjectToLocalClusterResponse
-		resp, err = client.CacheRemoteObjectToLocalCluster(ctx, &filer_pb.CacheRemoteObjectToLocalClusterRequest{
-			Directory: dir,
-			Name:      name,
-			MaxSize:   maxSize,
-		})
-		switch {
-		case err != nil:
-		case resp == nil || resp.Entry == nil:
-			err = errors.New("no entry returned")
-		default:
-			entry = resp.Entry
-		}
-	}
-	if err != nil {
-		return nil, fmt.Errorf("cache remote file %s: %w", fullPath, err)
-	}
-	if isRemoteOnly(entry) {
-		return nil, fmt.Errorf("cache remote file %s: still remote-only after caching", fullPath)
-	}
-	return entry, nil
+	return s3tables.CacheRemoteOnly(ctx, client, fullPath, entry, maxSize)
 }
 
 // isRemoteOnly reports whether an entry of a remote-mounted bucket holds no
 // bytes locally: no chunks and no inline content, only its RemoteEntry.
 func isRemoteOnly(entry *filer_pb.Entry) bool {
-	return entry.IsInRemoteOnly() && len(entry.Content) == 0
+	return s3tables.IsRemoteOnly(entry)
 }
 
 // loadFileByIcebergPath loads a file from the filer given an Iceberg-style path.
@@ -347,7 +317,7 @@ func loadFileByIcebergPath(ctx context.Context, client filer_pb.SeaweedFilerClie
 // readEntryContent returns an entry's bytes: its inline content, or a chunked
 // file read through the volume servers.
 func readEntryContent(ctx context.Context, client filer_pb.SeaweedFilerClient, entry *filer_pb.Entry, name string) ([]byte, error) {
-	return s3tables.ReadEntry(ctx, client, entry, name)
+	return s3tables.ReadEntry(ctx, singleFilerClient{client: client}, entry, name, 0)
 }
 
 // parquetSchemaByIcebergPath reads a file's parquet schema from its footer,

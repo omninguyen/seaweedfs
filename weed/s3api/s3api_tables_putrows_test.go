@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"net/http"
 	"net/http/httptest"
@@ -38,6 +39,9 @@ type putRowsTestFiler struct{ client filer_pb.SeaweedFilerClient }
 func (f putRowsTestFiler) WithFilerClient(_ bool, fn func(filer_pb.SeaweedFilerClient) error) error {
 	return fn(f.client)
 }
+
+func (f putRowsTestFiler) AdjustedUrl(location *filer_pb.Location) string { return location.Url }
+func (f putRowsTestFiler) GetDataCenter() string                          { return "" }
 
 const putRowsTestARN = "arn:aws:s3tables:us-east-1:000000000000:bucket/warehouse/table/sales/events"
 
@@ -327,6 +331,7 @@ func TestPutRowsCatalogErrors(t *testing.T) {
 		{&s3tables.S3TablesError{Type: s3tables.ErrCodeConflict}, 409, putRowsInvalidState},
 		{&s3tables.S3TablesError{Type: s3tables.ErrCodeInternalError}, 500, putRowsInternal},
 		{errors.New("filer unreachable"), 500, putRowsInternal},
+		{fmt.Errorf("write data file: %w", s3tables.ErrUnsupportedTable), 400, putRowsBadRequest},
 	} {
 		if got := putRowsCatalogError(tc.err); got.status != tc.status || got.code != tc.code {
 			t.Errorf("%v: %d %s, want %d %s", tc.err, got.status, got.code, tc.status, tc.code)

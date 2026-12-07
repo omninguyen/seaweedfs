@@ -190,3 +190,31 @@ func TestSaveFilerFileFailsWhenUploadFails(t *testing.T) {
 		t.Errorf("entry created despite the failed upload: %d inline bytes", len(entry.Content))
 	}
 }
+
+// A cluster that encrypts volume data (-encryptVolumeData) gets a large file's
+// chunks encrypted, each with its key on the entry.
+func TestSaveFilerFileEncryptsChunksWhenTheFilerDoes(t *testing.T) {
+	fakeServer, client := startFakeFiler(t)
+	volumeServer := startFakeVolumeServer(t)
+	fakeServer.enableAssign(volumeServer.hostPort(t))
+	fakeServer.mu.Lock()
+	fakeServer.cipher = true
+	fakeServer.mu.Unlock()
+
+	content := bytes.Repeat([]byte("parquet "), s3tables.InlineFileLimit)
+	if err := saveFilerFile(context.Background(), client, "/buckets/lake/ns/tbl/data", "enc.parquet", content); err != nil {
+		t.Fatalf("saveFilerFile: %v", err)
+	}
+	entry := fakeServer.getEntry("/buckets/lake/ns/tbl/data", "enc.parquet")
+	if entry == nil || len(entry.Chunks) == 0 {
+		t.Fatal("no chunked entry")
+	}
+	for _, chunk := range entry.Chunks {
+		if len(chunk.CipherKey) == 0 {
+			t.Fatalf("chunk %s has no cipher key", chunk.FileId)
+		}
+		if bytes.Contains(volumeServer.dataFor(chunk.FileId), []byte("parquet parquet")) {
+			t.Fatalf("chunk %s is stored in plain text", chunk.FileId)
+		}
+	}
+}
