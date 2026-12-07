@@ -20,6 +20,11 @@ import (
 // data files' Parquet codec from.
 const parquetCompressionProperty = "write.parquet.compression-codec"
 
+// ErrUnsupportedTable marks a refusal of the table itself, not of the rows or
+// the call: a format version, a column type or a property this package does
+// not write. Asking again does not help.
+var ErrUnsupportedTable = errors.New("the table is not supported")
+
 // PendingDataFile is a Parquet data file written for a table but not yet
 // stored or committed: the bytes to save at Path, and the entry a manifest
 // adds them with.
@@ -51,7 +56,7 @@ func WriteDataFile(meta table.Metadata, partition map[int]any, record arrow.Reco
 		return nil, errors.New("a data file needs table metadata and rows")
 	}
 	if meta.Version() < 2 {
-		return nil, fmt.Errorf("writing to a format v%d table is not supported", meta.Version())
+		return nil, fmt.Errorf("%w: writing to a format v%d table is not supported", ErrUnsupportedTable, meta.Version())
 	}
 	location := strings.TrimRight(meta.Location(), "/")
 	if location == "" {
@@ -114,7 +119,7 @@ func refuseV3OnlyTypes(schema *iceberg.Schema) error {
 	for _, field := range fields {
 		switch field.Type.(type) {
 		case iceberg.UnknownType, iceberg.VariantType, iceberg.GeometryType, iceberg.GeographyType:
-			return fmt.Errorf("column %s has type %s, which is not supported yet", field.Name, field.Type)
+			return fmt.Errorf("%w: column %s has type %s, which is not supported yet", ErrUnsupportedTable, field.Name, field.Type)
 		}
 	}
 	return nil
@@ -232,7 +237,7 @@ func parquetCodec(props iceberg.Properties) (compress.Compression, error) {
 	case "uncompressed", "none":
 		return compress.Codecs.Uncompressed, nil
 	default:
-		return compress.Codecs.Uncompressed, fmt.Errorf("%s %q is not supported", parquetCompressionProperty, name)
+		return compress.Codecs.Uncompressed, fmt.Errorf("%w: %s %q is not supported", ErrUnsupportedTable, parquetCompressionProperty, name)
 	}
 }
 

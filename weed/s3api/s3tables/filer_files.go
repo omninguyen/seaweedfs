@@ -1,10 +1,10 @@
 package s3tables
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"path"
 	"time"
 
@@ -15,6 +15,7 @@ import (
 	"github.com/seaweedfs/seaweedfs/weed/security"
 	"github.com/seaweedfs/seaweedfs/weed/util"
 	util_http "github.com/seaweedfs/seaweedfs/weed/util/http"
+	"github.com/seaweedfs/seaweedfs/weed/wdclient"
 )
 
 const (
@@ -85,8 +86,8 @@ func uploadChunks(ctx context.Context, client filer_pb.SeaweedFilerClient, fullP
 		if err != nil {
 			return nil, nil, err
 		}
-		if resp.Error != "" {
-			return nil, nil, errors.New(resp.Error)
+		if err := filer_pb.AssignVolumeResponseError(resp); err != nil {
+			return nil, nil, err
 		}
 		if resp.Location == nil || resp.FileId == "" {
 			return nil, nil, fmt.Errorf("assign volume returned no location")
@@ -101,11 +102,13 @@ func uploadChunks(ctx context.Context, client filer_pb.SeaweedFilerClient, fullP
 		}, nil
 	}
 
-	digest, err := filer_pb.ReadFilerDigest(ctx, client)
+	// the digest the chunks are checked with, and whether the cluster encrypts
+	// what it stores on volumes (-encryptVolumeData)
+	conf, err := client.GetFilerConfiguration(ctx, &filer_pb.GetFilerConfigurationRequest{})
 	if err != nil {
-		return nil, fmt.Errorf("read filer digest: %w", err)
+		return nil, fmt.Errorf("read filer configuration: %w", err)
 	}
-	if err := util.CheckDigest(digest); err != nil {
+	if err := util.CheckDigest(conf.Digest); err != nil {
 		return nil, fmt.Errorf("filer digest: %w", err)
 	}
 
@@ -113,7 +116,8 @@ func uploadChunks(ctx context.Context, client filer_pb.SeaweedFilerClient, fullP
 	result, err := operation.UploadReaderInChunks(ctx, util.NewBytesReader(content), &operation.ChunkedUploadOption{
 		ChunkSize:  FileChunkSize,
 		AssignFunc: assignFn,
-		Digest:     digest,
+		Digest:     conf.Digest,
+		Cipher:     conf.Cipher,
 	})
 	if err != nil {
 		if result != nil {
@@ -133,46 +137,85 @@ func warnOrphanChunks(chunks []*filer_pb.FileChunk, fullPath string) {
 }
 
 // ReadEntry returns the bytes of a file entry: its inline content, or its
-// chunks read through the volume servers. name is for errors. A table's files
-// are never empty, so an entry with neither is an error.
-func ReadEntry(ctx context.Context, client filer_pb.SeaweedFilerClient, entry *filer_pb.Entry, name string) ([]byte, error) {
+// chunks read through the volume servers filerClient resolves, as long as ctx
+// lasts. name is for errors; maxSize, when positive, bounds what is read. A
+// table's files are never empty, so an entry with neither is an error, as is
+// one only a remote mount holds: CacheRemoteOnly brings it in first.
+func ReadEntry(ctx context.Context, filerClient filer_pb.FilerClient, entry *filer_pb.Entry, name string, maxSize int64) ([]byte, error) {
 	if len(entry.Content) > 0 {
+		if maxSize > 0 && int64(len(entry.Content)) > maxSize {
+			return nil, fmt.Errorf("file %s is %d bytes, more than the %d read", name, len(entry.Content), maxSize)
+		}
 		return entry.Content, nil
 	}
-	if len(entry.Chunks) == 0 {
+	if len(entry.GetChunks()) == 0 {
 		return nil, fmt.Errorf("file %s is empty (%d bytes in its attributes, no content or chunks)", name, entry.GetAttributes().GetFileSize())
+	}
+	size := int64(filer.FileSize(entry))
+	if maxSize > 0 && size > maxSize {
+		return nil, fmt.Errorf("file %s is %d bytes, more than the %d read", name, size, maxSize)
 	}
 
 	util_http.InitGlobalHttpClient()
-	reader := filer.NewFileReader(chunkReaderClient{client}, entry)
-	if closer, ok := reader.(io.Closer); ok {
-		defer closer.Close()
-	}
-	data, err := io.ReadAll(reader)
+	stream, err := filer.PrepareStreamContentWithThrottler(ctx, lookupFileID(filer.LookupFn(filerClient)), noVolumeJwt, entry.GetChunks(), 0, size, 0)
 	if err != nil {
 		return nil, fmt.Errorf("read chunked file %s: %w", name, err)
 	}
-	return data, nil
-}
-
-// chunkReaderClient is the filer client a chunk reader resolves volumes
-// through.
-type chunkReaderClient struct {
-	client filer_pb.SeaweedFilerClient
-}
-
-func (c chunkReaderClient) WithFilerClient(_ bool, fn func(filer_pb.SeaweedFilerClient) error) error {
-	return fn(c.client)
-}
-
-func (c chunkReaderClient) AdjustedUrl(location *filer_pb.Location) string {
-	if location == nil {
-		return ""
+	var buf bytes.Buffer
+	buf.Grow(int(size))
+	if err := stream(&buf); err != nil {
+		return nil, fmt.Errorf("read chunked file %s: %w", name, err)
 	}
-	if location.PublicUrl != "" {
-		return location.PublicUrl
-	}
-	return location.Url
+	return buf.Bytes(), nil
 }
 
-func (c chunkReaderClient) GetDataCenter() string { return "" }
+// lookupFileID resolves the volume servers of a chunk for a stream reader.
+type lookupFileID wdclient.LookupFileIdFunctionType
+
+func (fn lookupFileID) GetLookupFileIdFunction() wdclient.LookupFileIdFunctionType {
+	return wdclient.LookupFileIdFunctionType(fn)
+}
+
+func noVolumeJwt(string) string { return "" }
+
+// CacheRemoteOnly returns entry ready to read: as it is, or, for a file of a
+// remote-mounted bucket the local cluster does not hold, as the filer caches
+// it from the remote, which maxSize, when positive, bounds. The entry it
+// caches can differ from the one checked here, so the filer is told the
+// bound; one retry covers caching that races an uncache, and an entry still
+// remote-only after caching is an error.
+func CacheRemoteOnly(ctx context.Context, client filer_pb.SeaweedFilerClient, fullPath string, entry *filer_pb.Entry, maxSize int64) (*filer_pb.Entry, error) {
+	if !IsRemoteOnly(entry) {
+		return entry, nil
+	}
+	dir, name := path.Dir(fullPath), path.Base(fullPath)
+	var err error
+	for attempt := 0; attempt < 2 && IsRemoteOnly(entry); attempt++ {
+		var resp *filer_pb.CacheRemoteObjectToLocalClusterResponse
+		resp, err = client.CacheRemoteObjectToLocalCluster(ctx, &filer_pb.CacheRemoteObjectToLocalClusterRequest{
+			Directory: dir,
+			Name:      name,
+			MaxSize:   maxSize,
+		})
+		switch {
+		case err != nil:
+		case resp == nil || resp.Entry == nil:
+			err = errors.New("no entry returned")
+		default:
+			entry = resp.Entry
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cache remote file %s: %w", fullPath, err)
+	}
+	if IsRemoteOnly(entry) {
+		return nil, fmt.Errorf("cache remote file %s: still remote-only after caching", fullPath)
+	}
+	return entry, nil
+}
+
+// IsRemoteOnly reports whether an entry of a remote-mounted bucket holds no
+// bytes locally: no chunks and no inline content, only its RemoteEntry.
+func IsRemoteOnly(entry *filer_pb.Entry) bool {
+	return entry.IsInRemoteOnly() && len(entry.Content) == 0
+}

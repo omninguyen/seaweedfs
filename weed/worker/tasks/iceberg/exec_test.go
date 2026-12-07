@@ -47,6 +47,9 @@ type fakeFilerServer struct {
 	// applies the next update but answers with an error, as a lost reply does
 	loseUpdateReply bool
 
+	// cipher is what GetFilerConfiguration answers -encryptVolumeData with.
+	cipher bool
+
 	// Set by enableAssign to serve AssignVolume against a fake volume server.
 	assignVolumeServer string
 	assignCount        int
@@ -234,7 +237,9 @@ func (f *fakeFilerServer) AssignVolume(_ context.Context, _ *filer_pb.AssignVolu
 // GetFilerConfiguration reports no digest, as a filer that predates the
 // setting does, so uploads use the test process's digest mode.
 func (f *fakeFilerServer) GetFilerConfiguration(context.Context, *filer_pb.GetFilerConfigurationRequest) (*filer_pb.GetFilerConfigurationResponse, error) {
-	return &filer_pb.GetFilerConfigurationResponse{}, nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return &filer_pb.GetFilerConfigurationResponse{Cipher: f.cipher}, nil
 }
 
 func (f *fakeFilerServer) Ping(_ context.Context, _ *filer_pb.PingRequest) (*filer_pb.PingResponse, error) {

@@ -80,6 +80,14 @@ func (st *S3TablesApiServer) WithFilerClient(streamingMode bool, fn func(filer_p
 	return st.s3a.WithFilerClient(streamingMode, fn)
 }
 
+// AdjustedUrl and GetDataCenter make it a filer_pb.FilerClient, which reads
+// chunks the way the gateway does.
+func (st *S3TablesApiServer) AdjustedUrl(location *filer_pb.Location) string {
+	return st.s3a.AdjustedUrl(location)
+}
+
+func (st *S3TablesApiServer) GetDataCenter() string { return st.s3a.GetDataCenter() }
+
 // registerS3TablesRoutes registers S3 Tables API routes
 func (s3a *S3ApiServer) registerS3TablesRoutes(router *mux.Router) {
 	// Create S3 Tables handler

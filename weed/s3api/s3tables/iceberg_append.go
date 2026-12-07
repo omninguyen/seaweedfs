@@ -52,7 +52,7 @@ func BuildAppend(meta table.Metadata, readFile func(location string) ([]byte, er
 	}
 	version := meta.Version()
 	if version < 2 {
-		return nil, fmt.Errorf("appending to a format v%d table is not supported", version)
+		return nil, fmt.Errorf("%w: appending to a format v%d table is not supported", ErrUnsupportedTable, version)
 	}
 	location := strings.TrimRight(meta.Location(), "/")
 	if location == "" {
