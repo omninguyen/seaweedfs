@@ -2,9 +2,11 @@ package s3api
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -171,6 +173,63 @@ func TestPutRowsWithSDK(t *testing.T) {
 	if got := loadEvents(t, filer).CurrentSnapshot().Summary.Properties["total-records"]; got != "4" {
 		t.Fatalf("total-records %s after a refused payload, want 4", got)
 	}
+
+	out, err = client.PutRows(ctx, &awss3tables.PutRowsInput{
+		TableARN:      aws.String(putRowsTestARN),
+		PayloadFormat: awstypes.PayloadFormatAvro,
+		Payload:       avroEvents(t, "deflate", avroEvent{5, "2024-01-05T00:00:00Z", "five"}, avroEvent{6, "2024-01-05T12:00:00Z", ""}),
+	})
+	if err != nil {
+		t.Fatalf("put Avro rows: %v", err)
+	}
+	if *out.AcceptedRows != 2 || loadEvents(t, filer).CurrentSnapshot().Summary.Properties["total-records"] != "6" {
+		t.Fatalf("accepted %d, want 2 more rows for 6 in all", *out.AcceptedRows)
+	}
+}
+
+type avroEvent struct {
+	id   int64
+	at   string
+	note string // "" for null
+}
+
+// avroEvents is an Avro object container file of events in one block, its
+// codec null or deflate.
+func avroEvents(t *testing.T, codec string, events ...avroEvent) []byte {
+	t.Helper()
+	str := func(b []byte, s string) []byte { return append(binary.AppendVarint(b, int64(len(s))), s...) }
+	var rows []byte
+	for _, e := range events {
+		at, err := time.Parse(time.RFC3339, e.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = binary.AppendVarint(rows, e.id)
+		rows = binary.AppendVarint(rows, at.UnixMicro())
+		if e.note == "" {
+			rows = binary.AppendVarint(rows, 0)
+		} else {
+			rows = str(binary.AppendVarint(rows, 1), e.note)
+		}
+	}
+	if codec == "deflate" {
+		var buf bytes.Buffer
+		fw, _ := flate.NewWriter(&buf, flate.DefaultCompression)
+		fw.Write(rows)
+		fw.Close()
+		rows = buf.Bytes()
+	}
+	sync := bytes.Repeat([]byte{0x5a}, 16)
+	file := []byte("Obj\x01")
+	file = binary.AppendVarint(file, 2)
+	file = str(file, "avro.schema")
+	file = str(file, `{"type":"record","name":"event","fields":[{"name":"id","type":"long"},`+
+		`{"name":"at","type":{"type":"long","logicalType":"timestamp-micros"}},{"name":"note","type":["null","string"]}]}`)
+	file = str(str(file, "avro.codec"), codec)
+	file = append(binary.AppendVarint(file, 0), sync...)
+	file = binary.AppendVarint(file, int64(len(events)))
+	file = binary.AppendVarint(file, int64(len(rows)))
+	return append(append(file, rows...), sync...)
 }
 
 // putRowsRequest is a PutRows request for body, with a CRC32 checksum and
@@ -219,6 +278,17 @@ func requestAsIdentity(r *http.Request, name string, actions ...string) *http.Re
 func TestPutRowsRefusals(t *testing.T) {
 	h, filer := putRowsTestTable(t, "2")
 	h.maxPayload = 4096
+	avro := func(r *http.Request) { r.Header.Set("x-amz-payload-format", "AVRO") }
+	avroWith := func(fields string) []byte {
+		schema := `{"type":"record","name":"r","fields":[` + fields + `]}`
+		file := binary.AppendVarint([]byte("Obj\x01"), 1)
+		file = binary.AppendVarint(file, int64(len("avro.schema")))
+		file = append(file, "avro.schema"...)
+		file = binary.AppendVarint(file, int64(len(schema)))
+		file = append(file, schema...)
+		file = append(binary.AppendVarint(file, 0), make([]byte, 16)...)
+		return append(append(file, 2, 2, 'x'), make([]byte, 16)...)
+	}
 	big := strings.Repeat(`{"id":1,"at":"2024-01-02T10:00:00Z","note":"`+strings.Repeat("x", 100)+`"}`+"\n", 40)
 
 	for name, tc := range map[string]struct {
@@ -232,10 +302,17 @@ func TestPutRowsRefusals(t *testing.T) {
 		"long table ARN":    {[]byte(threeRows), func(r *http.Request) { r.URL.RawQuery = "tableArn=" + strings.Repeat("a", 2049) }, 400, putRowsBadRequest, "longer than"},
 		"another channel":   {[]byte(threeRows), func(r *http.Request) { r.URL.RawQuery += "&channelId=fast" }, 400, putRowsBadRequest, "only the default channel"},
 		"no payload format": {[]byte(threeRows), func(r *http.Request) { r.Header.Del("x-amz-payload-format") }, 400, putRowsBadRequest, "x-amz-payload-format is required"},
-		"AVRO":              {[]byte(threeRows), func(r *http.Request) { r.Header.Set("x-amz-payload-format", "AVRO") }, 400, putRowsBadRequest, "AVRO payloads are not supported yet"},
-		"aws-chunked":       {[]byte(threeRows), func(r *http.Request) { r.Header.Set("X-Amz-Content-Sha256", "STREAMING-UNSIGNED-PAYLOAD-TRAILER") }, 400, putRowsBadRequest, "aws-chunked"},
-		"brotli":            {[]byte(threeRows), func(r *http.Request) { r.Header.Set("Content-Encoding", "br") }, 400, putRowsBadRequest, "Content-Encoding \"br\""},
-		"encoded twice":     {[]byte(threeRows), func(r *http.Request) { r.Header.Set("Content-Encoding", "gzip, gzip") }, 400, putRowsBadRequest, "encoded once"},
+		"JSON sent as AVRO": {[]byte(threeRows), avro, 400, putRowsBadRequest, "not an Avro object container file"},
+		"AVRO sent as JSON": {avroEvents(t, "null", avroEvent{1, "2024-01-02T10:00:00Z", ""}), nil, 400, putRowsBadRequest, "row 1"},
+		"AVRO gzip codec": {gzipped(string(avroEvents(t, "deflate", avroEvent{1, "2024-01-02T10:00:00Z", ""}))), func(r *http.Request) {
+			avro(r)
+			r.Header.Set("Content-Encoding", "gzip")
+		}, 400, putRowsBadRequest, "compress a payload once"},
+		"AVRO off the schema": {avroWith(`{"name":"id","type":"string"}`), avro, 400, putRowsBadRow, "column id has type long"},
+		"AVRO cut short":      {avroEvents(t, "null", avroEvent{1, "0001-01-01T00:00:00Z", ""})[:60], avro, 400, putRowsBadRequest, "cut short"},
+		"aws-chunked":         {[]byte(threeRows), func(r *http.Request) { r.Header.Set("X-Amz-Content-Sha256", "STREAMING-UNSIGNED-PAYLOAD-TRAILER") }, 400, putRowsBadRequest, "aws-chunked"},
+		"brotli":              {[]byte(threeRows), func(r *http.Request) { r.Header.Set("Content-Encoding", "br") }, 400, putRowsBadRequest, "Content-Encoding \"br\""},
+		"encoded twice":       {[]byte(threeRows), func(r *http.Request) { r.Header.Set("Content-Encoding", "gzip, gzip") }, 400, putRowsBadRequest, "encoded once"},
 		"no checksum": {[]byte(threeRows), func(r *http.Request) {
 			r.Header.Del("x-amz-sdk-checksum-algorithm")
 			r.Header.Del("x-amz-checksum-crc32")
@@ -348,6 +425,12 @@ func TestPutRowsCharge(t *testing.T) {
 		}
 		return r
 	}
+	// an Avro file's codec can inflate its blocks to the limit
+	avroRequest := func(length int64) *http.Request {
+		r := request(length, "")
+		r.Header.Set("x-amz-payload-format", "AVRO")
+		return r
+	}
 	for _, tc := range []struct {
 		r     *http.Request
 		limit int64
@@ -355,6 +438,7 @@ func TestPutRowsCharge(t *testing.T) {
 	}{
 		{request(1000, ""), 0, putRowsBaseCharge + 5000},
 		{request(1000, "gzip"), 0, putRowsBaseCharge + 1000 + 4*putRowsMaxPayload},
+		{avroRequest(1000), 0, putRowsBaseCharge + 1000 + 4*putRowsMaxPayload},
 		{request(-1, ""), 0, putRowsBaseCharge + 5*putRowsMaxPayload},
 		{request(1<<30, ""), 0, putRowsBaseCharge + 5*putRowsMaxPayload},
 		{request(1000, ""), 6000, 3000},
