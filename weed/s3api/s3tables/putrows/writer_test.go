@@ -615,3 +615,25 @@ func TestAppendKeepsFilesItDidNotWrite(t *testing.T) {
 		t.Fatalf("deleted %v, want nothing", taken.deleted)
 	}
 }
+
+// An upgrade to format v3 alone moves nothing the append asserts, yet its
+// snapshot, built without row lineage, cannot land on v3: it is rebuilt.
+func TestAppendRebuildsOnUpgradeAlone(t *testing.T) {
+	s, fs, files := eventsTable(t)
+	ctx := context.Background()
+	meta := load(t, s)
+	competeOnce(t, fs, func() {
+		if _, err := s.CommitTable(ctx, events.Bucket, events.Namespace, events.Name, &iceberg.TableCommit{Updates: table.Updates{table.NewUpgradeFormatVersionUpdate(3)}}); err != nil {
+			t.Errorf("upgrade: %v", err)
+		}
+	})
+	result, err := newWriter(s, files).Append(ctx, events, meta, batchesFor(t, meta, twoDays))
+	if err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	meta = load(t, s)
+	head := meta.CurrentSnapshot()
+	if meta.Version() != 3 || head.SnapshotID != result.SnapshotID || head.FirstRowID == nil || *head.FirstRowID != 0 || meta.NextRowID() != 3 {
+		t.Fatalf("v%d head %+v next-row-id %d, want a v3 snapshot of rows 0 to 2", meta.Version(), head, meta.NextRowID())
+	}
+}

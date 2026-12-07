@@ -4,13 +4,19 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"path"
 	"strings"
 	"testing"
 	"time"
 
+	icebergtypes "github.com/apache/iceberg-go"
 	"github.com/apache/iceberg-go/table"
 	"github.com/google/uuid"
+	"github.com/seaweedfs/seaweedfs/weed/pb/filer_pb"
 	"github.com/seaweedfs/seaweedfs/weed/s3api/s3_constants"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 var ownedTableUUID = uuid.MustParse("00000000-0000-0000-0000-000000000001")
@@ -167,6 +173,20 @@ func TestCommitTableRefusesStaleSnapshots(t *testing.T) {
 		}
 	})
 
+	t.Run("built before the upgrade to v3", func(t *testing.T) {
+		s, fc := newOwnedTableServer(t)
+		if _, err := commitOwned(s, ctx, "alice", &TableCommit{Updates: table.Updates{table.NewUpgradeFormatVersionUpdate(3)}}); err != nil {
+			t.Fatalf("upgrade to v3: %v", err)
+		}
+		written := len(fc.created)
+		// main is still empty, as the snapshot built on v2 asserts
+		_, err := commitOwned(s, ctx, "alice", appendCommit(nil, 42, 1))
+		wantRequestError(t, err, http.StatusConflict, "CommitFailedException")
+		if len(fc.created) != written {
+			t.Fatalf("created %v, want nothing written by the refused commit", fc.created[written:])
+		}
+	})
+
 	t.Run("first-row-id behind next-row-id", func(t *testing.T) {
 		s, _ := newOwnedTableServer(t)
 		if _, err := commitOwned(s, ctx, "alice", &TableCommit{Updates: table.Updates{table.NewUpgradeFormatVersionUpdate(3)}}); err != nil {
@@ -240,5 +260,115 @@ func TestParseTableCommitRefusesMalformedBodies(t *testing.T) {
 	commit, reqErr := parseTableCommit(strings.NewReader(`{"requirements":[{"type":"assert-table-uuid","uuid":"00000000-0000-0000-0000-000000000001"}],"updates":[{"action":"set-properties","updates":{"k":"v"}}]}`))
 	if reqErr != nil || len(commit.Requirements) != 1 || len(commit.Updates) != 1 || len(commit.rawUpdates) != 1 {
 		t.Fatalf("parsed %+v, %v; want one requirement and one update kept with its raw form", commit, reqErr)
+	}
+}
+
+// refuseStaleSnapshots answers a malformed snapshot as a bad request, a lost
+// race as a conflict, and checks a snapshot against the format version the
+// commit's own upgrade moves the table to.
+func TestRefuseStaleSnapshotsMalformed(t *testing.T) {
+	metadataOf := func(version string) table.Metadata {
+		schema := icebergtypes.NewSchema(0, icebergtypes.NestedField{ID: 1, Name: "id", Type: icebergtypes.PrimitiveTypes.Int64, Required: true})
+		meta, err := table.NewMetadata(schema, icebergtypes.UnpartitionedSpec, table.UnsortedSortOrder, "s3://warehouse/finance/t", icebergtypes.Properties{"format-version": version})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return meta
+	}
+	negative, rows := int64(-1), int64(5)
+	snapshot := func(seq int64, firstRowID, addedRows *int64) table.Update {
+		return table.NewAddSnapshotUpdate(&table.Snapshot{SnapshotID: 42, SequenceNumber: seq, TimestampMs: time.Now().UnixMilli(),
+			ManifestList: "s3://warehouse/finance/t/metadata/snap.avro", Summary: &table.Summary{Operation: table.OpAppend},
+			FirstRowID: firstRowID, AddedRows: addedRows})
+	}
+	zero := int64(0)
+	for name, tc := range map[string]struct {
+		version string
+		updates table.Updates
+		status  int
+	}{
+		"negative sequence number":  {"2", table.Updates{snapshot(-1, nil, nil)}, http.StatusBadRequest},
+		"negative first-row-id":     {"3", table.Updates{snapshot(1, &negative, &rows)}, http.StatusBadRequest},
+		"negative added-rows":       {"3", table.Updates{snapshot(1, &zero, &negative)}, http.StatusBadRequest},
+		"v1 snapshot":               {"1", table.Updates{snapshot(0, nil, nil)}, 0},
+		"v1 upgraded in the commit": {"1", table.Updates{table.NewUpgradeFormatVersionUpdate(2), snapshot(0, nil, nil)}, http.StatusConflict},
+		"v2 upgraded to v3":         {"2", table.Updates{table.NewUpgradeFormatVersionUpdate(3), snapshot(1, nil, nil)}, http.StatusConflict},
+		"v3 lineage":                {"3", table.Updates{snapshot(1, &zero, &rows)}, 0},
+		"added-rows without first":  {"3", table.Updates{snapshot(1, nil, &rows)}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reqErr := refuseStaleSnapshots(metadataOf(tc.version), tc.updates)
+			switch {
+			case tc.status == 0 && reqErr != nil:
+				t.Fatalf("refused: %v", reqErr)
+			case tc.status != 0 && (reqErr == nil || reqErr.status != tc.status):
+				t.Fatalf("answer %v, want %d", reqErr, tc.status)
+			}
+		})
+	}
+}
+
+func TestCommitTableRefusesNilParts(t *testing.T) {
+	s, fc := newOwnedTableServer(t)
+	ctx := context.Background()
+	for name, commit := range map[string]*TableCommit{
+		"requirement": {Requirements: table.Requirements{nil}},
+		"update":      {Updates: table.Updates{nil}},
+	} {
+		_, err := commitOwned(s, ctx, "alice", commit)
+		if err == nil {
+			t.Fatalf("nil %s committed", name)
+		}
+		wantRequestError(t, err, http.StatusBadRequest, "BadRequestException")
+	}
+	if len(fc.created) != 0 {
+		t.Fatalf("created %v, want nothing written", fc.created)
+	}
+}
+
+// lostReplyFiler applies the first update of the table's record and then
+// answers it as a lost connection does.
+type lostReplyFiler struct {
+	*writeLogFiler
+	lost bool
+}
+
+func (f *lostReplyFiler) WithFilerClient(_ bool, fn func(client filer_pb.SeaweedFilerClient) error) error {
+	return fn(f)
+}
+
+func (f *lostReplyFiler) UpdateEntry(ctx context.Context, in *filer_pb.UpdateEntryRequest, opts ...grpc.CallOption) (*filer_pb.UpdateEntryResponse, error) {
+	resp, err := f.writeLogFiler.UpdateEntry(ctx, in, opts...)
+	if err == nil && !f.lost && in.Entry.Name == "quarterly_reports" {
+		f.lost = true
+		return nil, status.Error(codes.Unavailable, "connection reset")
+	}
+	return resp, err
+}
+
+// An update whose reply is lost may have landed: the metadata file it names
+// stays, and the table loads at it.
+func TestCommitTableKeepsMetadataOnUnknownOutcome(t *testing.T) {
+	fc := &lostReplyFiler{writeLogFiler: &writeLogFiler{memFiler: newMemFiler()}}
+	seedNamespace(fc.memFiler, "warehouse", "finance", "alice")
+	seedOwnedTable(fc.memFiler, "warehouse", "finance", "quarterly_reports", "alice")
+	s := NewServer(fc, nil)
+
+	_, err := commitOwned(s, context.Background(), "alice", appendCommit(nil, 42, 1))
+	if err == nil || !fc.lost {
+		t.Fatalf("commit: %v (reply lost: %v), want the lost reply as an error", err, fc.lost)
+	}
+	location, meta, err := s.LoadTable(context.Background(), "warehouse", []string{"finance"}, "quarterly_reports", "alice")
+	if err != nil {
+		t.Fatalf("load the table the lost update moved: %v", err)
+	}
+	if cur := meta.CurrentSnapshot(); cur == nil || cur.SnapshotID != 42 {
+		t.Fatalf("current snapshot %v, want 42", cur)
+	}
+	if len(fc.created) != 1 || !strings.HasSuffix(location, "/"+path.Base(fc.created[0])) {
+		t.Fatalf("table at %s, created %v; want it at the one file the commit staged", location, fc.created)
+	}
+	if fc.memFiler.entries[fc.created[0]] == nil {
+		t.Fatalf("%s, which the table names, was deleted", fc.created[0])
 	}
 }
