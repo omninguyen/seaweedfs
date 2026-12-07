@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"reflect"
 	"strconv"
@@ -784,4 +785,36 @@ func TestReadPartitionBytesAreCopies(t *testing.T) {
 	if v.root.fields[0].def.([]byte)[0] != 0x0A {
 		t.Fatal("writing to a batch's partition value changed the column's default")
 	}
+}
+
+func manyDecimalColumns(n int) string {
+	var columns []string
+	for i := 1; i <= n; i++ {
+		columns = append(columns, fmt.Sprintf(`{"id":%d,"name":"c%d","type":"decimal(38, 0)","required":false}`, i, i))
+	}
+	return strings.Join(columns, ",")
+}
+
+// Rows that fill many columns from few bytes stop at MaxBytes as they come,
+// not once they are all held: from an endless body of empty rows, only an
+// early stop returns.
+func TestReadStopsAtMaxBytesEarly(t *testing.T) {
+	v := validatorOf(t, manyDecimalColumns(100))
+	endless := io.MultiReader(strings.NewReader(`{}`), endlessReader("\n{}"))
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	var le *LimitError
+	if _, err := v.Read(endless, mem, Limits{MaxBytes: 1 << 20}); !errors.As(err, &le) {
+		t.Fatalf("got %v, want a limit error", err)
+	}
+	mem.AssertSize(t, 0)
+}
+
+type endlessReader string
+
+func (r endlessReader) Read(p []byte) (int, error) {
+	n := 0
+	for n+len(r) <= len(p) {
+		n += copy(p[n:], r)
+	}
+	return n, nil
 }
