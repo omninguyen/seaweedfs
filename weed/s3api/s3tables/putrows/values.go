@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
@@ -19,10 +20,17 @@ import (
 // read as a double, with a fraction or an exponent: 2^53 - 1.
 const maxExactLong = 1<<53 - 1
 
+// maxExponent is where the exponent numberText reads saturates: past it no
+// value of any type PutRows writes changes, and the arithmetic on it stays
+// within an int on every platform.
+const maxExponent = 1 << 30
+
 // numberText splits a JSON number (RFC 8259) into its sign, integer digits,
-// fraction digits and exponent. A string holding a number is held to the same
-// grammar, so it takes no leading zero and no leading '+'.
+// fraction digits and exponent, saturated at ±maxExponent. A string holding a
+// number is held to the same grammar, so it takes no leading zero and no
+// leading '+'.
 func numberText(s string) (negative bool, integer, fraction string, exponent int, err error) {
+	notNumber := fmt.Errorf("%s is not a JSON number", quoteValue(s))
 	rest := s
 	if strings.HasPrefix(rest, "-") {
 		negative, rest = true, rest[1:]
@@ -33,7 +41,7 @@ func numberText(s string) (negative bool, integer, fraction string, exponent int
 	}
 	integer, rest = rest[:i], rest[i:]
 	if integer == "" || (len(integer) > 1 && integer[0] == '0') {
-		return false, "", "", 0, fmt.Errorf("%q is not a JSON number", s)
+		return false, "", "", 0, notNumber
 	}
 	if strings.HasPrefix(rest, ".") {
 		j := 1
@@ -41,99 +49,94 @@ func numberText(s string) (negative bool, integer, fraction string, exponent int
 			j++
 		}
 		if j == 1 {
-			return false, "", "", 0, fmt.Errorf("%q is not a JSON number", s)
+			return false, "", "", 0, notNumber
 		}
 		fraction, rest = rest[1:j], rest[j:]
 	}
 	if rest != "" {
 		if rest[0] != 'e' && rest[0] != 'E' {
-			return false, "", "", 0, fmt.Errorf("%q is not a JSON number", s)
+			return false, "", "", 0, notNumber
 		}
-		e, convErr := strconv.Atoi(strings.TrimPrefix(rest[1:], "+"))
-		if convErr != nil || rest[1:] == "" || strings.HasPrefix(rest[1:], "+-") {
-			return false, "", "", 0, fmt.Errorf("%q is not a JSON number", s)
+		digits, expNegative := rest[1:], false
+		if digits != "" && (digits[0] == '+' || digits[0] == '-') {
+			digits, expNegative = digits[1:], digits[0] == '-'
 		}
-		exponent = e
+		if digits == "" || !allDigits(digits) {
+			return false, "", "", 0, notNumber
+		}
+		for k := 0; k < len(digits); k++ {
+			exponent = min(exponent*10+int(digits[k]-'0'), maxExponent)
+		}
+		if expNegative {
+			exponent = -exponent
+		}
 	}
 	return negative, integer, fraction, exponent, nil
 }
 
 func isDigit(c byte) bool { return '0' <= c && c <= '9' }
 
-// exactNumber is the value of a JSON number as an exact fraction.
-func exactNumber(s string) (*big.Rat, bool, error) {
+// significantDigits is a JSON number as (-1)^negative × digits × 10^exp10,
+// digits holding no leading or trailing zero, "" for zero. It takes time
+// linear in the text whatever the exponent, so the callers check how many
+// digits a value has before they build it.
+func significantDigits(s string) (negative bool, digits string, exp10 int, err error) {
 	negative, integer, fraction, exponent, err := numberText(s)
 	if err != nil {
-		return nil, false, err
+		return false, "", 0, err
 	}
-	if exponent > 400 || exponent < -400 {
-		return nil, false, fmt.Errorf("%s is out of range", s)
+	all := strings.TrimLeft(integer+fraction, "0")
+	digits = strings.TrimRight(all, "0")
+	if digits == "" {
+		return negative, "", 0, nil
 	}
-	digits, ok := new(big.Int).SetString(integer+fraction, 10)
-	if !ok {
-		return nil, false, fmt.Errorf("%q is not a JSON number", s)
-	}
-	r := new(big.Rat).SetInt(digits)
-	scale := exponent - len(fraction)
-	pow := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(abs(scale))), nil)
-	if scale >= 0 {
-		r.Mul(r, new(big.Rat).SetInt(pow))
-	} else {
-		r.Quo(r, new(big.Rat).SetInt(pow))
-	}
-	if negative {
-		r.Neg(r)
-	}
-	return r, negative, nil
+	return negative, digits, exponent - len(fraction) + len(all) - len(digits), nil
 }
 
-func abs(n int) int {
-	if n < 0 {
-		return -n
+// quoteValue quotes a value for an error message, cut short when long.
+func quoteValue(s string) string {
+	const max = 64
+	if len(s) <= max {
+		return strconv.Quote(s)
 	}
-	return n
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return strconv.Quote(s[:cut]) + "..."
 }
 
 // parseInteger reads an int (bits 32) or long (bits 64) from the text of a
 // JSON number or a string. A fraction or an exponent is taken only for a whole
 // number, and for a long only up to 2^53 - 1 in magnitude; -0 is refused.
 func parseInteger(s string, bits int) (int64, error) {
-	if plain := !strings.ContainsAny(s, ".eE"); plain && len(s) < 19 {
-		// a plain integer of at most 18 digits fits an int64: skip the exact
-		// arithmetic, after the same grammar check
-		if _, _, _, _, err := numberText(s); err != nil {
-			return 0, err
-		}
-		if s == "-0" {
-			return 0, errors.New("-0 is not an integer value")
-		}
-		v, _ := strconv.ParseInt(s, 10, 64)
-		if bits == 32 && (v < math.MinInt32 || v > math.MaxInt32) {
-			return 0, fmt.Errorf("%s is out of range for an int", s)
-		}
-		return v, nil
-	}
-	r, negative, err := exactNumber(s)
-	if err != nil {
+	negative, digits, exp10, err := significantDigits(s)
+	switch {
+	case err != nil:
 		return 0, err
-	}
-	if negative && r.Sign() == 0 {
+	case digits == "" && negative:
 		return 0, errors.New("-0 is not an integer value")
+	case digits == "":
+		return 0, nil
+	case exp10 < 0:
+		return 0, fmt.Errorf("%s is not a whole number", quoteValue(s))
+	case len(digits)+exp10 > 19:
+		return 0, fmt.Errorf("%s is out of range", quoteValue(s))
 	}
-	if !r.IsInt() {
-		return 0, fmt.Errorf("%s is not a whole number", s)
+	text := digits + strings.Repeat("0", exp10)
+	if negative {
+		text = "-" + text
 	}
-	n := r.Num()
-	if !n.IsInt64() {
-		return 0, fmt.Errorf("%s is out of range", s)
+	v, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s is out of range", quoteValue(s))
 	}
-	v := n.Int64()
 	plain := !strings.ContainsAny(s, ".eE")
 	switch {
 	case bits == 32 && (v < math.MinInt32 || v > math.MaxInt32):
-		return 0, fmt.Errorf("%s is out of range for an int", s)
+		return 0, fmt.Errorf("%s is out of range for an int", quoteValue(s))
 	case bits == 64 && !plain && (v > maxExactLong || v < -maxExactLong):
-		return 0, fmt.Errorf("%s has a fraction or an exponent and is beyond 2^53 - 1: write it as a plain integer", s)
+		return 0, fmt.Errorf("%s has a fraction or an exponent and is beyond 2^53 - 1: write it as a plain integer", quoteValue(s))
 	}
 	return v, nil
 }
@@ -156,7 +159,7 @@ func parseFloat(s string, bits int, fromString bool) (float64, error) {
 	}
 	v, err := strconv.ParseFloat(s, bits)
 	if err != nil {
-		return 0, fmt.Errorf("%s is out of range", s)
+		return 0, fmt.Errorf("%s is out of range", quoteValue(s))
 	}
 	return v, nil
 }
@@ -165,18 +168,26 @@ func parseFloat(s string, bits int, fromString bool) (float64, error) {
 // number or a string; fraction digits past the scale are taken only when they
 // are zero.
 func parseDecimal(s string, precision, scale int) (decimal128.Num, error) {
-	r, _, err := exactNumber(s)
+	negative, digits, exp10, err := significantDigits(s)
 	if err != nil {
 		return decimal128.Num{}, err
 	}
-	unscaled := new(big.Rat).Mul(r, new(big.Rat).SetInt(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil)))
-	if !unscaled.IsInt() {
-		return decimal128.Num{}, fmt.Errorf("%s has more than %d fraction digits", s, scale)
+	if digits == "" {
+		return decimal128.Num{}, nil
 	}
-	n := unscaled.Num()
-	if digits := len(new(big.Int).Abs(n).String()); n.Sign() != 0 && digits > precision {
-		return decimal128.Num{}, fmt.Errorf("%s has more than %d digits", s, precision)
+	// the unscaled value is digits × 10^shift
+	shift := exp10 + scale
+	if shift < 0 {
+		return decimal128.Num{}, fmt.Errorf("%s has more than %d fraction digits", quoteValue(s), scale)
 	}
+	if len(digits)+shift > precision {
+		return decimal128.Num{}, fmt.Errorf("%s has more than %d digits", quoteValue(s), precision)
+	}
+	text := digits + strings.Repeat("0", shift)
+	if negative {
+		text = "-" + text
+	}
+	n, _ := new(big.Int).SetString(text, 10)
 	return decimal128.FromBigInt(n), nil
 }
 
@@ -192,14 +203,14 @@ func parseDate(s string) (arrow.Date32, error) {
 
 func civilDate(s string) (time.Time, error) {
 	if len(s) != 10 || s[4] != '-' || s[7] != '-' || !allDigits(s[:4]) || !allDigits(s[5:7]) || !allDigits(s[8:]) {
-		return time.Time{}, fmt.Errorf("%q is not a date in the form YYYY-MM-DD", s)
+		return time.Time{}, fmt.Errorf("%s is not a date in the form YYYY-MM-DD", quoteValue(s))
 	}
 	year, _ := strconv.Atoi(s[:4])
 	month, _ := strconv.Atoi(s[5:7])
 	day, _ := strconv.Atoi(s[8:])
 	t := time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)
 	if month < 1 || month > 12 || t.Day() != day {
-		return time.Time{}, fmt.Errorf("%q is not a day of the calendar", s)
+		return time.Time{}, fmt.Errorf("%s is not a day of the calendar", quoteValue(s))
 	}
 	return t, nil
 }
@@ -226,18 +237,18 @@ func parseTime(s string) (arrow.Time64, error) {
 func clockMicros(s string) (int64, error) {
 	clock, fraction, hasFraction := strings.Cut(s, ".")
 	if len(clock) != 8 || clock[2] != ':' || clock[5] != ':' || !allDigits(clock[:2]) || !allDigits(clock[3:5]) || !allDigits(clock[6:]) {
-		return 0, fmt.Errorf("%q is not a time in the form HH:MM:SS", s)
+		return 0, fmt.Errorf("%s is not a time in the form HH:MM:SS", quoteValue(s))
 	}
 	h, _ := strconv.Atoi(clock[:2])
 	m, _ := strconv.Atoi(clock[3:5])
 	sec, _ := strconv.Atoi(clock[6:])
 	if h > 23 || m > 59 || sec > 59 {
-		return 0, fmt.Errorf("%q is not a time of day", s)
+		return 0, fmt.Errorf("%s is not a time of day", quoteValue(s))
 	}
 	us := int64(h*3600+m*60+sec) * 1_000_000
 	if hasFraction {
 		if fraction == "" || len(fraction) > 6 || !allDigits(fraction) {
-			return 0, fmt.Errorf("%q has a fraction of other than 1 to 6 digits", s)
+			return 0, fmt.Errorf("%s has a fraction of other than 1 to 6 digits", quoteValue(s))
 		}
 		f, _ := strconv.Atoi(fraction + strings.Repeat("0", 6-len(fraction)))
 		us += int64(f)
@@ -251,7 +262,7 @@ func clockMicros(s string) (int64, error) {
 func parseTimestamp(s string, zone bool) (arrow.Timestamp, error) {
 	day, clock, ok := strings.Cut(s, "T")
 	if !ok {
-		return 0, fmt.Errorf("%q is not a timestamp in the form <date>T<time>", s)
+		return 0, fmt.Errorf("%s is not a timestamp in the form <date>T<time>", quoteValue(s))
 	}
 	offset := 0
 	if zone {
@@ -261,12 +272,12 @@ func parseTimestamp(s string, zone bool) (arrow.Timestamp, error) {
 		case len(clock) > 6 && (clock[len(clock)-6] == '+' || clock[len(clock)-6] == '-'):
 			o := clock[len(clock)-6:]
 			if o[3] != ':' || !allDigits(o[1:3]) || !allDigits(o[4:]) {
-				return 0, fmt.Errorf("%q has an offset not in the form +HH:MM", s)
+				return 0, fmt.Errorf("%s has an offset not in the form +HH:MM", quoteValue(s))
 			}
 			h, _ := strconv.Atoi(o[1:3])
 			m, _ := strconv.Atoi(o[4:])
 			if h > 23 || m > 59 {
-				return 0, fmt.Errorf("%q has an offset beyond 23:59", s)
+				return 0, fmt.Errorf("%s has an offset beyond 23:59", quoteValue(s))
 			}
 			offset = (h*60 + m) * 60
 			if o[0] == '-' {
@@ -274,18 +285,18 @@ func parseTimestamp(s string, zone bool) (arrow.Timestamp, error) {
 			}
 			clock = clock[:len(clock)-6]
 		default:
-			return 0, fmt.Errorf("%q has no zone: end it with Z or a UTC offset", s)
+			return 0, fmt.Errorf("%s has no zone: end it with Z or a UTC offset", quoteValue(s))
 		}
 	} else if strings.ContainsAny(clock, "Z+-") {
-		return 0, fmt.Errorf("%q has a zone, which a timestamp without time zone does not take", s)
+		return 0, fmt.Errorf("%s has a zone, which a timestamp without time zone does not take", quoteValue(s))
 	}
 	t, err := civilDate(day)
 	if err != nil {
-		return 0, fmt.Errorf("%q: %w", s, err)
+		return 0, fmt.Errorf("%s: %w", quoteValue(s), err)
 	}
 	us, err := clockMicros(clock)
 	if err != nil {
-		return 0, fmt.Errorf("%q: %w", s, err)
+		return 0, fmt.Errorf("%s: %w", quoteValue(s), err)
 	}
 	return arrow.Timestamp(t.Unix()*1_000_000 + us - int64(offset)*1_000_000), nil
 }
@@ -293,11 +304,11 @@ func parseTimestamp(s string, zone bool) (arrow.Timestamp, error) {
 // parseUUID reads the hyphenated form, in either case.
 func parseUUID(s string) (uuid.UUID, error) {
 	if len(s) != 36 || s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-' {
-		return uuid.UUID{}, fmt.Errorf("%q is not a UUID in the hyphenated form", s)
+		return uuid.UUID{}, fmt.Errorf("%s is not a UUID in the hyphenated form", quoteValue(s))
 	}
 	u, err := uuid.Parse(s)
 	if err != nil {
-		return uuid.UUID{}, fmt.Errorf("%q is not a UUID in the hyphenated form", s)
+		return uuid.UUID{}, fmt.Errorf("%s is not a UUID in the hyphenated form", quoteValue(s))
 	}
 	return u, nil
 }
@@ -305,12 +316,13 @@ func parseUUID(s string) (uuid.UUID, error) {
 // parseBase64 reads standard base64 with padding; length, when not negative,
 // is the number of bytes a fixed column holds.
 func parseBase64(s string, length int) ([]byte, error) {
+	// the decoder skips line breaks, which base64 in JSON does not hold
 	b, err := base64.StdEncoding.Strict().DecodeString(s)
-	if err != nil {
-		return nil, fmt.Errorf("%q is not standard base64 with padding", s)
+	if err != nil || strings.ContainsAny(s, "\r\n") {
+		return nil, fmt.Errorf("%s is not standard base64 with padding", quoteValue(s))
 	}
 	if length >= 0 && len(b) != length {
-		return nil, fmt.Errorf("%q holds %d bytes, the column holds %d", s, len(b), length)
+		return nil, fmt.Errorf("%s holds %d bytes, the column holds %d", quoteValue(s), len(b), length)
 	}
 	return b, nil
 }
