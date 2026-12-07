@@ -422,20 +422,22 @@ func (h *putRowsHandler) putRows(r *http.Request) (int64, *putRowsError) {
 // come to: the algorithm x-amz-sdk-checksum-algorithm names, else the one
 // checksum header the request carries. Every payload carries one.
 func putRowsChecksum(r *http.Request) (hash.Hash, []byte, *putRowsError) {
+	carried := ""
+	for candidate := range putRowsChecksums {
+		if r.Header.Get(putRowsChecksumHeader(candidate)) == "" {
+			continue
+		}
+		if carried != "" {
+			return nil, nil, badPutRows("the request carries more than one checksum header: send one")
+		}
+		carried = candidate
+	}
 	name := strings.ToUpper(r.Header.Get("x-amz-sdk-checksum-algorithm"))
 	if name == "" {
-		for candidate := range putRowsChecksums {
-			if r.Header.Get(putRowsChecksumHeader(candidate)) == "" {
-				continue
-			}
-			if name != "" {
-				return nil, nil, badPutRows("the request carries more than one checksum header, name one with x-amz-sdk-checksum-algorithm")
-			}
-			name = candidate
-		}
-		if name == "" {
+		if carried == "" {
 			return nil, nil, badPutRows("a checksum of the payload is required")
 		}
+		name = carried
 	}
 	algorithm, ok := putRowsChecksums[name]
 	if !ok {
@@ -450,7 +452,7 @@ func putRowsChecksum(r *http.Request) (hash.Hash, []byte, *putRowsError) {
 		return nil, nil, badPutRows("%s is required with checksum algorithm %s", header, name)
 	}
 	sum := getCheckSumWriter(algorithm)
-	expected, err := base64.StdEncoding.DecodeString(value)
+	expected, err := base64.StdEncoding.Strict().DecodeString(value)
 	if err != nil || len(expected) != sum.Size() {
 		return nil, nil, badPutRows("%s is not a base64 %s checksum", header, name)
 	}
@@ -470,10 +472,11 @@ func (h *putRowsHandler) readRows(r *http.Request, validator *putrows.Validator,
 	}
 	body := io.TeeReader(&cappedReader{r: r.Body, left: h.maxPayload, err: errPayloadTooLarge}, sum)
 	payload := body
-	if isGzipEncoded(r) {
+	gzipped := isGzipEncoded(r)
+	if gzipped {
 		zr, err := gzip.NewReader(body)
 		if err != nil {
-			return nil, h.bodyError(body, sum, expected, err)
+			return nil, h.bodyError(body, sum, expected, gzipped, err)
 		}
 		defer zr.Close()
 		payload = &cappedReader{r: zr, left: h.maxPayload, err: errUnzippedTooLarge}
@@ -485,7 +488,7 @@ func (h *putRowsHandler) readRows(r *http.Request, validator *putrows.Validator,
 	}
 	batches, err := validator.Read(payload, memory.DefaultAllocator, limits)
 	if err != nil {
-		return nil, h.bodyError(body, sum, expected, err)
+		return nil, h.bodyError(body, sum, expected, gzipped, err)
 	}
 	release := func() {
 		for _, b := range batches {
@@ -493,7 +496,7 @@ func (h *putRowsHandler) readRows(r *http.Request, validator *putrows.Validator,
 		}
 	}
 	// the checksum covers the whole body, past what the rows took of it
-	if perr := h.bodyError(body, sum, expected, nil); perr != nil {
+	if perr := h.bodyError(body, sum, expected, gzipped, nil); perr != nil {
 		release()
 		return nil, perr
 	}
@@ -503,7 +506,7 @@ func (h *putRowsHandler) readRows(r *http.Request, validator *putrows.Validator,
 // bodyError reads what is left of body and answers for the payload: a body
 // over the limit, then a checksum that does not match, then readErr, what
 // reading the rows ran into. With neither it is nil.
-func (h *putRowsHandler) bodyError(body io.Reader, sum hash.Hash, expected []byte, readErr error) *putRowsError {
+func (h *putRowsHandler) bodyError(body io.Reader, sum hash.Hash, expected []byte, gzipped bool, readErr error) *putRowsError {
 	_, drainErr := io.Copy(io.Discard, body)
 	switch {
 	case errors.Is(readErr, errPayloadTooLarge), errors.Is(drainErr, errPayloadTooLarge):
@@ -526,7 +529,7 @@ func (h *putRowsHandler) bodyError(body io.Reader, sum hash.Hash, expected []byt
 		return badPutRows("%v", readErr)
 	case errors.Is(readErr, errPutRowsBusy):
 		return &putRowsError{http.StatusTooManyRequests, putRowsTooMany, readErr.Error()}
-	case errors.Is(readErr, gzip.ErrHeader), errors.Is(readErr, gzip.ErrChecksum), errors.As(readErr, &corrupt), errors.Is(readErr, io.ErrUnexpectedEOF):
+	case gzipped && (errors.Is(readErr, gzip.ErrHeader) || errors.Is(readErr, gzip.ErrChecksum) || errors.As(readErr, &corrupt) || errors.Is(readErr, io.ErrUnexpectedEOF)):
 		return badPutRows("the body is not valid gzip: %v", readErr)
 	}
 	return badPutRows("the request body could not be read: %v", readErr)

@@ -9,12 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/apache/iceberg-go/table"
@@ -240,10 +242,15 @@ func TestPutRowsRefusals(t *testing.T) {
 			r.Header.Del("x-amz-sdk-checksum-algorithm")
 			r.Header.Del("x-amz-checksum-crc32")
 		}, 400, putRowsBadRequest, "checksum of the payload is required"},
-		"unknown checksum":              {[]byte(threeRows), func(r *http.Request) { r.Header.Set("x-amz-sdk-checksum-algorithm", "MD5") }, 400, putRowsBadRequest, "\"MD5\" is not supported"},
-		"checksum missing":              {[]byte(threeRows), func(r *http.Request) { r.Header.Set("x-amz-sdk-checksum-algorithm", "SHA256") }, 400, putRowsBadRequest, "x-amz-checksum-sha256 is required"},
-		"checksum not base64":           {[]byte(threeRows), func(r *http.Request) { r.Header.Set("x-amz-checksum-crc32", "!!") }, 400, putRowsBadRequest, "not a base64 CRC32"},
-		"wrong checksum":                {[]byte(threeRows), func(r *http.Request) { r.Header.Set("x-amz-checksum-crc32", "AAAAAA==") }, 400, putRowsBadRequest, "checksum does not match"},
+		"unknown checksum":      {[]byte(threeRows), func(r *http.Request) { r.Header.Set("x-amz-sdk-checksum-algorithm", "MD5") }, 400, putRowsBadRequest, "\"MD5\" is not supported"},
+		"checksum missing":      {[]byte(threeRows), func(r *http.Request) { r.Header.Set("x-amz-sdk-checksum-algorithm", "SHA256") }, 400, putRowsBadRequest, "x-amz-checksum-sha256 is required"},
+		"checksum not base64":   {[]byte(threeRows), func(r *http.Request) { r.Header.Set("x-amz-checksum-crc32", "!!") }, 400, putRowsBadRequest, "not a base64 CRC32"},
+		"wrong checksum":        {[]byte(threeRows), func(r *http.Request) { r.Header.Set("x-amz-checksum-crc32", "AAAAAA==") }, 400, putRowsBadRequest, "checksum does not match"},
+		"loose base64 checksum": {[]byte(threeRows), func(r *http.Request) { r.Header.Set("x-amz-checksum-crc32", "AAAAAB==") }, 400, putRowsBadRequest, "not a base64 CRC32"},
+		"a second checksum":     {[]byte(threeRows), func(r *http.Request) { r.Header.Set("x-amz-checksum-crc32c", "AAAAAA==") }, 400, putRowsBadRequest, "more than one checksum header"},
+		"a cut identity body": {[]byte(threeRows), func(r *http.Request) {
+			r.Body = io.NopCloser(io.MultiReader(strings.NewReader(threeRows[:20]), iotest.ErrReader(io.ErrUnexpectedEOF)))
+		}, 400, putRowsBadRequest, "could not be read"},
 		"bad row with a wrong checksum": {[]byte(`{"id":"x"}`), func(r *http.Request) { r.Header.Set("x-amz-checksum-crc32", "AAAAAA==") }, 400, putRowsBadRequest, "checksum does not match"},
 		"body over the limit":           {[]byte(big), nil, 400, putRowsBadRequest, "larger than 50 MiB"},
 		"unzipped over the limit":       {gzipped(big), func(r *http.Request) { r.Header.Set("Content-Encoding", "gzip") }, 400, putRowsBadRequest, "unzipped"},
