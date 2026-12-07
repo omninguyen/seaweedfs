@@ -643,3 +643,31 @@ func TestReadReleasesOnError(t *testing.T) {
 	}, "\n"), Limits{})
 	wantSchemaError(t, err, 3, "at", "timestamp")
 }
+
+// A default a schema built in code holds as a Go int becomes an int only
+// when it fits one.
+func TestTypedIntDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		typ  iceberg.Type
+		raw  any
+		want any
+	}{
+		{iceberg.PrimitiveTypes.Int32, 7, int32(7)},
+		{iceberg.PrimitiveTypes.Int32, math.MinInt32, int32(math.MinInt32)},
+		{iceberg.PrimitiveTypes.Int32, math.MaxInt32 + 1, nil},
+		{iceberg.PrimitiveTypes.Int32, math.MinInt32 - 1, nil},
+		{iceberg.PrimitiveTypes.Int64, math.MaxInt32 + 1, int64(math.MaxInt32 + 1)},
+		{iceberg.PrimitiveTypes.Int32, int64(7), nil},
+	} {
+		got, err := typedDefault(tc.typ, tc.raw)
+		if tc.want == nil {
+			if err == nil {
+				t.Errorf("%s default %v: got %v, want a refusal", tc.typ, tc.raw, got)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("%s default %v: got %#v, %v; want %#v", tc.typ, tc.raw, got, err, tc.want)
+		}
+	}
+}

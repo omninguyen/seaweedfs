@@ -676,7 +676,9 @@ func typedDefault(t iceberg.Type, raw any) (any, error) {
 	case int:
 		switch t.(type) {
 		case iceberg.Int32Type:
-			ok, v = x >= math.MinInt32 && x <= math.MaxInt32, int32(x)
+			if x >= math.MinInt32 && x <= math.MaxInt32 {
+				ok, v = true, int32(x)
+			}
 		case iceberg.Int64Type:
 			ok, v = true, int64(x)
 		}
