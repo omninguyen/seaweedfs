@@ -190,6 +190,20 @@ func indexOfField(fields []iceberg.NestedField, id int) int {
 // are returned. The caller releases the records. A row is read whole, so the
 // caller bounds body, as an HTTP handler bounds a request's.
 func (v *Validator) Read(body io.Reader, mem memory.Allocator, limits Limits) ([]Batch, error) {
+	return v.collect(mem, limits, func(add func(row int, values []any) error) error {
+		return eachRow(body, func(row int, line []byte) error {
+			values, err := v.decodeRow(row, line)
+			if err != nil {
+				return err
+			}
+			return add(row, values)
+		})
+	})
+}
+
+// collect gathers the rows rows hands it, the values of the table's columns
+// by position, into a record per partition, under limits.
+func (v *Validator) collect(mem memory.Allocator, limits Limits, rows func(add func(row int, values []any) error) error) ([]Batch, error) {
 	if mem == nil {
 		mem = memory.DefaultAllocator
 	}
@@ -199,19 +213,24 @@ func (v *Validator) Read(body io.Reader, mem memory.Allocator, limits Limits) ([
 	}
 	var batches []*pending
 	byKey := map[string]*pending{}
+	// the bits the rows add to the records at least, to stop rows whose
+	// records outgrow MaxBytes before they are all held: a few bytes of
+	// payload can fill many columns with nulls or defaults
+	var bits int64
 	release := func() {
 		for _, b := range batches {
 			b.builder.Release()
 		}
 	}
 
-	err := eachRow(body, func(row int, line []byte) error {
+	err := rows(func(row int, values []any) error {
 		if limits.MaxRows > 0 && row > limits.MaxRows {
 			return &LimitError{Reason: fmt.Sprintf("the payload has more than %d rows", limits.MaxRows)}
 		}
-		values, err := v.decodeRow(row, line)
-		if err != nil {
-			return err
+		if limits.MaxBytes > 0 {
+			if bits += valueBits(v.root, values); bits/8 > limits.MaxBytes {
+				return &LimitError{Reason: fmt.Sprintf("the data decoded from the payload is larger than %d bytes", limits.MaxBytes)}
+			}
 		}
 		partition, key := v.partitionOf(values)
 		b := byKey[key]
@@ -246,6 +265,63 @@ func (v *Validator) Read(body io.Reader, mem memory.Allocator, limits Limits) ([
 		return nil, &LimitError{Reason: fmt.Sprintf("the data decoded from the payload is larger than %d bytes", limits.MaxBytes)}
 	}
 	return out, nil
+}
+
+// valueBits is at least the bits appending v with conv adds to the Arrow
+// buffers, recordSize's measure: the type's width, the offset and data of a
+// string, a binary, a list or a map, and every field of a struct, a null
+// one's included, as Arrow fills a null struct's fields with nulls. Validity
+// bits, which a column without nulls may not keep, are left out.
+func valueBits(conv converter, v any) int64 {
+	switch c := conv.(type) {
+	case *structConv:
+		values, _ := v.([]any)
+		var bits int64
+		for i, f := range c.fields {
+			var fv any
+			if i < len(values) {
+				fv = values[i]
+			}
+			bits += valueBits(f.conv, fv)
+		}
+		return bits
+	case *listConv:
+		bits := int64(32)
+		items, _ := v.([]any)
+		for _, item := range items {
+			bits += valueBits(c.element, item)
+		}
+		return bits
+	case *mapConv:
+		bits := int64(32)
+		mv, _ := v.(mapValue)
+		for i := range mv.keys {
+			bits += valueBits(c.key, mv.keys[i]) + valueBits(c.value, mv.values[i])
+		}
+		return bits
+	case boolConv:
+		return 1
+	case intConv:
+		return int64(c.bits)
+	case floatConv:
+		return int64(c.bits)
+	case dateConv:
+		return 32
+	case timeConv, timestampConv:
+		return 64
+	case decimalConv, uuidConv:
+		return 128
+	case stringConv:
+		s, _ := v.(string)
+		return 32 + 8*int64(len(s))
+	case bytesConv:
+		if c.length >= 0 {
+			return 8 * int64(c.length)
+		}
+		b, _ := v.([]byte)
+		return 32 + 8*int64(len(b))
+	}
+	return 0
 }
 
 // recordSize is the bytes the buffers of rec hold.
