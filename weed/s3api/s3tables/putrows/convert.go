@@ -253,14 +253,14 @@ func (m *mapConv) decode(r *rowReader, tok json.Token, column string) (any, erro
 		text := keyTok.(string)
 		key, err := m.keyPrimitive.key(text)
 		if err != nil {
-			return nil, r.schemaError(column, "key %q: %v", text, err)
+			return nil, r.schemaError(column, "key %s: %v", quoteValue(text), err)
 		}
 		canonical := comparableKey(key)
 		if seen[canonical] {
-			return nil, r.schemaError(column, "key %q repeats a key of the same value", text)
+			return nil, r.schemaError(column, "key %s repeats a key of the same value", quoteValue(text))
 		}
 		seen[canonical] = true
-		value, err := r.value(m.value, fmt.Sprintf("%s[%s]", column, strconv.Quote(text)), m.valueRequired)
+		value, err := r.value(m.value, fmt.Sprintf("%s[%s]", column, quoteValue(text)), m.valueRequired)
 		if err != nil {
 			return nil, err
 		}
@@ -341,6 +341,9 @@ func compilePrimitive(t iceberg.Type, column string) (primitive, error) {
 	case iceberg.BinaryType:
 		return bytesConv{length: -1}, nil
 	case iceberg.FixedType:
+		if t.Len() <= 0 {
+			return nil, fmt.Errorf("column %s has type %s, which holds no bytes and Parquet cannot write", column, t)
+		}
 		return bytesConv{length: t.Len()}, nil
 	}
 	return nil, fmt.Errorf("column %s has type %s, which PutRows does not write yet", column, t)
@@ -651,12 +654,18 @@ func defaultValue(p primitive, t iceberg.Type, raw any) (any, error) {
 	case float64:
 		switch c := p.(type) {
 		case floatConv:
+			if c.bits == 32 && !math.IsInf(v, 0) && math.Abs(v) > math.MaxFloat32 {
+				return nil, fmt.Errorf("%v is out of range for a float", v)
+			}
 			return c.typed(v), nil
 		case intConv, decimalConv:
 			return p.key(strconv.FormatFloat(v, 'f', -1, 64))
 		}
 	case json.Number:
-		return p.key(string(v))
+		switch p.(type) {
+		case intConv, floatConv, decimalConv:
+			return p.key(string(v))
+		}
 	case bool:
 		if _, ok := p.(boolConv); ok {
 			return v, nil

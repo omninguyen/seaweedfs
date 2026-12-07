@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -162,6 +163,17 @@ func TestReadTypes(t *testing.T) {
 		{`"long"`, `9007199254740993.0`, "!2^53 - 1"},
 		{`"long"`, `1e16`, "!2^53 - 1"},
 		{`"long"`, `"-0"`, "!-0"},
+		{`"long"`, `"-0.0e3"`, "!-0"},
+		{`"long"`, `0e500`, int64(0)},
+		{`"long"`, `"0e500"`, int64(0)},
+		{`"long"`, `"1e++5"`, "!not a JSON number"},
+		{`"long"`, `"1e+-5"`, "!not a JSON number"},
+		{`"long"`, `1e-99999999999999999999`, "!not a whole number"},
+		{`"long"`, `1e99999999999999999999`, "!out of range"},
+		{`"long"`, `"1.` + strings.Repeat("0", 1<<20) + `"`, int64(1)},
+		{`"long"`, `"12300000000000000000e-17"`, int64(123)},
+		{`"long"`, `"12300000000000000000e-18"`, "!not a whole number"},
+		{`"long"`, `9223372036854775807e0`, "!2^53 - 1"},
 
 		{`"float"`, `1.5`, float32(1.5)},
 		{`"float"`, `"1.5"`, float32(1.5)},
@@ -179,6 +191,11 @@ func TestReadTypes(t *testing.T) {
 		{`"decimal(5, 2)"`, `1.234`, "!more than 2 fraction digits"},
 		{`"decimal(5, 2)"`, `1234.5`, "!more than 5 digits"},
 		{`"decimal(5, 2)"`, `"1,5"`, "!not a JSON number"},
+		{`"decimal(5, 2)"`, `0e500`, decimal128.FromI64(0)},
+		{`"decimal(5, 2)"`, `"0.` + strings.Repeat("0", 1<<20) + `1"`, "!more than 2 fraction digits"},
+		{`"decimal(5, 2)"`, `"1` + strings.Repeat("0", 1<<20) + `"`, "!more than 5 digits"},
+		{`"decimal(5, 2)"`, `1e-99999999999999999999`, "!more than 2 fraction digits"},
+		{`"decimal(38, 0)"`, `"-99999999999999999999999999999999999999"`, mustDecimal(t, "-99999999999999999999999999999999999999", 38, 0)},
 
 		{`"date"`, `"2024-02-29"`, day("2024-02-29")},
 		{`"date"`, `"0000-01-01"`, day("0000-01-01")},
@@ -215,6 +232,8 @@ func TestReadTypes(t *testing.T) {
 		{`"binary"`, `""`, []byte{}},
 		{`"binary"`, `"AQI"`, "!base64"},
 		{`"binary"`, `"-_8="`, "!base64"},
+		{`"binary"`, `"AQ\nID"`, "!base64"},
+		{`"binary"`, `"AQ\r\nID"`, "!base64"},
 		{`"fixed[3]"`, `"AQID"`, []byte{1, 2, 3}},
 		{`"fixed[3]"`, `"AQ=="`, "!holds 1 bytes"},
 	} {
@@ -242,6 +261,26 @@ func TestReadTypes(t *testing.T) {
 	got, err := decodeOne(t, `"double"`, `"NaN"`)
 	if err != nil || !math.IsNaN(got.(float64)) {
 		t.Fatalf("NaN: got %v, %v", got, err)
+	}
+}
+
+func mustDecimal(t *testing.T, s string, precision, scale int) any {
+	v, err := parseDecimal(s, precision, scale)
+	if err != nil {
+		t.Fatalf("decimal %s: %v", s, err)
+	}
+	return v
+}
+
+// A value is quoted in an error cut short, whatever its length.
+func TestValueErrorsQuoteShort(t *testing.T) {
+	long := "0." + strings.Repeat("0", 1<<20) + "1"
+	_, err := parseDecimal(long, 5, 2)
+	if err == nil || len(err.Error()) > 200 {
+		t.Fatalf("error of %d bytes, want a short one", len(fmt.Sprint(err)))
+	}
+	if got := quoteValue(strings.Repeat("é", 40)); !strings.HasSuffix(got, `"...`) || !utf8.ValidString(got) {
+		t.Fatalf("quoted %s, want valid UTF-8 cut short", got)
 	}
 }
 
@@ -376,16 +415,18 @@ func TestNewValidatorRefusesTables(t *testing.T) {
 		fields, reason string
 		partition      []iceberg.PartitionField
 	}{
-		"variant column":       {`{"id":1,"name":"v","type":"variant","required":false}`, "does not write", nil},
-		"unknown column":       {`{"id":1,"name":"v","type":"unknown","required":false}`, "does not write", nil},
-		"timestamp_ns column":  {`{"id":1,"name":"v","type":"timestamp_ns","required":false}`, "does not write", nil},
-		"geometry column":      {`{"id":1,"name":"v","type":"geometry","required":false}`, "does not write", nil},
-		"fixed(0) map key":     {`{"id":1,"name":"m","type":{"type":"map","key-id":2,"key":"fixed[0]","value-id":3,"value":"int","value-required":false},"required":false}`, "fixed(0)", nil},
-		"unknown inside a key": {`{"id":1,"name":"m","type":{"type":"map","key-id":2,"key":{"type":"struct","fields":[{"id":4,"name":"u","type":"unknown","required":false}]},"value-id":3,"value":"int","value-required":false},"required":false}`, "m.key.u", nil},
-		"too deep":             {`{"id":1,"name":"v","type":` + deep + `,"required":false}`, "deeper than", nil},
-		"bad decimal default":  {`{"id":1,"name":"d","type":"decimal(5, 2)","required":false,"write-default":"1.234"}`, "write-default", nil},
-		"bad fixed default":    {`{"id":1,"name":"f","type":"fixed[2]","required":false,"write-default":"0A"}`, "write-default", nil},
-		"list default":         {`{"id":1,"name":"l","type":{"type":"list","element-id":2,"element":"int","element-required":false},"required":false,"write-default":[1]}`, "write-default", nil},
+		"variant column":             {`{"id":1,"name":"v","type":"variant","required":false}`, "does not write", nil},
+		"unknown column":             {`{"id":1,"name":"v","type":"unknown","required":false}`, "does not write", nil},
+		"timestamp_ns column":        {`{"id":1,"name":"v","type":"timestamp_ns","required":false}`, "does not write", nil},
+		"geometry column":            {`{"id":1,"name":"v","type":"geometry","required":false}`, "does not write", nil},
+		"fixed(0) map key":           {`{"id":1,"name":"m","type":{"type":"map","key-id":2,"key":"fixed[0]","value-id":3,"value":"int","value-required":false},"required":false}`, "fixed(0)", nil},
+		"unknown inside a key":       {`{"id":1,"name":"m","type":{"type":"map","key-id":2,"key":{"type":"struct","fields":[{"id":4,"name":"u","type":"unknown","required":false}]},"value-id":3,"value":"int","value-required":false},"required":false}`, "m.key.u", nil},
+		"too deep":                   {`{"id":1,"name":"v","type":` + deep + `,"required":false}`, "deeper than", nil},
+		"bad decimal default":        {`{"id":1,"name":"d","type":"decimal(5, 2)","required":false,"write-default":"1.234"}`, "write-default", nil},
+		"fixed(0) column":            {`{"id":1,"name":"f","type":"fixed[0]","required":false}`, "holds no bytes", nil},
+		"float default out of range": {`{"id":1,"name":"f","type":"float","required":false,"write-default":1e39}`, "out of range for a float", nil},
+		"bad fixed default":          {`{"id":1,"name":"f","type":"fixed[2]","required":false,"write-default":"0A"}`, "write-default", nil},
+		"list default":               {`{"id":1,"name":"l","type":{"type":"list","element-id":2,"element":"int","element-required":false},"required":false,"write-default":[1]}`, "write-default", nil},
 		"identity of a double": {`{"id":1,"name":"x","type":"double","required":false}`, "floating-point",
 			[]iceberg.PartitionField{{SourceIDs: []int{1}, FieldID: 1000, Name: "x", Transform: iceberg.IdentityTransform{}}}},
 		"bucket of a double": {`{"id":1,"name":"x","type":"double","required":false}`, "cannot apply",
@@ -690,5 +731,20 @@ func TestReadDecodedBytesLimit(t *testing.T) {
 	var le *LimitError
 	if _, err := read(t, v, payload, Limits{MaxBytes: 900}); !errors.As(err, &le) || !strings.Contains(le.Reason, "decoded") {
 		t.Fatalf("error %v, want the decoded size limit", err)
+	}
+}
+
+// A default read as a JSON number is a default of a numeric column only.
+func TestNumberDefaultsOnlyForNumbers(t *testing.T) {
+	if v, err := defaultValue(intConv{bits: 64}, iceberg.PrimitiveTypes.Int64, json.Number("5")); err != nil || v != int64(5) {
+		t.Fatalf("long default 5: %v, %v", v, err)
+	}
+	for _, c := range []struct {
+		p primitive
+		t iceberg.Type
+	}{{stringConv{}, iceberg.PrimitiveTypes.String}, {bytesConv{length: -1}, iceberg.PrimitiveTypes.Binary}, {boolConv{}, iceberg.PrimitiveTypes.Bool}} {
+		if v, err := defaultValue(c.p, c.t, json.Number("5")); err == nil {
+			t.Errorf("%s default from the number 5: %v, want a refusal", c.t, v)
+		}
 	}
 }
