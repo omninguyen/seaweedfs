@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/compress"
 	"github.com/apache/arrow-go/v18/parquet/pqarrow"
@@ -48,9 +49,10 @@ type PendingDataFile struct {
 // under the table's data directory, in the partition's directory as Spark
 // names it: <location>/data/<field>=<value>/.../<uuid>.parquet.
 //
-// Format v1 tables are refused, as are columns of the types only format v3
-// has (unknown, variant, geometry, geography): their Parquet layout and
-// statistics need more than this writer does.
+// Format v1 tables are refused. Columns of type unknown, and such fields of
+// structs, are left out of the file, as Iceberg keeps them out of data files;
+// variant columns are Parquet variants and geometry and geography columns
+// their WKB, as iceberg-go writes them.
 func WriteDataFile(meta table.Metadata, partition map[int]any, record arrow.RecordBatch) (*PendingDataFile, error) {
 	if meta == nil || record == nil {
 		return nil, errors.New("a data file needs table metadata and rows")
@@ -69,9 +71,6 @@ func WriteDataFile(meta table.Metadata, partition map[int]any, record arrow.Reco
 	if schema == nil {
 		return nil, errors.New("the table has no current schema")
 	}
-	if err := refuseV3OnlyTypes(schema); err != nil {
-		return nil, err
-	}
 	want, err := table.SchemaToArrowSchema(schema, nil, true, false)
 	if err != nil {
 		return nil, err
@@ -89,7 +88,12 @@ func WriteDataFile(meta table.Metadata, partition map[int]any, record arrow.Reco
 		return nil, err
 	}
 
-	data, err := writeParquet(record, codec)
+	written, err := withoutUnknown(record)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnsupportedTable, err)
+	}
+	defer written.Release()
+	data, err := writeParquet(written, codec)
 	if err != nil {
 		return nil, fmt.Errorf("write parquet: %w", err)
 	}
@@ -109,20 +113,107 @@ func WriteDataFile(meta table.Metadata, partition map[int]any, record arrow.Reco
 	return &PendingDataFile{Path: location, Data: data, File: builder.Build()}, nil
 }
 
-// refuseV3OnlyTypes refuses a schema with a column, at any depth, of a type
-// only format v3 has.
-func refuseV3OnlyTypes(schema *iceberg.Schema) error {
-	fields, err := iceberg.IndexByID(schema)
-	if err != nil {
-		return err
-	}
-	for _, field := range fields {
-		switch field.Type.(type) {
-		case iceberg.UnknownType, iceberg.VariantType, iceberg.GeometryType, iceberg.GeographyType:
-			return fmt.Errorf("%w: column %s has type %s, which is not supported yet", ErrUnsupportedTable, field.Name, field.Type)
+// withoutUnknown is record without its columns of type unknown, Arrow's null
+// type, and such fields of its structs at any depth, which Iceberg keeps out
+// of data files: readers fill them with nulls. Unknown inside a list or a map
+// is refused, as is a struct of only unknown fields, which Parquet cannot
+// hold. The caller releases what it returns.
+func withoutUnknown(record arrow.RecordBatch) (arrow.RecordBatch, error) {
+	var fields []arrow.Field
+	var columns []arrow.Array
+	defer func() {
+		for _, c := range columns {
+			c.Release()
+		}
+	}()
+	changed := false
+	for i, f := range record.Schema().Fields() {
+		kept, data, err := dropUnknown(f, record.Column(i).Data())
+		if err != nil {
+			return nil, err
+		}
+		if data == nil {
+			changed = true
+			continue
+		}
+		changed = changed || data != record.Column(i).Data()
+		fields = append(fields, kept)
+		columns = append(columns, array.MakeFromData(data))
+		if data != record.Column(i).Data() {
+			data.Release()
 		}
 	}
-	return nil
+	if !changed {
+		record.Retain()
+		return record, nil
+	}
+	metadata := record.Schema().Metadata()
+	return array.NewRecordBatch(arrow.NewSchema(fields, &metadata), columns, record.NumRows()), nil
+}
+
+// dropUnknown is a field and its data without unknown: nil data for an
+// unknown field, the same data when nothing changes, else new data the caller
+// releases.
+func dropUnknown(f arrow.Field, data arrow.ArrayData) (arrow.Field, arrow.ArrayData, error) {
+	switch t := f.Type.(type) {
+	case *arrow.NullType:
+		return f, nil, nil
+	case *arrow.StructType:
+		var fields []arrow.Field
+		var children, owned []arrow.ArrayData
+		defer func() {
+			for _, c := range owned {
+				c.Release()
+			}
+		}()
+		changed := false
+		for i, child := range t.Fields() {
+			kept, childData, err := dropUnknown(child, data.Children()[i])
+			if err != nil {
+				return f, nil, err
+			}
+			if childData == nil {
+				changed = true
+				continue
+			}
+			if childData != data.Children()[i] {
+				changed = true
+				owned = append(owned, childData)
+			}
+			fields = append(fields, kept)
+			children = append(children, childData)
+		}
+		if !changed {
+			return f, data, nil
+		}
+		if len(fields) == 0 {
+			return f, nil, fmt.Errorf("struct %s has only fields of type unknown, which leave Parquet nothing to write", f.Name)
+		}
+		f.Type = arrow.StructOf(fields...)
+		return f, array.NewData(f.Type, data.Len(), data.Buffers(), children, data.NullN(), data.Offset()), nil
+	case arrow.ListLikeType:
+		if hasNull(t.Elem()) {
+			return f, nil, fmt.Errorf("column %s holds unknown in a list or a map, which this writer cannot leave out", f.Name)
+		}
+	}
+	return f, data, nil
+}
+
+// hasNull reports whether t is, or holds at any depth, Arrow's null type.
+func hasNull(t arrow.DataType) bool {
+	switch t := t.(type) {
+	case *arrow.NullType:
+		return true
+	case *arrow.StructType:
+		for _, f := range t.Fields() {
+			if hasNull(f.Type) {
+				return true
+			}
+		}
+	case arrow.ListLikeType:
+		return hasNull(t.Elem())
+	}
+	return false
 }
 
 // partitionTuple orders a file's partition values as the spec's fields, the

@@ -3,6 +3,7 @@ package s3tables
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -11,7 +12,10 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
+	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	pqfile "github.com/apache/arrow-go/v18/parquet/file"
+	"github.com/apache/arrow-go/v18/parquet/variant"
 	"github.com/apache/iceberg-go"
 	"github.com/apache/iceberg-go/table"
 	"github.com/parquet-go/parquet-go"
@@ -438,9 +442,8 @@ func TestWriteDataFilePartitionTransforms(t *testing.T) {
 	}
 }
 
-// Columns of the types only format v3 has, at any depth, format v1 tables and
-// a codec the writer does not have are refused; the codec a table names is
-// the one its files are written with.
+// Format v1 tables and a codec the writer does not have are refused; the
+// codec a table names is the one its files are written with.
 func TestWriteDataFileTableRefusalsAndCodec(t *testing.T) {
 	ts := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -449,8 +452,6 @@ func TestWriteDataFileTableRefusalsAndCodec(t *testing.T) {
 		props  iceberg.Properties
 		want   string
 	}{
-		{"unknown column", []iceberg.NestedField{{ID: 1, Name: "u", Type: iceberg.UnknownType{}}}, iceberg.Properties{"format-version": "3"}, "column u has type unknown"},
-		{"geometry in a struct", []iceberg.NestedField{{ID: 1, Name: "st", Type: &iceberg.StructType{FieldList: []iceberg.NestedField{{ID: 2, Name: "g", Type: iceberg.GeometryType{}}}}}}, iceberg.Properties{"format-version": "3"}, "column g has type geometry"},
 		{"format v1", []iceberg.NestedField{{ID: 1, Name: "id", Type: iceberg.PrimitiveTypes.Int64}}, iceberg.Properties{"format-version": "1"}, "format v1"},
 	} {
 		meta, err := table.NewMetadata(iceberg.NewSchema(0, tc.fields...), iceberg.UnpartitionedSpec, table.UnsortedSortOrder, dataFileTestLocation, tc.props)
@@ -499,5 +500,111 @@ func TestWriteDataFileTableRefusalsAndCodec(t *testing.T) {
 	meta, _ = b.Build()
 	if _, err := WriteDataFile(meta, map[int]any{}, eventRecord(t, meta, eventRow{1, nil, ts})); err == nil || !strings.Contains(err.Error(), `"lz4" is not supported`) {
 		t.Errorf("lz4: error %v, want it refused", err)
+	}
+}
+
+// The types only format v3 has write as iceberg-go writes them, and columns
+// and struct fields of type unknown stay out of the file, as Iceberg keeps
+// them: readers fill them with nulls.
+func TestWriteDataFileV3Types(t *testing.T) {
+	schema := iceberg.NewSchema(0,
+		iceberg.NestedField{ID: 1, Name: "id", Type: iceberg.PrimitiveTypes.Int64, Required: true},
+		iceberg.NestedField{ID: 2, Name: "u", Type: iceberg.UnknownType{}},
+		iceberg.NestedField{ID: 3, Name: "v", Type: iceberg.VariantType{}},
+		iceberg.NestedField{ID: 4, Name: "g", Type: iceberg.GeometryType{}},
+		iceberg.NestedField{ID: 5, Name: "gg", Type: iceberg.GeographyType{}},
+		iceberg.NestedField{ID: 6, Name: "tn", Type: iceberg.PrimitiveTypes.TimestampNs},
+		iceberg.NestedField{ID: 7, Name: "tzn", Type: iceberg.PrimitiveTypes.TimestampTzNs},
+		iceberg.NestedField{ID: 8, Name: "st", Type: &iceberg.StructType{FieldList: []iceberg.NestedField{
+			{ID: 9, Name: "a", Type: iceberg.PrimitiveTypes.Int32},
+			{ID: 10, Name: "u2", Type: iceberg.UnknownType{}},
+		}}},
+	)
+	meta, err := table.NewMetadata(schema, iceberg.UnpartitionedSpec, table.UnsortedSortOrder, dataFileTestLocation, iceberg.Properties{"format-version": "3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	arrowSchema, err := table.SchemaToArrowSchema(meta.CurrentSchema(), nil, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+	b := array.NewRecordBuilder(mem, arrowSchema)
+	defer b.Release()
+	value, err := variant.New([]byte{0x01, 0x00, 0x00}, []byte{0x0c, 0x2a}) // the integer 42
+	if err != nil {
+		t.Fatal(err)
+	}
+	point := []byte{0x01, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xf0, 0x3f, 0, 0, 0, 0, 0, 0, 0xf0, 0x3f} // POINT (1 1)
+	type storage interface{ StorageBuilder() array.Builder }
+	for i := 0; i < 3; i++ {
+		b.Field(0).(*array.Int64Builder).Append(int64(i))
+		b.Field(1).AppendNull()
+		b.Field(2).(*extensions.VariantBuilder).Append(value)
+		b.Field(3).(storage).StorageBuilder().(*array.BinaryBuilder).Append(point)
+		b.Field(4).(storage).StorageBuilder().(*array.BinaryBuilder).Append(point)
+		b.Field(5).(*array.TimestampBuilder).Append(arrow.Timestamp(1_700_000_000_123_456_789 + int64(i)))
+		b.Field(6).(*array.TimestampBuilder).Append(arrow.Timestamp(1_700_000_000_123_456_789))
+		st := b.Field(7).(*array.StructBuilder)
+		st.Append(true)
+		st.FieldBuilder(0).(*array.Int32Builder).Append(int32(i))
+		st.FieldBuilder(1).AppendNull()
+	}
+	rec := b.NewRecordBatch()
+	defer rec.Release()
+
+	file, err := WriteDataFile(meta, map[int]any{}, rec)
+	if err != nil {
+		t.Fatalf("write data file: %v", err)
+	}
+	reader, err := pqfile.NewParquetReader(bytes.NewReader(file.Data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	columns := map[string]string{}
+	for i := 0; i < reader.MetaData().Schema.NumColumns(); i++ {
+		c := reader.MetaData().Schema.Column(i)
+		columns[c.Path()] = c.LogicalType().String()
+	}
+	for path := range columns {
+		if path == "u" || path == "st.u2" {
+			t.Errorf("unknown column %s is in the file", path)
+		}
+	}
+	for _, path := range []string{"id", "v.metadata", "v.value", "g", "gg", "tn", "tzn", "st.a"} {
+		if _, ok := columns[path]; !ok {
+			t.Errorf("column %s is not in the file: %v", path, columns)
+		}
+	}
+	if !strings.Contains(columns["tn"], "nanoseconds") || !strings.Contains(columns["tzn"], "isAdjustedToUTC=true") {
+		t.Errorf("timestamps are %s and %s, want nanoseconds", columns["tn"], columns["tzn"])
+	}
+	if group := reader.MetaData().Schema.Root().Field(reader.MetaData().Schema.Root().FieldIndexByName("v")); group.LogicalType().String() != "Variant" {
+		t.Errorf("variant column has logical type %s", group.LogicalType())
+	}
+	if file.File.Count() != 3 || file.File.LowerBoundValues()[6] == nil {
+		t.Errorf("%d rows, bounds %v; want 3 rows and bounds of tn", file.File.Count(), file.File.LowerBoundValues())
+	}
+
+	// a struct of only unknown fields leaves Parquet nothing to write
+	onlyUnknown := iceberg.NewSchema(0, iceberg.NestedField{ID: 1, Name: "st", Type: &iceberg.StructType{FieldList: []iceberg.NestedField{
+		{ID: 2, Name: "u", Type: iceberg.UnknownType{}}}}})
+	meta, err = table.NewMetadata(onlyUnknown, iceberg.UnpartitionedSpec, table.UnsortedSortOrder, dataFileTestLocation, iceberg.Properties{"format-version": "3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	arrowSchema, err = table.SchemaToArrowSchema(meta.CurrentSchema(), nil, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2 := array.NewRecordBuilder(mem, arrowSchema)
+	defer b2.Release()
+	b2.Field(0).(*array.StructBuilder).Append(true)
+	b2.Field(0).(*array.StructBuilder).FieldBuilder(0).AppendNull()
+	rec2 := b2.NewRecordBatch()
+	defer rec2.Release()
+	if _, err := WriteDataFile(meta, map[int]any{}, rec2); !errors.Is(err, ErrUnsupportedTable) || !strings.Contains(err.Error(), "only fields of type unknown") {
+		t.Fatalf("got %v, want the struct refused", err)
 	}
 }
