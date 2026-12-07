@@ -55,7 +55,8 @@ func (e *LimitError) Error() string { return e.Reason }
 // Limits bound what one payload may hold; 0 is no limit.
 type Limits struct {
 	MaxRows       int
-	MaxPartitions int // distinct partitions the rows fall in
+	MaxPartitions int   // distinct partitions the rows fall in
+	MaxBytes      int64 // the data decoded from the rows: the records' buffers
 }
 
 // Batch is the rows of one partition, in the order the payload holds them.
@@ -215,11 +216,41 @@ func (v *Validator) Read(body io.Reader, mem memory.Allocator, limits Limits) ([
 		return nil, err
 	}
 	out := make([]Batch, len(batches))
+	var size int64
 	for i, b := range batches {
 		out[i] = Batch{Partition: b.partition, Record: b.builder.NewRecordBatch()}
 		b.builder.Release()
+		size += recordSize(out[i].Record)
+	}
+	if limits.MaxBytes > 0 && size > limits.MaxBytes {
+		for _, b := range out {
+			b.Record.Release()
+		}
+		return nil, &LimitError{Reason: fmt.Sprintf("the data decoded from the payload is larger than %d bytes", limits.MaxBytes)}
 	}
 	return out, nil
+}
+
+// recordSize is the bytes the buffers of rec hold.
+func recordSize(rec arrow.RecordBatch) int64 {
+	var size int64
+	for _, col := range rec.Columns() {
+		size += dataSize(col.Data())
+	}
+	return size
+}
+
+func dataSize(d arrow.ArrayData) int64 {
+	var size int64
+	for _, buf := range d.Buffers() {
+		if buf != nil {
+			size += int64(buf.Len())
+		}
+	}
+	for _, child := range d.Children() {
+		size += dataSize(child)
+	}
+	return size
 }
 
 // decodeRow reads one row, a JSON object, into the values of the table's

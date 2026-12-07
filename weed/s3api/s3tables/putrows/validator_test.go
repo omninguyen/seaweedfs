@@ -671,3 +671,16 @@ func TestTypedIntDefaults(t *testing.T) {
 		}
 	}
 }
+
+// The data decoded from a payload is bounded as the payload itself is.
+func TestReadDecodedBytesLimit(t *testing.T) {
+	v := validatorOf(t, `{"id":1,"name":"s","type":"string","required":false}`)
+	payload := strings.Repeat(`{"s":"`+strings.Repeat("x", 100)+`"}`+"\n", 10)
+	if _, err := read(t, v, payload, Limits{MaxBytes: 2000}); err != nil {
+		t.Fatalf("read within the limit: %v", err)
+	}
+	var le *LimitError
+	if _, err := read(t, v, payload, Limits{MaxBytes: 900}); !errors.As(err, &le) || !strings.Contains(le.Reason, "decoded") {
+		t.Fatalf("error %v, want the decoded size limit", err)
+	}
+}
