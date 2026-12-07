@@ -1,0 +1,339 @@
+// Package putrows reads the JSON rows of a PutRows request against an Iceberg
+// table's schema and partition spec, the way AWS defines the payload, into
+// Arrow records of the table's columns, one per partition.
+package putrows
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+
+	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/iceberg-go"
+	"github.com/apache/iceberg-go/table"
+)
+
+// FormatError is a payload that is not rows of JSON objects as PutRows takes
+// them: its framing, encoding or JSON syntax. Row is 0 when the error is not
+// in one row.
+type FormatError struct {
+	Row    int
+	Reason string
+}
+
+func (e *FormatError) Error() string {
+	if e.Row == 0 {
+		return e.Reason
+	}
+	return fmt.Sprintf("row %d: %s", e.Row, e.Reason)
+}
+
+// SchemaError is a row that is valid JSON but does not fit the table's
+// schema: an unknown column, a value of the wrong type, a required column
+// left out or null.
+type SchemaError struct {
+	Row    int
+	Column string
+	Reason string
+}
+
+func (e *SchemaError) Error() string {
+	return fmt.Sprintf("row %d, column %s: %s", e.Row, e.Column, e.Reason)
+}
+
+// LimitError is a payload beyond a limit the caller set.
+type LimitError struct{ Reason string }
+
+func (e *LimitError) Error() string { return e.Reason }
+
+// Limits bound what one payload may hold; 0 is no limit.
+type Limits struct {
+	MaxRows       int
+	MaxPartitions int // distinct partitions the rows fall in
+}
+
+// Batch is the rows of one partition, in the order the payload holds them.
+// Partition has the values of the partition spec's fields by field id, nil
+// for a null, as s3tables.WriteDataFile takes them.
+type Batch struct {
+	Partition map[int]any
+	Record    arrow.RecordBatch
+}
+
+// Validator reads PutRows payloads for one schema and partition spec. It holds
+// no state between payloads and may be shared.
+type Validator struct {
+	root        *structConv
+	arrowSchema *arrow.Schema
+	partition   []partitionSource
+}
+
+// partitionSource is how a partition field gets its value from a row.
+type partitionSource struct {
+	fieldID   int
+	path      []int // field positions from the row down to the source column
+	conv      primitive
+	transform iceberg.Transform
+}
+
+// NewValidator compiles the reading of rows for schema and spec. It refuses a
+// table PutRows cannot write: a column of a type it does not write yet, a map
+// keyed by a type no value of can be written, a write-default it cannot read,
+// or a partition field it cannot compute.
+func NewValidator(schema *iceberg.Schema, spec iceberg.PartitionSpec) (*Validator, error) {
+	if schema == nil {
+		return nil, errors.New("rows need a schema")
+	}
+	root, err := compileStruct(schema.Fields(), 0, "")
+	if err != nil {
+		return nil, err
+	}
+	arrowSchema, err := table.SchemaToArrowSchema(schema, nil, true, false)
+	if err != nil {
+		return nil, err
+	}
+	v := &Validator{root: root, arrowSchema: arrowSchema}
+	for _, f := range spec.Fields() {
+		source, err := compilePartitionSource(schema, root, f)
+		if err != nil {
+			return nil, err
+		}
+		v.partition = append(v.partition, source)
+	}
+	return v, nil
+}
+
+func compilePartitionSource(schema *iceberg.Schema, root *structConv, f iceberg.PartitionField) (partitionSource, error) {
+	if len(f.SourceIDs) > 1 {
+		return partitionSource{}, fmt.Errorf("partition field %s has %d source columns, which PutRows does not write", f.Name, len(f.SourceIDs))
+	}
+	if _, ok := f.Transform.(iceberg.UnknownTransform); ok {
+		return partitionSource{}, fmt.Errorf("partition field %s has transform %s, which PutRows does not know", f.Name, f.Transform)
+	}
+	sourceType, ok := schema.FindTypeByID(f.SourceID())
+	if !ok {
+		return partitionSource{}, fmt.Errorf("partition field %s has no source column", f.Name)
+	}
+	if !f.Transform.CanTransform(sourceType) {
+		return partitionSource{}, fmt.Errorf("partition field %s cannot apply %s to a column of type %s", f.Name, f.Transform, sourceType)
+	}
+	if _, ok := f.Transform.(iceberg.IdentityTransform); ok {
+		switch sourceType.(type) {
+		case iceberg.Float32Type, iceberg.Float64Type:
+			return partitionSource{}, fmt.Errorf("partition field %s is an identity of a floating-point column, which PutRows does not write", f.Name)
+		}
+	}
+	source := partitionSource{fieldID: f.FieldID, transform: f.Transform}
+	conv := converter(root)
+	for fields := schema.Fields(); ; {
+		i := indexOfField(fields, f.SourceID())
+		if i < 0 {
+			return partitionSource{}, fmt.Errorf("partition field %s takes a column inside a list or map", f.Name)
+		}
+		source.path = append(source.path, i)
+		conv = conv.(*structConv).fields[i].conv
+		if fields[i].ID == f.SourceID() {
+			break
+		}
+		fields = fields[i].Type.(*iceberg.StructType).FieldList
+	}
+	p, ok := conv.(primitive)
+	if !ok {
+		return partitionSource{}, fmt.Errorf("partition field %s takes a column of nested type %s", f.Name, sourceType)
+	}
+	source.conv = p
+	return source, nil
+}
+
+// indexOfField is the position of the field among fields that is the column
+// id or the struct holding it, -1 if neither is.
+func indexOfField(fields []iceberg.NestedField, id int) int {
+	for i, f := range fields {
+		if f.ID == id {
+			return i
+		}
+		if st, ok := f.Type.(*iceberg.StructType); ok && indexOfField(st.FieldList, id) >= 0 {
+			return i
+		}
+	}
+	return -1
+}
+
+// Read reads every row of body and returns them as Arrow records of the
+// table's columns, one per partition, in the order the payload first reaches
+// each partition. The whole payload is read or none of it: a payload at fault
+// gets a *FormatError, *SchemaError or *LimitError naming the first row at
+// fault, an error reading body comes back as it is, and either way no records
+// are returned. The caller releases the records.
+func (v *Validator) Read(body io.Reader, mem memory.Allocator, limits Limits) ([]Batch, error) {
+	if mem == nil {
+		mem = memory.DefaultAllocator
+	}
+	type pending struct {
+		partition map[int]any
+		builder   *array.RecordBuilder
+	}
+	var batches []*pending
+	byKey := map[string]*pending{}
+	release := func() {
+		for _, b := range batches {
+			b.builder.Release()
+		}
+	}
+
+	err := eachRow(body, func(row int, line []byte) error {
+		if limits.MaxRows > 0 && row > limits.MaxRows {
+			return &LimitError{Reason: fmt.Sprintf("the payload has more than %d rows", limits.MaxRows)}
+		}
+		values, err := v.decodeRow(row, line)
+		if err != nil {
+			return err
+		}
+		partition, key := v.partitionOf(values)
+		b := byKey[key]
+		if b == nil {
+			if limits.MaxPartitions > 0 && len(batches) == limits.MaxPartitions {
+				return &LimitError{Reason: fmt.Sprintf("row %d: the rows fall in more than %d partitions", row, limits.MaxPartitions)}
+			}
+			b = &pending{partition: partition, builder: array.NewRecordBuilder(mem, v.arrowSchema)}
+			batches = append(batches, b)
+			byKey[key] = b
+		}
+		for i, value := range values {
+			appendValue(v.root.fields[i].conv, b.builder.Field(i), value)
+		}
+		return nil
+	})
+	if err != nil {
+		release()
+		return nil, err
+	}
+	out := make([]Batch, len(batches))
+	for i, b := range batches {
+		out[i] = Batch{Partition: b.partition, Record: b.builder.NewRecordBatch()}
+		b.builder.Release()
+	}
+	return out, nil
+}
+
+// decodeRow reads one row, a JSON object, into the values of the table's
+// columns by position.
+func (v *Validator) decodeRow(row int, line []byte) ([]any, error) {
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.UseNumber()
+	r := &rowReader{dec: dec, row: row}
+	tok, err := r.token()
+	if err != nil {
+		return nil, err
+	}
+	values, err := v.root.decode(r, tok, "")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, &FormatError{Row: row, Reason: "the row holds more than one JSON value"}
+	}
+	return values.([]any), nil
+}
+
+// partitionOf is the partition a row falls in, by partition field id, and a
+// key that is the same for two rows exactly when their partitions are.
+func (v *Validator) partitionOf(values []any) (map[int]any, string) {
+	if len(v.partition) == 0 {
+		return map[int]any{}, ""
+	}
+	partition := make(map[int]any, len(v.partition))
+	var key strings.Builder
+	for _, source := range v.partition {
+		var value any
+		if src := sourceValue(values, source.path); src != nil {
+			if out := source.transform.Apply(iceberg.Optional[iceberg.Literal]{Val: source.conv.literal(src), Valid: true}); out.Valid {
+				value = out.Val.Any()
+			}
+		}
+		partition[source.fieldID] = value
+		writeKey(&key, value)
+	}
+	return partition, key.String()
+}
+
+// sourceValue follows path through the structs of a row; a null struct on
+// the way makes the value null.
+func sourceValue(values []any, path []int) any {
+	for _, i := range path[:len(path)-1] {
+		child, _ := values[i].([]any)
+		if child == nil {
+			return nil
+		}
+		values = child
+	}
+	return values[path[len(path)-1]]
+}
+
+// writeKey appends a partition value to a partition key, tagged with its Go
+// type and length-prefixed so that no two tuples share a key.
+func writeKey(key *strings.Builder, value any) {
+	if value == nil {
+		key.WriteString("n;")
+		return
+	}
+	text := fmt.Sprint(value)
+	if b, ok := value.([]byte); ok {
+		text = string(b)
+	}
+	typ := fmt.Sprintf("%T", value)
+	key.WriteString(strconv.Itoa(len(typ)))
+	key.WriteByte(':')
+	key.WriteString(typ)
+	key.WriteString(strconv.Itoa(len(text)))
+	key.WriteByte(':')
+	key.WriteString(text)
+}
+
+// rowReader reads the tokens of one row.
+type rowReader struct {
+	dec *json.Decoder
+	row int
+}
+
+// token reads the next token; malformed JSON is a *FormatError.
+func (r *rowReader) token() (json.Token, error) {
+	tok, err := r.dec.Token()
+	if err == nil {
+		return tok, nil
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, &FormatError{Row: r.row, Reason: "the row ends inside a JSON value"}
+	}
+	var syntax *json.SyntaxError
+	if errors.As(err, &syntax) {
+		return nil, &FormatError{Row: r.row, Reason: "invalid JSON: " + syntax.Error()}
+	}
+	return nil, &FormatError{Row: r.row, Reason: "invalid JSON: " + err.Error()}
+}
+
+// value reads the value of column: nil for a JSON null, which a required
+// column refuses, or what conv decodes.
+func (r *rowReader) value(conv converter, column string, required bool) (any, error) {
+	tok, err := r.token()
+	if err != nil {
+		return nil, err
+	}
+	if tok == nil {
+		if required {
+			return nil, r.schemaError(column, "the column is required and the row sets it to null")
+		}
+		return nil, nil
+	}
+	return conv.decode(r, tok, column)
+}
+
+func (r *rowReader) schemaError(column, format string, args ...any) error {
+	return &SchemaError{Row: r.row, Column: column, Reason: fmt.Sprintf(format, args...)}
+}
