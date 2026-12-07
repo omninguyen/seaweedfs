@@ -103,6 +103,7 @@ func TestReadAvroMatchesJSON(t *testing.T) {
 		{avroTypesColumns, "types.avro", "types.jsonl"},
 		{avroTypesColumns, "types-deflate.avro", "types.jsonl"},
 		{avroTypesColumns, "types-snappy.avro", "types.jsonl"},
+		{avroTypesColumns, "types-java.avro", "types.jsonl"}, // the Java library, a data block a row
 		{avroIDColumns, "ids.avro", "ids.jsonl"},
 	} {
 		t.Run(tc.avro, func(t *testing.T) {

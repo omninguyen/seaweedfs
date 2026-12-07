@@ -7,6 +7,9 @@
 Each NAME.avro file has a NAME.jsonl twin holding the same rows in the JSON
 form of PutRows, which the tests read to compare both paths. blocks.avro has
 no twin: its rows are id i and s "row-i" for i in 0..999.
+
+java/GenFixtures.java writes the Java library's files, types-java.avro in
+the writer schema of types.avro: run it after this script.
 """
 
 import datetime

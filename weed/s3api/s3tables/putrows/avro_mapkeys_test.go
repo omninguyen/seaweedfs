@@ -58,7 +58,8 @@ func avroRows(v *Validator, rows ...[]any) []byte {
 	return avroFile(e.schema(), "null", avroBlock{int64(len(rows)), block})
 }
 
-// complexKeyRows are rows of complexKeyColumns.
+// complexKeyRows are rows of complexKeyColumns; testdata/avro/keys-java.avro
+// holds them as the Java library writes them.
 var complexKeyRows = [][]any{
 	{
 		mapValue{keys: []any{[]any{int32(1), "x"}, []any{int32(1), nil}}, values: []any{int64(10), nil}},
@@ -66,6 +67,17 @@ var complexKeyRows = [][]any{
 		mapValue{keys: []any{mapValue{keys: []any{"p", "q"}, values: []any{int32(1), int32(2)}}, mapValue{}}, values: []any{"pq", nil}},
 	},
 	{nil, nil, nil},
+}
+
+// The Java library writes maps keyed by a struct, a list and a map as
+// PutRows reads them: fields matched by name, the key record's every field.
+func TestReadAvroJavaComplexKeys(t *testing.T) {
+	v := validatorOf(t, complexKeyColumns)
+	got, err := readAvro(t, v, fixture(t, "keys-java.avro"), Limits{}, AvroOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameBatches(t, got, collectRows(t, v, complexKeyRows...))
 }
 
 func TestReadAvroComplexMapKeys(t *testing.T) {
