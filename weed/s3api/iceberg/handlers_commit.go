@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -121,6 +123,8 @@ func (s *Server) CommitTable(ctx context.Context, bucketName string, namespace [
 		return nil, &icebergRequestError{http.StatusBadRequest, "BadRequestException", "Table bucket is required"}
 	case len(namespace) == 0 || tableName == "":
 		return nil, &icebergRequestError{http.StatusBadRequest, "BadRequestException", "Namespace and table name are required"}
+	case slices.Contains(commit.Requirements, nil) || slices.Contains(commit.Updates, nil):
+		return nil, &icebergRequestError{http.StatusBadRequest, "BadRequestException", "A commit holds no nil requirement or update"}
 	}
 	result, reqErr := s.commitTable(ctx, bucketName, namespace, tableName, identityName, commit)
 	if reqErr != nil {
@@ -470,8 +474,16 @@ func (s *Server) commitTable(ctx context.Context, bucketName string, namespace [
 			return nil, &icebergRequestError{http.StatusConflict, "CommitFailedException", "Version token mismatch"}
 		}
 
-		if cleanupErr := s.deleteMetadataFile(ctx, metadataBucket, metadataPath, metadataFileName); cleanupErr != nil {
-			glog.V(1).Infof("Iceberg: failed to cleanup metadata file %s after update failure: %v", newMetadataLocation, cleanupErr)
+		// A refused update wrote nothing. Any other failure, a fault or a lost
+		// reply, may have landed the update, and then the table names the
+		// staged file: leave it to orphan removal rather than delete what the
+		// table may read.
+		if registrationRefused(err) {
+			if cleanupErr := s.deleteMetadataFile(ctx, metadataBucket, metadataPath, metadataFileName); cleanupErr != nil {
+				glog.V(1).Infof("Iceberg: failed to cleanup metadata file %s after update failure: %v", newMetadataLocation, cleanupErr)
+			}
+		} else {
+			glog.Warningf("Iceberg: CommitTable %s: the update of %s failed with an unknown outcome, keeping %s: %v", tableName, bucketARN, newMetadataLocation, err)
 		}
 		logManagerError("CommitTable UpdateTable", err)
 		return nil, managerRequestError(err)
@@ -488,34 +500,84 @@ func (s *Server) commitTable(ctx context.Context, bucketName string, namespace [
 // the signal to rebuild on fresh metadata, whatever requirements the commit
 // asserted.
 func refuseStaleSnapshots(base table.Metadata, updates table.Updates) *icebergRequestError {
-	if base.Version() < 2 {
-		return nil
-	}
+	version := base.Version()
 	lastSequenceNumber, nextRowID := base.LastSequenceNumber(), base.NextRowID()
+	bad := func(format string, args ...any) *icebergRequestError {
+		return &icebergRequestError{http.StatusBadRequest, "BadRequestException", fmt.Sprintf(format, args...)}
+	}
+	stale := func(format string, args ...any) *icebergRequestError {
+		return &icebergRequestError{http.StatusConflict, "CommitFailedException", fmt.Sprintf(format, args...)}
+	}
 	for _, update := range updates {
-		if update.Action() != table.UpdateAddSnapshot {
+		switch update.Action() {
+		case table.UpdateUpgradeFormatVersion:
+			// the snapshots after it in the commit land on the new version
+			if upgraded, err := upgradedFormatVersion(update); err != nil {
+				return bad("Invalid upgrade-format-version update: %v", err)
+			} else if upgraded > version {
+				version = upgraded
+			}
+			continue
+		case table.UpdateAddSnapshot:
+		default:
 			continue
 		}
 		snapshot, err := addedSnapshot(update)
 		if err != nil {
-			return &icebergRequestError{http.StatusBadRequest, "BadRequestException", "Invalid add-snapshot update: " + err.Error()}
+			return bad("Invalid add-snapshot update: %v", err)
 		}
-		if snapshot.SequenceNumber <= lastSequenceNumber {
-			return &icebergRequestError{http.StatusConflict, "CommitFailedException", fmt.Sprintf(
-				"Snapshot %d has sequence number %d, not past the table's last sequence number %d", snapshot.SnapshotID, snapshot.SequenceNumber, lastSequenceNumber)}
+		if version < 2 {
+			continue
+		}
+		switch {
+		case snapshot.SequenceNumber < 0:
+			return bad("Snapshot %d has a negative sequence number %d", snapshot.SnapshotID, snapshot.SequenceNumber)
+		case snapshot.FirstRowID != nil && *snapshot.FirstRowID < 0:
+			return bad("Snapshot %d has a negative first-row-id %d", snapshot.SnapshotID, *snapshot.FirstRowID)
+		case snapshot.AddedRows != nil && *snapshot.AddedRows < 0:
+			return bad("Snapshot %d has a negative added-rows %d", snapshot.SnapshotID, *snapshot.AddedRows)
+		case snapshot.SequenceNumber <= lastSequenceNumber:
+			return stale("Snapshot %d has sequence number %d, not past the table's last sequence number %d", snapshot.SnapshotID, snapshot.SequenceNumber, lastSequenceNumber)
 		}
 		lastSequenceNumber = snapshot.SequenceNumber
-		if base.Version() >= 3 && snapshot.FirstRowID != nil {
-			if *snapshot.FirstRowID < nextRowID {
-				return &icebergRequestError{http.StatusConflict, "CommitFailedException", fmt.Sprintf(
-					"Snapshot %d has first-row-id %d, behind the table's next-row-id %d", snapshot.SnapshotID, *snapshot.FirstRowID, nextRowID)}
+		if version < 3 {
+			continue
+		}
+		if snapshot.FirstRowID == nil {
+			if snapshot.AddedRows == nil {
+				// built on the table before it moved to format v3
+				return stale("Snapshot %d carries no row lineage, which the table's format v3 needs", snapshot.SnapshotID)
 			}
-			if snapshot.AddedRows != nil {
-				nextRowID = *snapshot.FirstRowID + *snapshot.AddedRows
+			continue // added-rows without first-row-id: a bad update, which applying it refuses
+		}
+		if *snapshot.FirstRowID < nextRowID {
+			return stale("Snapshot %d has first-row-id %d, behind the table's next-row-id %d", snapshot.SnapshotID, *snapshot.FirstRowID, nextRowID)
+		}
+		if snapshot.AddedRows != nil {
+			if *snapshot.AddedRows > math.MaxInt64-nextRowID {
+				return bad("Snapshot %d adds %d rows past next-row-id %d, beyond the row ids there are", snapshot.SnapshotID, *snapshot.AddedRows, nextRowID)
 			}
+			// as iceberg-go moves the table's next-row-id
+			nextRowID += *snapshot.AddedRows
 		}
 	}
 	return nil
+}
+
+// upgradedFormatVersion reads the version an upgrade-format-version update
+// moves the table to, in its REST form.
+func upgradedFormatVersion(update table.Update) (int, error) {
+	raw, err := json.Marshal(update)
+	if err != nil {
+		return 0, err
+	}
+	var parsed struct {
+		FormatVersion int `json:"format-version"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return 0, err
+	}
+	return parsed.FormatVersion, nil
 }
 
 // addedSnapshot reads the snapshot of an add-snapshot update in its REST form,
