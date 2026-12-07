@@ -164,7 +164,10 @@ func (p *avroParser) define(s *avroSchema) error {
 }
 
 func (p *avroParser) parseObject(obj map[string]any, namespace string, depth int) (*avroSchema, error) {
-	logical, _ := obj["logicalType"].(string)
+	logical, ok := obj["logicalType"].(string)
+	if raw, present := obj["logicalType"]; present && !ok {
+		return nil, fmt.Errorf("a schema has logicalType %v, which is not a name", raw)
+	}
 	typ, ok := obj["type"].(string)
 	if !ok {
 		// {"type": {...}} or {"type": [...]}: the inner schema, which carries
@@ -260,7 +263,7 @@ func (p *avroParser) parseObject(obj map[string]any, namespace string, depth int
 		}
 		size, ok := obj["size"].(json.Number)
 		n, err := size.Int64()
-		if !ok || err != nil || n < 0 || n > 1<<20 {
+		if !ok || err != nil || n <= 0 || n > 1<<20 {
 			return nil, fmt.Errorf("fixed %s has size %v, which is not a size", name, obj["size"])
 		}
 		s := &avroSchema{kind: avroFixed, name: name, size: int(n), logical: logical}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"hash/crc32"
 	"io"
+	"math/big"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -257,6 +258,7 @@ func TestReadAvroRefusesWriterSchemas(t *testing.T) {
 		"unknown field-id":    {record(`{"name":"id","field-id":99,"type":"long"}`), `matches no column`},
 		"unknown iceberg":     {record(`{"name":"id","iceberg-field-name":"nope","type":"long"}`), `matches no column`},
 		"two fields one col":  {record(`{"name":"id","type":"long"},{"name":"x","field-id":1,"type":"long"}`), `column id is matched by more than one field`},
+		"map entry logical":   {record(`{"name":"mi","type":{"type":"array","logicalType":"map","items":{"type":"record","name":"kv","logicalType":"bogus","fields":[{"name":"key","type":"int"},{"name":"value","type":"string"}]}}}`), `no logical type`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := readAvro(t, v, avroFile(tc.schema, "", avroBlock{1, []byte{0}}), Limits{}, AvroOptions{})
@@ -283,6 +285,9 @@ func TestReadAvroRefusesFiles(t *testing.T) {
 		"bad schema json":  {avroFile(`{"type":`, "", avroBlock{1, []byte{2}}), 0, "not JSON"},
 		"undefined name":   {avroFile(record(`{"name":"id","type":"thing"}`), "", avroBlock{1, []byte{2}}), 0, `names type "thing"`},
 		"not a record":     {avroFile(`"long"`, "", avroBlock{1, []byte{2}}), 0, "not a record"},
+		"logical not text": {avroFile(record(`{"name":"id","type":{"type":"long","logicalType":7}}`), "", avroBlock{1, []byte{2}}), 0, "logicalType 7"},
+		"fixed of nothing": {avroFile(record(`{"name":"id","type":{"type":"fixed","name":"f0","size":0}}`), "", avroBlock{1, []byte{2}}), 0, "has size 0"},
+		"header MinInt64":  {cat(avroMagic, []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01}), 0, "too many metadata entries"},
 		"bzip2":            {avroFile(good, "bzip2", avroBlock{1, []byte{2}}), 0, `codec "bzip2"`},
 		"zstandard":        {avroFile(good, "zstandard", avroBlock{1, []byte{2}}), 0, `codec "zstandard"`},
 		"empty block":      {avroFile(good, "", avroBlock{1, []byte{2}}, avroBlock{0, nil}), 2, "holds no rows"},
@@ -292,7 +297,9 @@ func TestReadAvroRefusesFiles(t *testing.T) {
 		"cut sync":         {avroFile(good, "", avroBlock{1, []byte{2}})[:len(avroFile(good, "", avroBlock{1, []byte{2}}))-3], 1, "sync marker"},
 		"two files":        {cat(avroFile(good, "", avroBlock{1, []byte{2}}), avroFile(good, "", avroBlock{1, []byte{4}})), 2, "more than one Avro file"},
 		"trailing garbage": {cat(avroFile(good, "", avroBlock{1, []byte{2}}), []byte{2}), 2, "cut short"},
-		"long varint":      {avroFile(good, "", avroBlock{1, bytes.Repeat([]byte{0xff}, 11)}), 1, "runs past 10 bytes"},
+		"long varint":      {avroFile(good, "", avroBlock{1, bytes.Repeat([]byte{0xff}, 11)}), 1, "overflows 64 bits"},
+		"varint high bits": {avroFile(good, "", avroBlock{1, cat(bytes.Repeat([]byte{0x80}, 9), []byte{0x02})}), 1, "overflows 64 bits"},
+		"header varint":    {cat(avroMagic, bytes.Repeat([]byte{0x80}, 9), []byte{0x02}), 0, "cut short"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := readAvro(t, v, tc.payload, Limits{}, AvroOptions{})
@@ -314,8 +321,12 @@ func deflateBlock(t *testing.T, data []byte) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Write(data)
-	w.Close()
+	if _, err := w.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
 	return buf.Bytes()
 }
 
@@ -546,17 +557,24 @@ func TestReadAvroBoundsItems(t *testing.T) {
 		blocks []byte
 		reason string
 	}{
-		"strings":      {`{"name":"li","type":{"type":"array","items":"string"}}`, encLong(1 << 40), "claims 1099511627776 items"},
-		"map entries":  {`{"name":"m","type":{"type":"map","values":"long"}}`, encLong(3), "claims 3 items"},
-		"sized block":  {`{"name":"li","type":{"type":"array","items":"string"}}`, cat(encLong(-1<<40), encLong(1)), "claims 1099511627776 items"},
-		"empty items":  {`{"name":"ls","type":` + empty + `}`, encLong(1 << 40), "take no bytes"},
-		"empty blocks": {`{"name":"ls","type":` + empty + `}`, cat(bytes.Repeat(encLong(1<<19), 3), encLong(0)), "take no bytes"},
+		"strings":     {`{"name":"li","type":{"type":"array","items":"string"}}`, encLong(1 << 40), "claims 1099511627776 items"},
+		"map entries": {`{"name":"m","type":{"type":"map","values":"long"}}`, encLong(3), "claims 3 items"},
+		"sized block": {`{"name":"li","type":{"type":"array","items":"string"}}`, cat(encLong(-1<<40), encLong(1)), "claims 1099511627776 items"},
+		"empty items": {`{"name":"ls","type":` + empty + `}`, encLong(1 << 40), "take no bytes"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			payload := avroFile(record(tc.field), "", avroBlock{1, tc.blocks})
 			_, err := readAvro(t, v, payload, Limits{}, AvroOptions{})
 			wantFormatError(t, err, 1, tc.reason)
 		})
+	}
+
+	// empty records stand for a struct's fields each: the row's values run
+	// out first
+	var le *LimitError
+	payload := avroFile(record(`{"name":"ls","type":`+empty+`}`), "", avroBlock{1, cat(bytes.Repeat(encLong(1<<19), 3), encLong(0))})
+	if _, err := readAvro(t, v, payload, Limits{}, AvroOptions{}); !errors.As(err, &le) || !strings.Contains(le.Reason, "row 1 holds more than") {
+		t.Fatalf("empty records in blocks: got %v, want the row's value limit", err)
 	}
 
 	batches, err := readAvro(t, v, avroFile(record(`{"name":"ls","type":`+empty+`}`), "", avroBlock{1, cat(encLong(3), encLong(0))}), Limits{}, AvroOptions{})
@@ -633,5 +651,133 @@ func TestValueBitsIsALowerBound(t *testing.T) {
 		if _, err := read(t, v, string(fixture(t, tc.json)), Limits{MaxBytes: size}); err != nil {
 			t.Fatalf("%s within %d bytes: %v", tc.json, size, err)
 		}
+	}
+}
+
+// A decimal's bytes may extend its sign as far as they like; past what 38
+// digits take, they are refused without turning them into a number.
+func TestReadAvroDecimalBytes(t *testing.T) {
+	v := validatorOf(t, `{"id":1,"name":"dec","type":"decimal(9, 2)","required":false},{"id":2,"name":"big","type":"decimal(38, 0)","required":false}`)
+	dec := `{"name":"dec","type":{"type":"bytes","logicalType":"decimal","precision":7,"scale":2}}`
+	big := `{"name":"big","type":{"type":"bytes","logicalType":"decimal","precision":38,"scale":0}}`
+	bytesOf := func(b []byte) []byte { return cat(encLong(int64(len(b))), b) }
+	for name, tc := range map[string]struct {
+		field string
+		value []byte
+		want  string // the JSON value, or "!" and an error
+	}{
+		"sign-extended positive": {dec, bytesOf(append(bytes.Repeat([]byte{0}, 1000), 0x30, 0x39)), `"123.45"`},
+		"sign-extended negative": {dec, bytesOf(append(bytes.Repeat([]byte{0xff}, 1000), 0xcf, 0xc7)), `"-123.45"`},
+		"38 nines":               {big, bytesOf(mustTwos(t, "99999999999999999999999999999999999999")), `"99999999999999999999999999999999999999"`},
+		"39 digits":              {big, bytesOf(mustTwos(t, "100000000000000000000000000000000000000")), "!more digits"},
+		"a megabyte long":        {big, bytesOf(append([]byte{0x7f}, make([]byte, 1<<20)...)), "!more digits"},
+		"a megabyte negative":    {big, bytesOf(append([]byte{0x80}, make([]byte, 1<<20)...)), "!more digits"},
+		"10 digits for 9":        {dec, bytesOf(mustTwos(t, "1000000000")), "!more digits"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			batches, err := readAvro(t, v, avroFile(record(tc.field), "", avroBlock{1, tc.value}), Limits{}, AvroOptions{})
+			if strings.HasPrefix(tc.want, "!") {
+				column := "dec"
+				if tc.field == big {
+					column = "big"
+				}
+				wantSchemaError(t, err, 1, column, tc.want[1:])
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			column := "dec"
+			if tc.field == big {
+				column = "big"
+			}
+			want, err := read(t, v, `{"`+column+`":`+tc.want+`}`, Limits{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sameBatches(t, batches, want)
+		})
+	}
+}
+
+func mustTwos(t *testing.T, digits string) []byte {
+	n, ok := new(big.Int).SetString(digits, 10)
+	if !ok {
+		t.Fatalf("not a number: %s", digits)
+	}
+	return twosComplement(n)
+}
+
+// Strings and Avro map keys are UTF-8, as Avro, Iceberg and Parquet hold
+// them.
+func TestReadAvroRefusesInvalidUTF8(t *testing.T) {
+	v := validatorOf(t, `{"id":1,"name":"s","type":"string","required":false},{"id":2,"name":"m","type":{"type":"map","key-id":3,"key":"string","value-id":4,"value":"long","value-required":false},"required":false}`)
+	for name, tc := range map[string]struct {
+		field string
+		value []byte
+	}{
+		"string":  {`{"name":"s","type":"string"}`, cat(encLong(2), []byte{0xff, 0xfe})},
+		"map key": {`{"name":"m","type":{"type":"map","values":"long"}}`, cat(encLong(1), encLong(2), []byte{0xc3, 0x28}, encLong(1), encLong(0))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := readAvro(t, v, avroFile(record(tc.field), "", avroBlock{1, tc.value}), Limits{}, AvroOptions{})
+			wantFormatError(t, err, 1, "not valid UTF-8")
+		})
+	}
+}
+
+// The last block of a compressed file is measured by what it decodes to,
+// not by its compressed size against what is left of the budget.
+func TestReadAvroCompressedBlockAtTheLimit(t *testing.T) {
+	v := validatorOf(t, idColumn)
+	schema := record(`{"name":"id","type":"long"}`)
+	rows := bytes.Repeat(encLong(0), 1000)
+	for _, codec := range []string{"deflate", "snappy"} {
+		t.Run(codec, func(t *testing.T) {
+			compress := func(b []byte) []byte {
+				if codec == "deflate" {
+					return deflateBlock(t, b)
+				}
+				return snappyBlock(b)
+			}
+			// the first block leaves a byte of the budget, which the second
+			// block's one row takes, though it compresses to more
+			payload := avroFile(schema, codec, avroBlock{999, compress(rows[:999])}, avroBlock{1, compress(rows[:1])})
+			if _, err := readAvro(t, v, payload, Limits{}, AvroOptions{MaxDecodedBytes: 1000}); err != nil {
+				t.Fatalf("a payload at the limit: %v", err)
+			}
+			var le *LimitError
+			if _, err := readAvro(t, v, payload, Limits{}, AvroOptions{MaxDecodedBytes: 999}); !errors.As(err, &le) {
+				t.Fatalf("a byte over: got %v, want a limit error", err)
+			}
+		})
+	}
+}
+
+// A list item and a map value refused for its value name the item.
+func TestReadAvroErrorsNameTheItem(t *testing.T) {
+	v := validatorOf(t, `{"id":1,"name":"li","type":{"type":"list","element-id":2,"element":"uuid","element-required":false},"required":false},{"id":3,"name":"m","type":{"type":"map","key-id":4,"key":"string","value-id":5,"value":"uuid","value-required":false},"required":false}`)
+	uuidField := `{"type":"string","logicalType":"uuid"}`
+	good := encString("f79c3e09-677c-4bbd-a479-3f349cb785e7")
+	bad := encString("nope")
+	_, err := readAvro(t, v, avroFile(record(`{"name":"li","type":{"type":"array","items":`+uuidField+`}}`), "", avroBlock{1, cat(encLong(2), good, bad, encLong(0))}), Limits{}, AvroOptions{})
+	wantSchemaError(t, err, 1, "li[1]", "hyphenated")
+	_, err = readAvro(t, v, avroFile(record(`{"name":"m","type":{"type":"map","values":`+uuidField+`}}`), "", avroBlock{1, cat(encLong(1), encString("k"), bad, encLong(0))}), Limits{}, AvroOptions{})
+	wantSchemaError(t, err, 1, `m["k"]`, "hyphenated")
+}
+
+// A row's values are bounded as it is read, whatever few bytes stand for
+// them: a long list of booleans takes a byte an item.
+func TestReadAvroBoundsRowValues(t *testing.T) {
+	v := validatorOf(t, `{"id":1,"name":"lb","type":{"type":"list","element-id":2,"element":"boolean","element-required":false},"required":false}`)
+	n := maxRowValues
+	payload := avroFile(record(`{"name":"lb","type":{"type":"array","items":"boolean"}}`), "", avroBlock{1, cat(encLong(int64(n)), make([]byte, n), encLong(0))})
+	var le *LimitError
+	if _, err := readAvro(t, v, payload, Limits{}, AvroOptions{}); !errors.As(err, &le) || !strings.Contains(le.Reason, "row 1 holds more than") {
+		t.Fatalf("got %v, want the row's value limit", err)
+	}
+	payload = avroFile(record(`{"name":"lb","type":{"type":"array","items":"boolean"}}`), "", avroBlock{2, cat(encLong(int64(n/2)), make([]byte, n/2), encLong(0), encLong(int64(n/2)), make([]byte, n/2), encLong(0))})
+	if _, err := readAvro(t, v, payload, Limits{}, AvroOptions{}); err != nil {
+		t.Fatalf("rows each within the limit: %v", err)
 	}
 }

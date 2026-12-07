@@ -63,6 +63,7 @@ func (v *Validator) ReadAvro(body io.Reader, mem memory.Allocator, limits Limits
 		return eachAvroBlock(r, header, opts.MaxDecodedBytes, func(block []byte, count int64, firstRow int) error {
 			ar := &avroReader{buf: block, row: firstRow, free: &free}
 			for i := int64(0); i < count; i++ {
+				ar.values = 0 // the budget is a row's
 				values, err := plan.decode(ar, "")
 				if err != nil {
 					return err
@@ -119,6 +120,7 @@ func readAvroHeader(r *bufio.Reader) (*avroHeader, error) {
 	r.Discard(4)
 	h := &avroHeader{codec: "null"}
 	meta := map[string][]byte{}
+	entries := int64(0)
 	for {
 		n, err := readAvroLong(r)
 		if err != nil {
@@ -127,13 +129,16 @@ func readAvroHeader(r *bufio.Reader) (*avroHeader, error) {
 		if n == 0 {
 			break
 		}
+		if n == math.MinInt64 {
+			return nil, &FormatError{Reason: "the file header claims too many metadata entries"}
+		}
 		if n < 0 {
 			if _, err := readAvroLong(r); err != nil { // the block's byte size
 				return nil, cutShort(err, 0, "the file header is cut short")
 			}
 			n = -n
 		}
-		if n > 1<<16 {
+		if entries += n; entries > 1<<16 {
 			return nil, &FormatError{Reason: "the file header holds too many metadata entries"}
 		}
 		for ; n > 0; n-- {
@@ -197,7 +202,9 @@ func eachAvroBlock(r *bufio.Reader, h *avroHeader, maxDecoded int64, fn func(blo
 			return &FormatError{Row: row, Reason: "a data block holds no rows"}
 		case count < 0 || size < 0 || count > math.MaxInt32:
 			return &FormatError{Row: row, Reason: fmt.Sprintf("a data block claims %d rows in %d bytes", count, size)}
-		case maxDecoded > 0 && size > maxDecoded-decoded:
+		case maxDecoded > 0 && h.codec == "null" && size > maxDecoded-decoded,
+			// a codec checks what it decodes; this only bounds what is read
+			maxDecoded > 0 && size > maxDecoded+maxDecoded/4+64:
 			return &LimitError{Reason: fmt.Sprintf("the data decoded from the payload is larger than %d bytes", maxDecoded)}
 		}
 		data, err := readFull(r, size)
@@ -277,6 +284,9 @@ func readAvroLong(r *bufio.Reader) (int64, error) {
 		b, err := r.ReadByte()
 		if err != nil {
 			return 0, err
+		}
+		if shift == 63 && b > 1 {
+			return 0, fmt.Errorf("%w: a varint overflows 64 bits", errAvroEncoding)
 		}
 		u |= uint64(b&0x7f) << shift
 		if b < 0x80 {

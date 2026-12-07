@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
@@ -31,6 +33,7 @@ type avroReader struct {
 	pos  int
 	row  int
 	free *int64
+	valueBudget
 }
 
 // maxFreeAvroItems bounds the array and map items of a file whose values take
@@ -57,6 +60,9 @@ func (r *avroReader) long() (int64, error) {
 		}
 		b := r.buf[r.pos]
 		r.pos++
+		if shift == 63 && b > 1 {
+			return 0, r.formatError(errors.New("a varint overflows 64 bits"))
+		}
 		u |= uint64(b&0x7f) << shift
 		if b < 0x80 {
 			return int64(u>>1) ^ -int64(u&1), nil
@@ -95,6 +101,18 @@ func (r *avroReader) bytes() ([]byte, error) {
 		return nil, r.formatError(errAvroTruncated)
 	}
 	return r.take(int(n))
+}
+
+// text reads a string, which Avro, Iceberg and Parquet hold in UTF-8.
+func (r *avroReader) text() (any, error) {
+	b, err := r.bytes()
+	if err != nil {
+		return nil, err
+	}
+	if !utf8.Valid(b) {
+		return nil, r.formatError(errors.New("a string is not valid UTF-8"))
+	}
+	return string(b), nil
 }
 
 // blockCount reads the item count of the next block of an array or a map, a
@@ -157,6 +175,30 @@ func avroMinSize(ws *avroSchema, visiting map[*avroSchema]bool) int {
 	return 1 // a boolean, a varint, a length, a block count or a branch
 }
 
+// atItem renames, in a *SchemaError a value read for column reported, the
+// column to the item of it the value was, its name built only then.
+func atItem(err error, column string, item func() string) error {
+	var se *SchemaError
+	if errors.As(err, &se) && se.Column == column {
+		se.Column = item()
+	}
+	return err
+}
+
+// keyText is a map key as an error quotes it.
+func keyText(k any) string {
+	return quoteValue(fmt.Sprint(k))
+}
+
+// trimSignExtension drops the leading bytes of a big-endian two's
+// complement number that only extend its sign.
+func trimSignExtension(b []byte) []byte {
+	for len(b) > 1 && (b[0] == 0 && b[1]&0x80 == 0 || b[0] == 0xff && b[1]&0x80 != 0) {
+		b = b[1:]
+	}
+	return b
+}
+
 // avroDecoder reads the binary value of one writer schema as the value of an
 // Iceberg column, in the Go form the converters append (see converter).
 type avroDecoder interface {
@@ -182,6 +224,9 @@ type avroFieldDecoder struct {
 }
 
 func (d *avroRecordDecoder) decode(r *avroReader, _ string) (any, error) {
+	if err := r.hold(r.row, len(d.defaults)); err != nil {
+		return nil, err
+	}
 	values := make([]any, len(d.defaults))
 	copy(values, d.defaults)
 	for _, f := range d.fields {
@@ -357,10 +402,7 @@ func compileAvroValue(ws *avroSchema, t iceberg.Type, conv converter, required b
 		return compileAvroTimestamp(ws, t, column, mismatch)
 	case iceberg.StringType:
 		if ws.kind == avroString && plain {
-			return avroFunc(func(r *avroReader, _ string) (any, error) {
-				b, err := r.bytes()
-				return string(b), err
-			}), nil
+			return avroFunc(func(r *avroReader, _ string) (any, error) { return r.text() }), nil
 		}
 		if ws.kind == avroEnum {
 			symbols := ws.symbols
@@ -423,10 +465,13 @@ func compileAvroValue(ws *avroSchema, t iceberg.Type, conv converter, required b
 					if err := r.claim(n, itemSize); err != nil {
 						return nil, err
 					}
+					if err := r.hold(r.row, int(n)); err != nil {
+						return nil, err
+					}
 					for ; n > 0; n-- {
-						v, err := items.decode(r, fmt.Sprintf("%s[%d]", column, len(values)))
+						v, err := items.decode(r, column)
 						if err != nil {
-							return nil, err
+							return nil, atItem(err, column, func() string { return column + "[" + strconv.Itoa(len(values)) + "]" })
 						}
 						values = append(values, v)
 					}
@@ -539,6 +584,7 @@ func compileAvroDecimal(ws *avroSchema, t iceberg.DecimalType, column string) (a
 		return nil, fmt.Errorf("column %s is %s, which does not hold every Avro decimal(%d, %d) without loss", column, t, ws.precision, ws.scale)
 	}
 	factor := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(t.Scale()-ws.scale)), nil)
+	bound := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(t.Precision())), nil) // the first value too long
 	fixed, size := ws.kind == avroFixed, ws.size
 	return avroFunc(func(r *avroReader, column string) (any, error) {
 		var b []byte
@@ -551,12 +597,18 @@ func compileAvroDecimal(ws *avroSchema, t iceberg.DecimalType, column string) (a
 		if err != nil {
 			return nil, err
 		}
+		// a decimal of at most 38 digits is below 2^127: 16 bytes of two's
+		// complement once the bytes that only extend its sign are dropped
+		b = trimSignExtension(b)
+		if len(b) > 16 {
+			return nil, r.schemaError(column, "the value has more digits than %s holds", t)
+		}
 		n := new(big.Int).SetBytes(b)
 		if len(b) > 0 && b[0]&0x80 != 0 { // two's complement
 			n.Sub(n, new(big.Int).Lsh(big.NewInt(1), uint(len(b))*8))
 		}
 		n.Mul(n, factor)
-		if len(new(big.Int).Abs(n).String()) > t.Precision() && n.Sign() != 0 {
+		if n.CmpAbs(bound) >= 0 {
 			return nil, r.schemaError(column, "the value has more digits than %s holds", t)
 		}
 		return decimal128.FromBigInt(n), nil
@@ -610,8 +662,8 @@ func compileAvroMap(ws *avroSchema, t *iceberg.MapType, mc *mapConv, column stri
 		return nil, mismatch()
 	}
 	entry := ws.items
-	if entry.kind != avroRecord || len(entry.fields) != 2 {
-		return nil, fmt.Errorf("column %s: the items of a map array are records of two fields, the key and the value", column)
+	if entry.kind != avroRecord || len(entry.fields) != 2 || entry.logical != "" {
+		return nil, fmt.Errorf("column %s: the items of a map array are records of two fields, the key and the value, with no logical type", column)
 	}
 	if entry.fields[0].typ.kind == avroUnion {
 		return nil, fmt.Errorf("column %s: map keys cannot be nullable", column)
@@ -654,25 +706,26 @@ func avroMapDecoder(key, value avroDecoder, entrySize int) avroDecoder {
 			if err := r.claim(n, entrySize); err != nil {
 				return nil, err
 			}
+			if err := r.hold(r.row, 2*int(n)); err != nil {
+				return nil, err
+			}
 			for ; n > 0; n-- {
 				var k any
 				if key == nil {
-					b, err := r.bytes()
-					if err != nil {
+					if k, err = r.text(); err != nil {
 						return nil, err
 					}
-					k = string(b)
-				} else if k, err = key.decode(r, column+".key"); err != nil {
-					return nil, err
+				} else if k, err = key.decode(r, column); err != nil {
+					return nil, atItem(err, column, func() string { return column + ".key" })
 				}
 				canonical := comparableKey(k)
 				if seen[canonical] {
-					return nil, r.schemaError(column, "key %v repeats a key of the same value", k)
+					return nil, r.schemaError(column, "key %s repeats a key of the same value", keyText(k))
 				}
 				seen[canonical] = true
-				v, err := value.decode(r, fmt.Sprintf("%s[%v]", column, k))
+				v, err := value.decode(r, column)
 				if err != nil {
-					return nil, err
+					return nil, atItem(err, column, func() string { return column + "[" + keyText(k) + "]" })
 				}
 				mv.keys, mv.values = append(mv.keys, k), append(mv.values, v)
 			}

@@ -216,9 +216,16 @@ func avroEvents(t *testing.T, codec string, events ...avroEvent) []byte {
 	}
 	if codec == "deflate" {
 		var buf bytes.Buffer
-		fw, _ := flate.NewWriter(&buf, flate.DefaultCompression)
-		fw.Write(rows)
-		fw.Close()
+		fw, err := flate.NewWriter(&buf, flate.DefaultCompression)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fw.Write(rows); err != nil {
+			t.Fatal(err)
+		}
+		if err := fw.Close(); err != nil {
+			t.Fatal(err)
+		}
 		rows = buf.Bytes()
 	}
 	sync := bytes.Repeat([]byte{0x5a}, 16)
