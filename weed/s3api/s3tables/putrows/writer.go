@@ -12,6 +12,7 @@ import (
 	icebergtypes "github.com/apache/iceberg-go"
 	"github.com/apache/iceberg-go/table"
 	"github.com/seaweedfs/seaweedfs/weed/glog"
+	"github.com/seaweedfs/seaweedfs/weed/pb/filer_pb"
 	"github.com/seaweedfs/seaweedfs/weed/s3api/iceberg"
 	"github.com/seaweedfs/seaweedfs/weed/s3api/s3tables"
 )
@@ -22,12 +23,14 @@ import (
 // lost the race. Nothing was committed; the client sends the rows again.
 var ErrTableChanged = errors.New("the table changed while the rows were written")
 
-// Catalog is the Iceberg catalog PutRows loads and commits a table through;
-// *iceberg.Server is one. The writer calls it with no identity once the caller
-// is authorized, so it is a catalog that trusts the call.
+// Catalog is the Iceberg catalog PutRows loads and commits a table through,
+// for a caller already authorized to write rows to it: who the catalog acts
+// as is the implementation's to decide, as the HTTP handler's adapter over
+// *iceberg.Server does. Its refusals are iceberg.RequestError or
+// *s3tables.S3TablesError.
 type Catalog interface {
-	LoadTable(ctx context.Context, bucket string, namespace []string, name, identity string) (string, table.Metadata, error)
-	CommitTable(ctx context.Context, bucket string, namespace []string, name, identity string, commit *iceberg.TableCommit) (*iceberg.CommitTableResponse, error)
+	LoadTable(ctx context.Context, bucket string, namespace []string, name string) (string, table.Metadata, error)
+	CommitTable(ctx context.Context, bucket string, namespace []string, name string, commit *iceberg.TableCommit) (*iceberg.CommitTableResponse, error)
 }
 
 // Files holds a table's files by the location its metadata records them at.
@@ -95,17 +98,20 @@ func (w *Writer) Append(ctx context.Context, target Table, meta table.Metadata, 
 	var written []string // locations of the data files, removed when nothing commits
 	var dataFiles []icebergtypes.DataFile
 	for _, batch := range batches {
+		if err := ctx.Err(); err != nil {
+			w.remove(ctx, written)
+			return nil, err
+		}
 		file, err := s3tables.WriteDataFile(meta, batch.Partition, batch.Record)
 		if err != nil {
 			w.remove(ctx, written)
 			return nil, fmt.Errorf("write data file: %w", err)
 		}
-		// a failed create may still have stored the file
-		written = append(written, file.Path)
 		if err := w.Files.Create(ctx, file.Path, file.Data); err != nil {
-			w.remove(ctx, written)
+			w.remove(ctx, append(written, ownPath(file.Path, err)...))
 			return nil, fmt.Errorf("store data file %s: %w", file.Path, err)
 		}
+		written = append(written, file.Path)
 		dataFiles = append(dataFiles, file.File)
 		result.Rows += batch.Record.NumRows()
 	}
@@ -125,14 +131,14 @@ func (w *Writer) Append(ctx context.Context, target Table, meta table.Metadata, 
 		}
 		var staged []string
 		for _, file := range pending.Files {
-			staged = append(staged, file.Path)
 			if err := w.Files.Create(ctx, file.Path, file.Data); err != nil {
-				w.remove(ctx, append(written, staged...))
+				w.remove(ctx, append(append(written, staged...), ownPath(file.Path, err)...))
 				return nil, fmt.Errorf("store %s: %w", file.Path, err)
 			}
+			staged = append(staged, file.Path)
 		}
 
-		resp, err := w.Catalog.CommitTable(ctx, target.Bucket, target.Namespace, target.Name, "", &iceberg.TableCommit{
+		resp, err := w.Catalog.CommitTable(ctx, target.Bucket, target.Namespace, target.Name, &iceberg.TableCommit{
 			Requirements: pending.Requirements,
 			Updates:      pending.Updates,
 		})
@@ -144,7 +150,7 @@ func (w *Writer) Append(ctx context.Context, target Table, meta table.Metadata, 
 		var reqErr iceberg.RequestError
 		refused := errors.As(err, &reqErr) && reqErr.Status() < http.StatusInternalServerError
 		if !refused {
-			location, fresh, loadErr := w.Catalog.LoadTable(ctx, target.Bucket, target.Namespace, target.Name, "")
+			location, fresh, loadErr := w.Catalog.LoadTable(ctx, target.Bucket, target.Namespace, target.Name)
 			if loadErr == nil && fresh.SnapshotByID(pending.Snapshot.SnapshotID) != nil {
 				result.SnapshotID, result.MetadataLocation = pending.Snapshot.SnapshotID, location
 				return result, nil
@@ -163,7 +169,7 @@ func (w *Writer) Append(ctx context.Context, target Table, meta table.Metadata, 
 			w.remove(ctx, written)
 			return nil, fmt.Errorf("%w: %d snapshots in a row lost the race to other commits", ErrTableChanged, attempts)
 		}
-		_, fresh, err := w.Catalog.LoadTable(ctx, target.Bucket, target.Namespace, target.Name, "")
+		_, fresh, err := w.Catalog.LoadTable(ctx, target.Bucket, target.Namespace, target.Name)
 		if err != nil {
 			w.remove(ctx, written)
 			return nil, err
@@ -178,6 +184,16 @@ func (w *Writer) Append(ctx context.Context, target Table, meta table.Metadata, 
 			return nil, err
 		}
 	}
+}
+
+// ownPath is the file a failed create leaves for the writer to remove: the
+// file at location, which the create may have stored before it failed,
+// unless the failure is that another file was there already.
+func ownPath(location string, err error) []string {
+	if errors.Is(err, filer_pb.ErrEntryAlreadyExists) {
+		return nil
+	}
+	return []string{location}
 }
 
 func (t Table) String() string {

@@ -226,6 +226,49 @@ func TestBuildAppendAssertsTheTable(t *testing.T) {
 	}
 }
 
+// A change to the schema or the default partition spec alone moves no ref, no
+// sequence number and no row id, so only asserting them refuses an append
+// whose files were written for the table before it.
+func TestBuildAppendAssertsSchemaAndSpec(t *testing.T) {
+	meta := appendTable(t, "2")
+	pa := tableFiles{}.build(t, meta, appendDataFile(t, meta, "a.parquet", 1))
+	evolve := func(updates ...table.Update) table.Metadata {
+		b, err := table.MetadataBuilderFromBase(meta, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range updates {
+			if err := u.Apply(b); err != nil {
+				t.Fatalf("update %s: %v", u.Action(), err)
+			}
+		}
+		next, err := b.Build()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return next
+	}
+	schema := iceberg.NewSchema(1, append(meta.CurrentSchema().Fields(), iceberg.NestedField{ID: 3, Name: "note", Type: iceberg.PrimitiveTypes.String})...)
+	spec := iceberg.NewPartitionSpecID(1, iceberg.PartitionField{SourceIDs: []int{2}, FieldID: 1000, Name: "region", Transform: iceberg.IdentityTransform{}})
+	for name, changed := range map[string]table.Metadata{
+		"schema": evolve(table.NewAddSchemaUpdate(schema), table.NewSetCurrentSchemaUpdate(-1)),
+		"spec":   evolve(table.NewAddPartitionSpecUpdate(&spec, false), table.NewSetDefaultSpecUpdate(-1)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var failed []string
+			for _, r := range pa.Requirements {
+				if r.Validate(changed) != nil {
+					failed = append(failed, r.GetType())
+				}
+			}
+			want := map[string]string{"schema": "assert-current-schema-id", "spec": "assert-default-spec-id"}[name]
+			if len(failed) != 1 || failed[0] != want {
+				t.Fatalf("failed requirements %v, want only %s", failed, want)
+			}
+		})
+	}
+}
+
 func TestBuildAppendRowLineage(t *testing.T) {
 	meta := appendTable(t, "3")
 	store := tableFiles{}

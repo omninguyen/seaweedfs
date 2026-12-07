@@ -249,7 +249,7 @@ func (h *putRowsHandler) putRows(r *http.Request) (int64, *putRowsError) {
 	if err != nil {
 		return 0, putRowsCatalogError(err)
 	}
-	_, meta, err := h.catalog.LoadTable(r.Context(), target.BucketName, target.Namespace, target.Name, "")
+	_, meta, err := h.catalog.LoadTable(r.Context(), target.BucketName, target.Namespace, target.Name)
 	if err != nil {
 		return 0, putRowsCatalogError(err)
 	}
@@ -467,11 +467,11 @@ func (c *cappedReader) Read(p []byte) (int, error) {
 // commit it was authorized for, and the request's audit record keeps its name.
 type adminCatalog struct{ server *iceberg.Server }
 
-func (c adminCatalog) LoadTable(ctx context.Context, bucket string, namespace []string, name, _ string) (string, table.Metadata, error) {
+func (c adminCatalog) LoadTable(ctx context.Context, bucket string, namespace []string, name string) (string, table.Metadata, error) {
 	return c.server.LoadTable(callerlessContext{ctx}, bucket, namespace, name, s3_constants.AccountAdminId)
 }
 
-func (c adminCatalog) CommitTable(ctx context.Context, bucket string, namespace []string, name, _ string, commit *iceberg.TableCommit) (*iceberg.CommitTableResponse, error) {
+func (c adminCatalog) CommitTable(ctx context.Context, bucket string, namespace []string, name string, commit *iceberg.TableCommit) (*iceberg.CommitTableResponse, error) {
 	return c.server.CommitTable(callerlessContext{ctx}, bucket, namespace, name, s3_constants.AccountAdminId, commit)
 }
 

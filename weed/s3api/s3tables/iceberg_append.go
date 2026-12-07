@@ -38,9 +38,10 @@ type PendingMetadataFile struct {
 // snapshot with it, so the new manifest list keeps every manifest the table
 // holds, after the manifests of files, one per partition spec.
 //
-// The commit asserts the table's UUID and that main still points at the parent
-// snapshot, so a commit that moves main in between, from Spark or another
-// PutRows, fails it. A commit to another branch or a format upgrade leaves main
+// The commit asserts the table's UUID, that main still points at the parent
+// snapshot, and the current schema and default partition spec the files were
+// written for, so a commit that moves main in between, from Spark or another
+// PutRows, fails it, as does one that only changes the schema or the spec. A commit to another branch or a format upgrade leaves main
 // alone but moves the table's sequence number or row ids, and the catalog
 // refuses the snapshot as stale. Either way the caller builds again on the new
 // metadata. The snapshot carries a full summary, and on a v3 table the row
@@ -59,6 +60,10 @@ func BuildAppend(meta table.Metadata, readFile func(location string) ([]byte, er
 	}
 	if len(files) == 0 {
 		return nil, errors.New("an append needs at least one data file")
+	}
+	schema := meta.CurrentSchema()
+	if schema == nil {
+		return nil, errors.New("the table has no current schema")
 	}
 	bySpec := map[int][]iceberg.DataFile{}
 	var summary SnapshotSummary
@@ -90,7 +95,6 @@ func BuildAppend(meta table.Metadata, readFile func(location string) ([]byte, er
 	}
 	snapshotID := newSnapshotID(meta)
 	sequenceNumber := meta.LastSequenceNumber() + 1
-	schema := meta.CurrentSchema()
 	commitID := uuid.NewString()
 	metadataDir := location + "/metadata/"
 
@@ -146,6 +150,8 @@ func BuildAppend(meta table.Metadata, readFile func(location string) ([]byte, er
 		Requirements: table.Requirements{
 			table.AssertTableUUID(meta.TableUUID()),
 			table.AssertRefSnapshotID(table.MainBranch, parentID),
+			table.AssertCurrentSchemaID(schema.ID),
+			table.AssertDefaultSpecID(meta.DefaultPartitionSpec()),
 		},
 		Updates: table.Updates{
 			table.NewAddSnapshotUpdate(snapshot),
