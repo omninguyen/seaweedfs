@@ -72,3 +72,39 @@ func TestTableReadsLookUpEachEntryOnce(t *testing.T) {
 		})
 	}
 }
+
+// Deciding access to a table, for UpdateTable and PutRows, looks up the table
+// and its bucket once each.
+func TestReadTableAccessLooksUpEachEntryOnce(t *testing.T) {
+	const allowAll = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"s3tables:*","Resource":"*"}]}`
+	fs, m := startEmptyBucket(t)
+	requireOK(t, m, fs, "CreateNamespace", createNamespaceNsRequest(t))
+	requireOK(t, m, fs, "CreateTable", createTableRequest(t, "ns", "t"))
+	arn := mustBucketARN(t)
+	requireOK(t, m, fs, "PutTableBucketPolicy", &PutTableBucketPolicyRequest{TableBucketARN: arn, ResourcePolicy: allowAll})
+	requireOK(t, m, fs, "PutTablePolicy", &PutTablePolicyRequest{TableBucketARN: arn, Namespace: []string{"ns"}, Name: "t",
+		ResourcePolicy: allowAll})
+	requireOK(t, m, fs, "TagResource", &TagResourceRequest{ResourceARN: arn, Tags: map[string]string{"team": "data"}})
+
+	var mu sync.Mutex
+	got := map[string]int{}
+	fs.OnLookup = func(dir, name string) {
+		mu.Lock()
+		got[strings.TrimPrefix(dir+"/"+name, TablesPath+"/")]++
+		mu.Unlock()
+	}
+	defer func() { fs.OnLookup = nil }()
+	access, err := m.handler.readTableAccess(assignedCtx(), NewManagerClient(fs.Client), renameTestBucket, GetTablePath(renameTestBucket, "ns", "t"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := map[string]int{renameTestBucket: 1, renameTestBucket + "/ns/t": 1}
+	if len(got) != len(want) || got[renameTestBucket] != 1 || got[renameTestBucket+"/ns/t"] != 1 {
+		t.Fatalf("looked up %v, want %v", got, want)
+	}
+	if access.tablePolicy != allowAll || access.bucketPolicy != allowAll || access.bucketTags["team"] != "data" || access.metadata.Name != "t" {
+		t.Fatalf("access %+v", access)
+	}
+}
