@@ -4,16 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/seaweedfs/seaweed-block/core/frontend/chunkstore"
+	"github.com/seaweedfs/seaweed-block/core/rpc/answer"
 )
 
 const cutObservationSlack = 5 * time.Second
@@ -84,15 +83,16 @@ func chunkObserveHandle(name, route, addr string, window time.Duration, deadline
 		if method == http.MethodPost {
 			req.Header.Set("Content-Type", "application/json")
 		}
-		resp, err := client.Do(req)
+		phase := answer.Unsent
+		if id != "" {
+			phase = answer.PossiblyAdmitted
+		}
+		resp, err := answer.DoHTTP(&client, req, phase)
 		var raw []byte
 		if err != nil && id == "" {
 			cancel()
-			// A failed dial sent no admission request. Other transport
-			// failures may have lost an applied request's answer.
-			var network *net.OpError
-			if errors.As(err, &network) && network.Op == "dial" && chunkTransportFailure(err) {
-				return chunkFail(name, stdout, stderr, chunkExitFailed, codeUnavailableCLI, "blockvolume not reachable: "+err.Error(), true)
+			if policy, check := answer.PolicyOf(err, answer.Chunk); check == nil {
+				return chunkWriteFailure(name, stdout, stderr, policy.Exit, policy.Code, err.Error()+"; "+policy.Cure, policy.Retryable)
 			}
 			return unknown(name + " admission answer was not received (" + err.Error() + "); no second one was started")
 		}
@@ -172,18 +172,32 @@ func chunkObserveHandle(name, route, addr string, window time.Duration, deadline
 						return chunkExitFailed
 					}
 					return chunkExitCutBusy
-				} else if id == "" && name == "detach" && resp.StatusCode != http.StatusAccepted && answer.ID == "" {
+				} else if id == "" && name == "detach" && resp.StatusCode != http.StatusAccepted && answer.ID == "" && answer.Code != codeDetachAbortedCLI {
 					// A plain detach refused at admission started nothing: report the
 					// typed refusal as it is (the detach keeps its existing failure answer).
 					if err := writeAll(stdout, raw); err != nil {
 						return chunkExitFailed
 					}
 					return chunkExitFailed
+				} else if name == "detach" && answer.Code == codeDetachAbortedCLI && resp.StatusCode == http.StatusConflict && answer.ID != "" && (id == "" || answer.ID == id) {
+					// A typed 409: the holder proved this detach published nothing
+					// and serves again. A definite answer, first or polled; any
+					// other status with this code stays unknown.
+					fmt.Fprintf(stderr, "sw-block ops chunk %s: %s: %s\n", name, answer.Code, answer.Message)
+					if err := writeAll(stdout, raw); err != nil {
+						fmt.Fprintf(stderr, "sw-block ops chunk %s: write the result: %v\n", name, err)
+						return chunkExitFailed
+					}
+					return chunkExitFailed
+				} else if name == "detach" && answer.Code == codeDetachAbortedCLI {
+					// Any other detach_aborted answer (another status, or no id
+					// for this detach) settles nothing, whatever its retryable
+					// flag: the outcome stays unknown.
 				} else if answer.Code == "unknown_cut_id" && answer.ID == id && id != "" {
 					return unknown("holder no longer knows this id")
 				} else if answer.Code == "outcome_unknown" && answer.ID == id && id != "" {
 					return unknown(name + " publication settlement exhausted its progress window")
-				} else if (id == "" || answer.ID == id) && (answer.Code == "cut_stalled" || (!answer.Retryable && answer.Code != "outcome_unknown")) {
+				} else if (id == "" || answer.ID == id) && (answer.Code == "cut_stalled" || answer.Code == "remote_full" || (!answer.Retryable && answer.Code != "outcome_unknown")) {
 					fmt.Fprintf(stderr, "sw-block ops chunk %s: %s: %s\n", name, answer.Code, answer.Message)
 					if err := writeAll(stdout, raw); err != nil {
 						fmt.Fprintf(stderr, "sw-block ops chunk %s: write the result: %v\n", name, err)

@@ -378,7 +378,12 @@ type HeartbeatResponse struct {
 	MaxVolumeId uint32 `protobuf:"varint,10,opt,name=max_volume_id,json=maxVolumeId,proto3" json:"max_volume_id,omitempty"`
 	// The leader's cluster identity; a different value reported back later
 	// means the master's state was rebuilt.
-	TopologyId    string `protobuf:"bytes,11,opt,name=topology_id,json=topologyId,proto3" json:"topology_id,omitempty"`
+	TopologyId string `protobuf:"bytes,11,opt,name=topology_id,json=topologyId,proto3" json:"topology_id,omitempty"`
+	// While it leads, the master sends a response on the stream at least this
+	// often (milliseconds), however long it takes over a heartbeat, so a server
+	// that hears nothing for a few of these can take the master as gone and
+	// look for the leader. Older masters leave it zero.
+	PulsePeriodMs uint32 `protobuf:"varint,12,opt,name=pulse_period_ms,json=pulsePeriodMs,proto3" json:"pulse_period_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -488,6 +493,13 @@ func (x *HeartbeatResponse) GetTopologyId() string {
 		return x.TopologyId
 	}
 	return ""
+}
+
+func (x *HeartbeatResponse) GetPulsePeriodMs() uint32 {
+	if x != nil {
+		return x.PulsePeriodMs
+	}
+	return 0
 }
 
 type VolumeInformationMessage struct {
@@ -3653,8 +3665,10 @@ type VolumeMarkReadonlyRequest struct {
 	Ttl              uint32                 `protobuf:"varint,8,opt,name=ttl,proto3" json:"ttl,omitempty"`
 	DiskType         string                 `protobuf:"bytes,9,opt,name=disk_type,json=diskType,proto3" json:"disk_type,omitempty"`
 	IsReadonly       bool                   `protobuf:"varint,10,opt,name=is_readonly,json=isReadonly,proto3" json:"is_readonly,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// set with is_readonly: whether the mark still takes deletes
+	CanDelete     *bool `protobuf:"varint,11,opt,name=can_delete,json=canDelete,proto3,oneof" json:"can_delete,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *VolumeMarkReadonlyRequest) Reset() {
@@ -3746,6 +3760,13 @@ func (x *VolumeMarkReadonlyRequest) GetDiskType() string {
 func (x *VolumeMarkReadonlyRequest) GetIsReadonly() bool {
 	if x != nil {
 		return x.IsReadonly
+	}
+	return false
+}
+
+func (x *VolumeMarkReadonlyRequest) GetCanDelete() bool {
+	if x != nil && x.CanDelete != nil {
+		return *x.CanDelete
 	}
 	return false
 }
@@ -5301,7 +5322,7 @@ const file_master_proto_rawDesc = "" +
 	"\x12DiskFreeBytesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01B\x10\n" +
-	"\x0e_volume_digest\"\x81\x04\n" +
+	"\x0e_volume_digest\"\xa9\x04\n" +
 	"\x11HeartbeatResponse\x12*\n" +
 	"\x11volume_size_limit\x18\x01 \x01(\x04R\x0fvolumeSizeLimit\x12\x16\n" +
 	"\x06leader\x18\x02 \x01(\tR\x06leader\x12'\n" +
@@ -5315,7 +5336,8 @@ const file_master_proto_rawDesc = "" +
 	"\rmax_volume_id\x18\n" +
 	" \x01(\rR\vmaxVolumeId\x12\x1f\n" +
 	"\vtopology_id\x18\v \x01(\tR\n" +
-	"topologyId\"\xe2\x04\n" +
+	"topologyId\x12&\n" +
+	"\x0fpulse_period_ms\x18\f \x01(\rR\rpulsePeriodMs\"\xe2\x04\n" +
 	"\x18VolumeInformationMessage\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\rR\x02id\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x04R\x04size\x12\x1e\n" +
@@ -5633,7 +5655,7 @@ const file_master_proto_rawDesc = "" +
 	"\x15DisableVacuumResponse\"2\n" +
 	"\x13EnableVacuumRequest\x12\x1b\n" +
 	"\tby_plugin\x18\x01 \x01(\bR\bbyPlugin\"\x16\n" +
-	"\x14EnableVacuumResponse\"\x93\x02\n" +
+	"\x14EnableVacuumResponse\"\xc6\x02\n" +
 	"\x19VolumeMarkReadonlyRequest\x12\x0e\n" +
 	"\x02ip\x18\x01 \x01(\tR\x02ip\x12\x12\n" +
 	"\x04port\x18\x02 \x01(\rR\x04port\x12\x1b\n" +
@@ -5647,7 +5669,10 @@ const file_master_proto_rawDesc = "" +
 	"\tdisk_type\x18\t \x01(\tR\bdiskType\x12\x1f\n" +
 	"\vis_readonly\x18\n" +
 	" \x01(\bR\n" +
-	"isReadonly\"\x1c\n" +
+	"isReadonly\x12\"\n" +
+	"\n" +
+	"can_delete\x18\v \x01(\bH\x00R\tcanDelete\x88\x01\x01B\r\n" +
+	"\v_can_delete\"\x1c\n" +
 	"\x1aVolumeMarkReadonlyResponse\"\x1f\n" +
 	"\x1dGetMasterConfigurationRequest\"\xe0\x03\n" +
 	"\x1eGetMasterConfigurationResponse\x12'\n" +
@@ -5989,6 +6014,7 @@ func file_master_proto_init() {
 		return
 	}
 	file_master_proto_msgTypes[1].OneofWrappers = []any{}
+	file_master_proto_msgTypes[48].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

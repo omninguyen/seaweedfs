@@ -64,10 +64,13 @@ func chunkCatalogSnapshotDeleteAnswer(ctx context.Context, cat *chunkstore.BCata
 	if errors.Is(err, layout.ErrBusy) {
 		return nil, err // A caller without a window must not start endless retries.
 	}
+	if stuck := (*chunkstore.CatalogError)(nil); errors.As(err, &stuck) && stuck.Code == chunkstore.CodeDeleteIntentStuck {
+		return nil, stuck
+	}
 	if errors.Is(err, layout.ErrHasDependents) {
 		return nil, &chunkstore.CatalogError{Code: "snapshot_has_dependents", Message: "remove dependent volumes or release their dependency before resuming the same --request-id", Err: err}
 	}
-	if chunkTransportFailure(err) || chunkCanceled(err) || errors.Is(err, context.DeadlineExceeded) {
+	if knownChunkFailure(err) || errors.Is(err, context.DeadlineExceeded) {
 		return nil, err
 	}
 	if err != nil {

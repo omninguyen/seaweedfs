@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/seaweedfs/seaweed-block/core/frontend/chunkstore"
+	"github.com/seaweedfs/seaweed-block/core/rpc/answer"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -40,11 +41,19 @@ func (f *transientDeleteFiler) DeleteEntry(ctx context.Context, dir, name string
 				return err
 			}
 		}
-		return status.Error(f.code, "object deadline")
+		phase := answer.Unsent // this fixture refuses before applying any delete
+		if f.lost {
+			phase = answer.PossiblyAdmitted
+		}
+		return answer.Record(phase, status.Error(f.code, "object deadline"))
 	}
 	return f.memChunkStore.DeleteEntry(ctx, dir, name, expected)
 }
 
+// A volume made by cliVolume holds three objects: one pool object (pool/0/...),
+// one segment and one root. The filer creates the pool/0 directory with its
+// first entry, so the delete lists all three (MemFiler creates parent
+// directories as the filer does; a fake without them hid the pool object).
 func TestVolumeDeleteContinuesAcrossTransientObjectFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name                string
@@ -81,7 +90,7 @@ func TestVolumeDeleteContinuesAcrossTransientObjectFailures(t *testing.T) {
 				if code != 0 || !strings.Contains(out, `"state":"deleted"`) {
 					t.Fatalf("resume same delete: %d %s %s", code, out, logs)
 				}
-			} else if code != 0 || !strings.Contains(out, `"state":"deleted"`) || !strings.Contains(logs, "deleted 2 of 2") || (!tc.absent && !tc.lost && f.calls < 4) {
+			} else if code != 0 || !strings.Contains(out, `"state":"deleted"`) || !strings.Contains(logs, "deleted 3 of 3") || (!tc.absent && !tc.lost && f.calls < 4) {
 				t.Fatalf("progressing delete: code=%d calls=%d out=%s logs=%s", code, f.calls, out, logs)
 			}
 		})
@@ -119,7 +128,7 @@ func (f *waitingDeleteFiler) DeleteEntry(ctx context.Context, dir, name string, 
 		return err
 	}
 	if f.stall {
-		return status.Error(codes.Unavailable, "stalled after first removal")
+		return answer.Record(answer.Unsent, status.Error(codes.Unavailable, "stalled after first removal"))
 	}
 	if !f.waited {
 		f.waited = true
@@ -148,13 +157,13 @@ func TestVolumeDeleteRefreshesAnExpiredSweepAndWaitsFromLastRemoval(t *testing.T
 				t.Fatalf("fixture made no progress: %d %s", code, out)
 			}
 			if !stall {
-				if code != 0 || !f.waited || !strings.Contains(logs, "deleted 2 of 2") {
+				if code != 0 || !f.waited || !strings.Contains(logs, "deleted 3 of 3") {
 					t.Fatalf("fresh sweep: %d %s %s", code, out, logs)
 				}
 				return
 			}
 			e := chunkErrorOut(t, out)
-			if code != 75 || e.Code != "remote_unavailable" || !e.Retryable || !strings.Contains(e.Message, "deleted 1 of 2") || !strings.Contains(e.Message, "stalled after first removal") {
+			if code != 75 || e.Code != "remote_unavailable" || !e.Retryable || !strings.Contains(e.Message, "deleted 1 of 3") || !strings.Contains(e.Message, "stalled after first removal") {
 				t.Fatalf("stall after progress: %d %s", code, out)
 			}
 			if elapsed := time.Since(f.removedAt); elapsed < bound || elapsed > bound+2*time.Second {

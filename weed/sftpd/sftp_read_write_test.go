@@ -20,6 +20,14 @@ import (
 // newTestClient serves fs as one SFTP session over in-memory pipes and
 // returns a client connected to it.
 func newTestClient(t *testing.T, fs *SftpServer) *sftp.Client {
+	client, _ := newDroppableTestClient(t, fs)
+	return client
+}
+
+// newDroppableTestClient is newTestClient, plus a func that ends the session
+// as a dropped connection does and returns once the server has closed the
+// handles left open.
+func newDroppableTestClient(t *testing.T, fs *SftpServer) (*sftp.Client, func()) {
 	t.Helper()
 	serverR, clientW := io.Pipe()
 	clientR, serverW := io.Pipe()
@@ -36,7 +44,10 @@ func newTestClient(t *testing.T, fs *SftpServer) *sftp.Client {
 		_ = client.Close()
 		<-done
 	})
-	return client
+	return client, func() {
+		_ = clientW.Close()
+		<-done
+	}
 }
 
 // rwTest serves /buckets/b/rw.txt ("abcdef") and the empty
@@ -44,6 +55,7 @@ func newTestClient(t *testing.T, fs *SftpServer) *sftp.Client {
 // uploads and records their bodies.
 type rwTest struct {
 	client *sftp.Client
+	drop   func()
 	fs     *SftpServer
 	fake   *lockTestFiler
 	mu     sync.Mutex
@@ -72,7 +84,7 @@ func newRWTest(t *testing.T, perms ...string) *rwTest {
 	t.Cleanup(ts.Close)
 	_, grpcPort, _ := net.SplitHostPort(fs.filerAddr.ToGrpcAddress())
 	fs.filerAddr = pb.ServerAddress(strings.TrimPrefix(ts.URL, "http://") + "." + grpcPort)
-	rw.client = newTestClient(t, fs)
+	rw.client, rw.drop = newDroppableTestClient(t, fs)
 	return rw
 }
 
@@ -318,5 +330,97 @@ func TestReadWriteOpenFileRemovedDuringCopyNeedsRead(t *testing.T) {
 	b := make([]byte, 6)
 	if n, err := f.ReadAt(b, 0); err == nil || n > 0 {
 		t.Fatalf("read of a write-only file removed during the copy = %q (err=%v), want refused", b[:n], err)
+	}
+}
+
+// Bytes a truncate cut off stay gone when the file grows again: the grown
+// range reads as zeros, not as the old content.
+func TestTruncateThenGrowReadsZeros(t *testing.T) {
+	rw := newRWTest(t, PermAll)
+	for _, size := range []int64{2, 6} {
+		if err := rw.client.Truncate("/b/rw.txt", size); err != nil {
+			t.Fatalf("truncate to %d: %v", size, err)
+		}
+		// the fake filer records an update without storing it
+		rw.fake.mu.Lock()
+		rw.fake.entries["/buckets/b/rw.txt"] = rw.fake.lastUpdate.Entry
+		rw.fake.mu.Unlock()
+	}
+	f, err := rw.client.Open("/b/rw.txt")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer f.Close()
+	got, err := io.ReadAll(f)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if want := "ab\x00\x00\x00\x00"; string(got) != want {
+		t.Fatalf("read %q, want %q", got, want)
+	}
+}
+
+// A cached remote-backed file cut by a truncate reads as zeros, also once it
+// grows again: with its local copy gone it looks remote-only, and opening it
+// must not fetch the object the truncate replaced.
+func TestTruncatedRemoteFileReadsZeros(t *testing.T) {
+	rw := newRWTest(t, PermAll)
+	rw.fake.mu.Lock()
+	rw.fake.entries["/buckets/b/rw.txt"].RemoteEntry = &filer_pb.RemoteEntry{RemoteSize: 6}
+	rw.fake.mu.Unlock()
+	for _, size := range []int64{0, 3} {
+		if err := rw.client.Truncate("/b/rw.txt", size); err != nil {
+			t.Fatalf("truncate to %d: %v", size, err)
+		}
+		rw.fake.mu.Lock()
+		rw.fake.entries["/buckets/b/rw.txt"] = rw.fake.lastUpdate.Entry
+		rw.fake.mu.Unlock()
+		f, err := rw.client.Open("/b/rw.txt")
+		if err != nil {
+			t.Fatalf("open at %d bytes: %v", size, err)
+		}
+		got, err := io.ReadAll(f)
+		_ = f.Close()
+		if err != nil || string(got) != strings.Repeat("\x00", int(size)) {
+			t.Fatalf("read %q (err=%v), want %d zeros", got, err, size)
+		}
+	}
+}
+
+// A write open without truncate of a cached remote-backed file cut by a
+// truncate starts from what the truncate left, not from the remote object.
+func TestTruncatedRemoteFileTakesWrites(t *testing.T) {
+	for _, size := range []int64{0, 3} {
+		rw := newRWTest(t, PermAll)
+		rw.fake.mu.Lock()
+		rw.fake.entries["/buckets/b/rw.txt"].RemoteEntry = &filer_pb.RemoteEntry{RemoteSize: 6}
+		rw.fake.mu.Unlock()
+		for _, cut := range []int64{0, size} {
+			if err := rw.client.Truncate("/b/rw.txt", cut); err != nil {
+				t.Fatalf("truncate to %d: %v", cut, err)
+			}
+			rw.fake.mu.Lock()
+			rw.fake.entries["/buckets/b/rw.txt"] = rw.fake.lastUpdate.Entry
+			rw.fake.mu.Unlock()
+		}
+		f, err := rw.client.OpenFile("/b/rw.txt", os.O_RDWR)
+		if err != nil {
+			t.Fatalf("open at %d bytes: %v", size, err)
+		}
+		if _, err := f.WriteAt([]byte("z"), size); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+		r, err := rw.client.Open("/b/rw.txt")
+		if err != nil {
+			t.Fatalf("reopen: %v", err)
+		}
+		got, err := io.ReadAll(r)
+		_ = r.Close()
+		if want := strings.Repeat("\x00", int(size)) + "z"; err != nil || string(got) != want {
+			t.Fatalf("read %q (err=%v), want %q", got, err, want)
+		}
 	}
 }
