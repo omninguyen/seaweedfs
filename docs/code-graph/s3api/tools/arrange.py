@@ -124,6 +124,8 @@ NAME_COLLISIONS = {
      'weed/s3api/s3notification/publisher.go', '.stop()'),        # stop := context.AfterFunc
     ('weed/worker/tasks/iceberg/topic_table_copy.go', '.copyPartition()',
      'weed/worker/tasks/iceberg/deletion_vector.go', '.read()'),  # read := GenMergedReadFunc
+    ('weed/filer/filechunks_truncate.go', 'expandManifestAt()',
+     'weed/filer/filechunk_manifest.go', '.resolve()'),           # parameter resolve
 }
 # Types defined outside the graphed files. graphify pins such a type to the
 # first input file that mentions it, so a reference to it would point at a file

@@ -324,5 +324,6 @@
  "weed/s3api/s3api_object_handlers_list_recursive.go": 4,
  "weed/server/filer_grpc_server_list_recursive.go": 13,
  "weed/s3api/s3api_object_handlers_list_metadata.go": 4,
- "weed/s3api/sts_signing_key.go": 2
+ "weed/s3api/sts_signing_key.go": 2,
+ "weed/filer/filechunks_truncate.go": 16
 }
