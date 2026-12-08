@@ -12,6 +12,10 @@ import (
 // all of them: S3 Tables has no s3tables:PutRows action of its own.
 var PutRowsOperations = []string{"GetTableData", "PutTableData", "GetTableMetadataLocation", "UpdateTableMetadataLocation"}
 
+// GetChannelOperations are the permissions a GetChannel caller needs on the
+// table.
+var GetChannelOperations = []string{"GetChannel"}
+
 // PutRowsTable is the table a PutRows request was authorized to write.
 type PutRowsTable struct {
 	BucketName string
@@ -29,8 +33,20 @@ type PutRowsTable struct {
 // write rows is refused. Only an Iceberg table outside a vector bucket's index
 // namespace takes rows. Refusals are *S3TablesError.
 func (h *S3TablesHandler) AuthorizePutRows(r *http.Request, filerClient FilerClient, tableARN string) (*PutRowsTable, error) {
+	return h.authorizeTableData(r, filerClient, tableARN, "PutRows", PutRowsOperations)
+}
+
+// AuthorizeGetChannel checks that the caller of r may read the channel status
+// of the table tableARN names: s3tables:GetChannel, decided as
+// AuthorizePutRows decides its operations. It takes a table of any format: one
+// PutRows does not write has no channel to report.
+func (h *S3TablesHandler) AuthorizeGetChannel(r *http.Request, filerClient FilerClient, tableARN string) (*PutRowsTable, error) {
+	return h.authorizeTableData(r, filerClient, tableARN, "GetChannel", GetChannelOperations)
+}
+
+func (h *S3TablesHandler) authorizeTableData(r *http.Request, filerClient FilerClient, tableARN, api string, operations []string) (*PutRowsTable, error) {
 	recorder := httptest.NewRecorder()
-	target, err := h.authorizePutRows(recorder, r, filerClient, tableARN)
+	target, err := h.authorizeTableOperations(recorder, r, filerClient, tableARN, api, operations)
 	if err == nil {
 		return target, nil
 	}
@@ -40,7 +56,7 @@ func (h *S3TablesHandler) AuthorizePutRows(r *http.Request, filerClient FilerCli
 	return nil, err
 }
 
-func (h *S3TablesHandler) authorizePutRows(w http.ResponseWriter, r *http.Request, filerClient FilerClient, tableARN string) (*PutRowsTable, error) {
+func (h *S3TablesHandler) authorizeTableOperations(w http.ResponseWriter, r *http.Request, filerClient FilerClient, tableARN, api string, operations []string) (*PutRowsTable, error) {
 	bucketName, namespaceName, tableName, err := parseTableFromARN(tableARN)
 	if err != nil {
 		h.writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, err.Error())
@@ -74,7 +90,7 @@ func (h *S3TablesHandler) authorizePutRows(w http.ResponseWriter, r *http.Reques
 		IdentityActions:  identityActions,
 		DefaultAllow:     h.defaultAllowFor(r),
 	}
-	for _, operation := range PutRowsOperations {
+	for _, operation := range operations {
 		if CheckTableOrBucketPermission(operation, principal,
 			metadata.OwnerAccountID, access.tablePolicy, resourceARN,
 			access.bucketMetadata.OwnerAccountID, access.bucketPolicy, bucketARN, policyContext) {
@@ -82,15 +98,22 @@ func (h *S3TablesHandler) authorizePutRows(w http.ResponseWriter, r *http.Reques
 		}
 		if h.canReadEntry("GetTable", principal, metadata.OwnerAccountID, access.bucketMetadata.OwnerAccountID, access.tablePolicy, access.bucketPolicy,
 			resourceARN, bucketARN, bucketName, namespaceName, tableName, access.bucketTags, access.tableTags, identityActions, r) {
-			h.writeError(w, http.StatusForbidden, ErrCodeAccessDenied, "not authorized to write rows to the table: it needs s3tables:"+operation)
+			h.writeError(w, http.StatusForbidden, ErrCodeAccessDenied, "not authorized to call "+api+" on the table: it needs s3tables:"+operation)
 		} else {
 			h.writeError(w, http.StatusNotFound, ErrCodeNoSuchTable, "table not found")
 		}
-		return nil, NewAuthError("PutRows", principal, "not authorized to write rows: needs s3tables:"+operation)
+		return nil, NewAuthError(api, principal, "not authorized: needs s3tables:"+operation)
 	}
 
-	// After authorization, so a caller who may not write learns nothing more.
 	namespace := []string{namespaceName}
+	target := &PutRowsTable{BucketName: bucketName, Namespace: namespace, Name: tableName}
+	if metadata.Metadata != nil && metadata.Metadata.Iceberg != nil {
+		target.TableUUID = metadata.Metadata.Iceberg.TableUUID
+	}
+	if api != "PutRows" {
+		return target, nil
+	}
+	// After authorization, so a caller who may not write learns nothing more.
 	if metadata.Format != FormatIceberg && metadata.Format != "" { // a record written before formats was Iceberg
 		err := errors.New("PutRows writes Iceberg tables only, this table's format is " + metadata.Format)
 		h.writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, err.Error())
@@ -104,10 +127,6 @@ func (h *S3TablesHandler) authorizePutRows(w http.ResponseWriter, r *http.Reques
 			h.writeError(w, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 		}
 		return nil, err
-	}
-	target := &PutRowsTable{BucketName: bucketName, Namespace: namespace, Name: tableName}
-	if metadata.Metadata != nil && metadata.Metadata.Iceberg != nil {
-		target.TableUUID = metadata.Metadata.Iceberg.TableUUID
 	}
 	return target, nil
 }

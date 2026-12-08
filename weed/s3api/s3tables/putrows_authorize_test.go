@@ -133,21 +133,58 @@ func TestAuthorizePutRowsRefusesCatalogOnlyTable(t *testing.T) {
 	wantTableError(t, err, s3tables.ErrCodeInvalidRequest, "Iceberg tables only")
 }
 
-// The actions a PutRows caller needs are declared where policies and the
-// admin UI look actions up.
+// The actions PutRows and GetChannel callers need are declared where policies
+// and the admin UI look actions up.
 func TestPutRowsActionsAreDeclared(t *testing.T) {
 	declared := []string{
 		s3_constants.S3TABLES_ACTION_GET_TABLE_DATA,
 		s3_constants.S3TABLES_ACTION_PUT_TABLE_DATA,
 		s3_constants.S3TABLES_ACTION_GET_TABLE_METADATA_LOCATION,
 		s3_constants.S3TABLES_ACTION_UPDATE_TABLE_METADATA_LOCATION,
+		s3_constants.S3TABLES_ACTION_GET_CHANNEL,
 	}
-	if len(s3tables.PutRowsOperations) != len(declared) {
-		t.Fatalf("%d operations, %d declared actions", len(s3tables.PutRowsOperations), len(declared))
+	operations := append(append([]string{}, s3tables.PutRowsOperations...), s3tables.GetChannelOperations...)
+	if len(operations) != len(declared) {
+		t.Fatalf("%d operations, %d declared actions", len(operations), len(declared))
 	}
-	for i, operation := range s3tables.PutRowsOperations {
+	for i, operation := range operations {
 		if "s3tables:"+operation != declared[i] {
 			t.Errorf("operation %s is declared as %s", operation, declared[i])
 		}
+	}
+}
+
+// GetChannel needs s3tables:GetChannel on the table, and answers for a table
+// of any format.
+func TestAuthorizeGetChannel(t *testing.T) {
+	h, fs, filer, tableUUID := putRowsTable(t)
+	for name, r := range map[string]*http.Request{
+		"the owner":                requestAs(s3tables.DefaultAccountID),
+		"a caller with GetChannel": requestAs("reader", "s3tables:GetChannel"),
+		"a caller with s3tables:*": requestAs("reader", "s3tables:*"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			target, err := h.AuthorizeGetChannel(r, filer, putRowsTableARN)
+			if err != nil {
+				t.Fatalf("authorize: %v", err)
+			}
+			if target.BucketName != "warehouse" || target.Name != "orders" || target.TableUUID != tableUUID {
+				t.Fatalf("target %+v, want warehouse/sales/orders with UUID %s", target, tableUUID)
+			}
+		})
+	}
+
+	// the four PutRows grants do not include it
+	_, err := h.AuthorizeGetChannel(requestAs("writer", "s3tables:GetTable", "s3tables:GetTableData", "s3tables:PutTableData",
+		"s3tables:GetTableMetadataLocation", "s3tables:UpdateTableMetadataLocation"), filer, putRowsTableARN)
+	wantTableError(t, err, s3tables.ErrCodeAccessDenied, "s3tables:GetChannel")
+	_, err = h.AuthorizeGetChannel(requestAs("stranger", "s3tables:PutTableData"), filer, putRowsTableARN)
+	wantTableError(t, err, s3tables.ErrCodeNoSuchTable, "not found")
+
+	record, _ := json.Marshal(map[string]any{"name": "dataset", "namespace": "sales", "format": s3tables.FormatLance, "ownerAccountId": s3tables.DefaultAccountID})
+	tablePath := s3tables.GetTablePath("warehouse", "sales", "dataset")
+	fs.Put(path.Dir(tablePath), path.Base(tablePath), map[string][]byte{s3tables.ExtendedKeyMetadata: record})
+	if _, err := h.AuthorizeGetChannel(requestAs(s3tables.DefaultAccountID), filer, strings.Replace(putRowsTableARN, "orders", "dataset", 1)); err != nil {
+		t.Fatalf("authorize a Lance table: %v", err)
 	}
 }
