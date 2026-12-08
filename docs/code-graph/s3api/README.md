@@ -1,4 +1,4 @@
-# weed/s3api and filer code graph
+# SeaweedFS Knowledge Graph
 
 A file-level map of the SeaweedFS S3 gateway, the catalog APIs that run beside it, and the filer it runs on. The structure comes from the AST and the explanations were written by hand. Open `s3api-graph.html` in a browser. It is self-contained, with no server or network needed.
 
