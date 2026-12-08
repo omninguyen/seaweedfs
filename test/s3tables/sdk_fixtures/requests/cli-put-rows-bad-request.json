@@ -1,0 +1,34 @@
+{
+  "client": "aws-cli 2.43.4",
+  "operation": "PutRows",
+  "input": {
+    "command": "aws s3tables put-rows --endpoint-url http://127.0.0.1:<port> --region us-east-1 --output json --table-arn arn:aws:s3tables:us-east-1:111122223333:bucket/fixtures/table/ns/events --payload-format JSON --payload fileb://<payload>"
+  },
+  "endpointOverride": "http://127.0.0.1:<port>",
+  "request": {
+    "method": "POST",
+    "host": "127.0.0.1:<port>",
+    "path": "/tables/rows",
+    "query": "tableArn=arn%3Aaws%3As3tables%3Aus-east-1%3A111122223333%3Abucket%2Ffixtures%2Ftable%2Fns%2Fevents",
+    "headers": {
+      "accept-encoding": "identity",
+      "amz-sdk-invocation-id": "<invocation-id>",
+      "amz-sdk-request": "attempt=1; max=1",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/<yyyymmdd>/us-east-1/s3tables/aws4_request, SignedHeaders=host;x-amz-checksum-crc64nvme;x-amz-date;x-amz-payload-format;x-amz-sdk-checksum-algorithm, Signature=<signature>",
+      "content-length": "40",
+      "host": "127.0.0.1:<port>",
+      "user-agent": "aws-cli/2.43.4",
+      "x-amz-checksum-crc64nvme": "FXNX2Ocwl4o=",
+      "x-amz-date": "<yyyymmddThhmmssZ>",
+      "x-amz-payload-format": "JSON",
+      "x-amz-sdk-checksum-algorithm": "CRC64NVME"
+    },
+    "body": "{\"id\":1,\"name\":\"a\"}\n{\"id\":2,\"name\":\"b\"}\n",
+    "bodyEncoding": "utf-8"
+  },
+  "response": "bad-request",
+  "parsed": {
+    "error": "BadRequestException",
+    "exitCode": 254
+  }
+}

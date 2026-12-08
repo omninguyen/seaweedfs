@@ -1,0 +1,4 @@
+# The S3 Tables model the fixtures pin: botocore 1.44.18, whose s3tables
+# model the AWS CLI 2.43.4 also bundles. awscrt computes CRC64NVME.
+boto3==1.44.18
+botocore[crt]==1.44.18

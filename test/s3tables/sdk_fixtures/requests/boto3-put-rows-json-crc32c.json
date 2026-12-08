@@ -1,0 +1,37 @@
+{
+  "client": "boto3 1.44.18, botocore 1.44.18",
+  "operation": "PutRows",
+  "input": {
+    "tableARN": "arn:aws:s3tables:us-east-1:111122223333:bucket/fixtures/table/ns/events",
+    "payload": "<40 bytes, sha256 in the request>",
+    "payloadFormat": "JSON",
+    "checksumAlgorithm": "CRC32C"
+  },
+  "endpointOverride": "http://127.0.0.1:8333",
+  "request": {
+    "method": "POST",
+    "host": "127.0.0.1:<port>",
+    "path": "/tables/rows",
+    "query": "tableArn=arn%3Aaws%3As3tables%3Aus-east-1%3A111122223333%3Abucket%2Ffixtures%2Ftable%2Fns%2Fevents",
+    "headers": {
+      "amz-sdk-invocation-id": "<invocation-id>",
+      "amz-sdk-request": "attempt=1; max=2",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/<yyyymmdd>/us-east-1/s3tables/aws4_request, SignedHeaders=host;x-amz-checksum-crc32c;x-amz-date;x-amz-payload-format;x-amz-sdk-checksum-algorithm, Signature=<signature>",
+      "content-length": "40",
+      "host": "127.0.0.1:<port>",
+      "user-agent": "Boto3/1.44.18",
+      "x-amz-checksum-crc32c": "dhmacQ==",
+      "x-amz-date": "<yyyymmddThhmmssZ>",
+      "x-amz-payload-format": "JSON",
+      "x-amz-sdk-checksum-algorithm": "CRC32C"
+    },
+    "body": "{\"id\":1,\"name\":\"a\"}\n{\"id\":2,\"name\":\"b\"}\n",
+    "bodyEncoding": "utf-8"
+  },
+  "response": "put-rows-accepted",
+  "parsed": {
+    "result": {
+      "acceptedRows": 2
+    }
+  }
+}

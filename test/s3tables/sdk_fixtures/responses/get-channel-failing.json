@@ -1,0 +1,13 @@
+{
+  "note": "GetChannel on a channel whose commits fail; the codes are the model's.",
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "body": {
+    "state": "failing",
+    "approximateNumberOfBufferedRows": 2,
+    "errorCode": "kms_key_disabled",
+    "errorMessage": "The table's KMS key is disabled."
+  }
+}

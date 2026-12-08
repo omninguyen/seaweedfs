@@ -1,0 +1,10 @@
+{
+  "note": "PutRows accepted the whole batch.",
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "body": {
+    "acceptedRows": 2
+  }
+}

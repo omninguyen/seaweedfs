@@ -1,0 +1,11 @@
+{
+  "note": "The retry error the AWS guide names; the SDK model does not list it and the SDKs do not retry 409.",
+  "status": 409,
+  "headers": {
+    "Content-Type": "application/x-amz-json-1.1"
+  },
+  "body": {
+    "__type": "InvalidStateException",
+    "message": "The table changed while the rows were written"
+  }
+}

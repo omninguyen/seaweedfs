@@ -1,0 +1,32 @@
+{
+  "client": "aws-cli 2.43.4",
+  "operation": "GetChannel",
+  "input": {
+    "command": "aws s3tables get-channel --endpoint-url http://127.0.0.1:<port> --region us-east-1 --output json --table-arn arn:aws:s3tables:us-east-1:111122223333:bucket/fixtures/table/ns/events"
+  },
+  "endpointOverride": "http://127.0.0.1:<port>",
+  "request": {
+    "method": "GET",
+    "host": "127.0.0.1:<port>",
+    "path": "/tables/channel",
+    "query": "tableArn=arn%3Aaws%3As3tables%3Aus-east-1%3A111122223333%3Abucket%2Ffixtures%2Ftable%2Fns%2Fevents",
+    "headers": {
+      "accept-encoding": "identity",
+      "amz-sdk-invocation-id": "<invocation-id>",
+      "amz-sdk-request": "attempt=1; max=1",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/<yyyymmdd>/us-east-1/s3tables/aws4_request, SignedHeaders=host;x-amz-date, Signature=<signature>",
+      "host": "127.0.0.1:<port>",
+      "user-agent": "aws-cli/2.43.4",
+      "x-amz-date": "<yyyymmddThhmmssZ>"
+    },
+    "body": "",
+    "bodyEncoding": "utf-8"
+  },
+  "response": "get-channel-active",
+  "parsed": {
+    "result": {
+      "state": "active",
+      "approximateNumberOfBufferedRows": 2
+    }
+  }
+}

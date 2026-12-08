@@ -1,0 +1,11 @@
+{
+  "note": "GetChannel refused by policy.",
+  "status": 403,
+  "headers": {
+    "Content-Type": "application/x-amz-json-1.1"
+  },
+  "body": {
+    "__type": "ForbiddenException",
+    "message": "Forbidden"
+  }
+}

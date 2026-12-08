@@ -1,0 +1,11 @@
+{
+  "note": "Throttled before admission.",
+  "status": 429,
+  "headers": {
+    "Content-Type": "application/x-amz-json-1.1"
+  },
+  "body": {
+    "__type": "TooManyRequestsException",
+    "message": "The gateway is busy, retry the request"
+  }
+}

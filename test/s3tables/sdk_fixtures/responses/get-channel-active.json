@@ -1,0 +1,11 @@
+{
+  "note": "GetChannel on a channel with two rows not yet committed.",
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "body": {
+    "state": "active",
+    "approximateNumberOfBufferedRows": 2
+  }
+}

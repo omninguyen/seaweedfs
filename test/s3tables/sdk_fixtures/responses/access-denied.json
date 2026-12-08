@@ -1,0 +1,11 @@
+{
+  "note": "A caller without one of the four table grants PutRows needs.",
+  "status": 403,
+  "headers": {
+    "Content-Type": "application/x-amz-json-1.1"
+  },
+  "body": {
+    "__type": "AccessDeniedException",
+    "message": "Access Denied"
+  }
+}

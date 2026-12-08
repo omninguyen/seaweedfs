@@ -1,0 +1,11 @@
+{
+  "note": "A malformed payload or an exceeded limit, in the S3 Tables JSON error envelope.",
+  "status": 400,
+  "headers": {
+    "Content-Type": "application/x-amz-json-1.1"
+  },
+  "body": {
+    "__type": "BadRequestException",
+    "message": "row 2: column id: expected an integer, got a string"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "note": "A missing table, or a channel before its first accepted batch.",
+  "status": 404,
+  "headers": {
+    "Content-Type": "application/x-amz-json-1.1"
+  },
+  "body": {
+    "__type": "NotFoundException",
+    "message": "The channel default does not exist"
+  }
+}
