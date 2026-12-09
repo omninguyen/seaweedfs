@@ -897,14 +897,6 @@ async fn do_heartbeat(
                                 return ended;
                             }
                         }
-                        let metrics_changed = apply_metrics_push_settings(
-                            state,
-                            &hb_resp.metrics_address,
-                            hb_resp.metrics_interval_seconds,
-                        );
-                        if metrics_changed {
-                            state.metrics_notify.notify_waiters();
-                        }
                     }
                     Some(Answer::Closed) | None => return Ok(None),
                     Some(Answer::Failed(e)) => return Err(Box::new(e)),
@@ -2864,16 +2856,7 @@ mod tests {
     // TestHeartbeatOnceKeepsPulseBackoffOnceLossIsOld.
     #[tokio::test]
     async fn test_heartbeat_once_redials_promptly_only_for_a_pulse_after_a_loss() {
-        // Closing each connection fails every dial at once, where Windows takes
-        // about two seconds to refuse a closed port.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            while let Ok((conn, _)) = listener.accept().await {
-                drop(conn);
-            }
-        });
-        let down = format!("127.0.0.1:{}.{}", port, port);
+        let down = start_closing_master().await;
         let pulse = Duration::from_secs(3);
         let mut config = test_config();
         config.master_addresses = vec![down.clone()];
@@ -3023,6 +3006,53 @@ mod tests {
         );
     }
 
+    // The master sends the push gateway settings only with its configuration,
+    // so a heartbeat answer, whose metrics fields are never set, must leave
+    // them alone. Mirrors Go, which reads them only in checkWithMaster.
+    #[tokio::test]
+    async fn test_heartbeat_answer_keeps_metrics_push_settings() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let master = format!("127.0.0.1:{}.{}", port, port);
+        tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(DroppingLeader)
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener)),
+        );
+        let mut config = test_config();
+        config.master_addresses = vec![master.clone()];
+        let temp_dir = tempfile::tempdir().unwrap();
+        let state = test_state_with_store(reporting_store(temp_dir.path().to_str().unwrap(), 0));
+        assert!(apply_metrics_push_settings(&state, "pushgateway:9091", 15));
+        let (_shutdown_tx, mut shutdown_rx) = broadcast::channel(1);
+
+        heartbeat_once(
+            &config,
+            &state,
+            &master,
+            Duration::from_secs(3),
+            &mut shutdown_rx,
+            &mut None,
+            &mut 0,
+            &mut SilentMasterSkip::new(SILENT_MASTER_SKIP),
+        )
+        .await;
+
+        assert_eq!(
+            state
+                .store
+                .read()
+                .unwrap()
+                .volume_size_limit
+                .load(Ordering::Relaxed),
+            1 << 30,
+            "the heartbeat answer was not handled"
+        );
+        let runtime = state.metrics_runtime.read().unwrap();
+        assert_eq!(runtime.push_gateway.address, "pushgateway:9091");
+        assert_eq!(runtime.push_gateway.interval_seconds, 15);
+    }
+
     /// How a master looks to the heartbeat stream: `Pulses` answers the first
     /// heartbeat with its pulse period, pulses every period (`pulses` times,
     /// or for as long as the stream lasts when `None`), and then sends
@@ -3140,6 +3170,20 @@ mod tests {
                 Ok(tonic::Response::new(answers))
             })
         }
+    }
+
+    /// Returns the address of a master that closes every connection, which
+    /// fails each dial at once, where Windows takes about two seconds to
+    /// refuse a closed port.
+    async fn start_closing_master() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((conn, _)) = listener.accept().await {
+                drop(conn);
+            }
+        });
+        format!("127.0.0.1:{}.{}", port, port)
     }
 
     /// Serves `silent` on a port of its own and returns its master address.
@@ -3928,11 +3972,7 @@ mod tests {
     // TestHeartbeatPassesOverAMasterSkippedAgainDuringTheLookup.
     #[tokio::test]
     async fn test_heartbeat_passes_over_a_master_skipped_again_during_the_lookup() {
-        let down = {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let port = listener.local_addr().unwrap().port();
-            format!("127.0.0.1:{}.{}", port, port)
-        };
+        let down = start_closing_master().await;
         let (slow, gate) = start_gated_naming_follower(&down).await;
         let mut config = test_config();
         config.master_addresses = vec![slow.clone(), down.clone()];
