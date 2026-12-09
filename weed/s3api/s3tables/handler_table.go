@@ -675,10 +675,11 @@ func (h *S3TablesHandler) handleListTables(w http.ResponseWriter, r *http.Reques
 			namespace, err := h.lookupEntry(r.Context(), client, namespacePath)
 			var data []byte
 			if err == nil {
-				data, err = extendedAttr(namespace, ExtendedKeyMetadata)
+				// A namespace its create has not confirmed is absent, as to every reader.
+				data, err = namespaceMetadataAttr(namespace, namespacePath)
 			}
 			if err != nil {
-				if !errors.Is(err, filer_pb.ErrNotFound) && !errors.Is(err, ErrAttributeNotFound) {
+				if !errors.Is(err, filer_pb.ErrNotFound) {
 					return err
 				}
 				targetAbsent = true
@@ -969,7 +970,9 @@ func (h *S3TablesHandler) listTablesInAllNamespaces(r *http.Request, client file
 			hasMore = true
 			lastNamespace = entry.Entry.Name
 
-			if !entry.Entry.IsDirectory || strings.HasPrefix(entry.Entry.Name, ".") {
+			// Only the namespaces ListNamespaces lists: a directory without a
+			// namespace record its create confirmed holds no table to list.
+			if !entry.Entry.IsDirectory || strings.HasPrefix(entry.Entry.Name, ".") || !isFinishedNamespaceEntry(entry.Entry) {
 				continue
 			}
 

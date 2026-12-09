@@ -121,7 +121,8 @@ func TestViewAuthAnswers(t *testing.T) {
 	type target struct{ bucket, arn, namespace, name, token string }
 	// Where ListViews answers 200, it lists nothing in these states and the
 	// view v in every other.
-	listsNothing := map[string]bool{"no bucket": true, "no namespace": true, "no namespace metadata": true}
+	listsNothing := map[string]bool{"no bucket": true, "no namespace": true, "no namespace metadata": true,
+		"unfinished namespace": true}
 	for _, tc := range []struct {
 		operation string
 		input     func(target) interface{}
@@ -133,8 +134,8 @@ func TestViewAuthAnswers(t *testing.T) {
 			"corrupt view metadata": internal("failed to get view: json: " + notObjectMsg), "view policy": ok,
 			"corrupt view metadata and bucket tags": internal("failed to get view: json: " + notObjectMsg)})},
 		// An absent bucket or namespace lists no views, nor does a directory
-		// without namespace metadata, which is not a namespace. A namespace its
-		// create has not finished still has its views listed.
+		// without namespace metadata, which is not a namespace, nor a namespace
+		// its create has not finished, which is absent to every reader.
 		{"ListViews", func(r target) interface{} {
 			return &ListViewsRequest{TableBucketARN: r.arn, Namespace: []string{r.namespace}}
 		}, with(bucket, map[string]answer{"no bucket": ok, "no namespace": ok, "no namespace metadata": ok,

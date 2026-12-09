@@ -345,10 +345,11 @@ func (h *S3TablesHandler) handleListViews(w http.ResponseWriter, r *http.Request
 		namespace, err := h.lookupEntry(r.Context(), client, namespacePath)
 		var data []byte
 		if err == nil {
-			data, err = extendedAttr(namespace, ExtendedKeyMetadata)
+			// A namespace its create has not confirmed is absent, as to every reader.
+			data, err = namespaceMetadataAttr(namespace, namespacePath)
 		}
 		if err != nil {
-			if !errors.Is(err, filer_pb.ErrNotFound) && !errors.Is(err, ErrAttributeNotFound) {
+			if !errors.Is(err, filer_pb.ErrNotFound) {
 				return err
 			}
 			if !h.authorizeAbsentTarget(r, &singleClient{client}, "ListViews", bucketName, namespaceName, "", "", nil) {
