@@ -35,12 +35,13 @@ func (c *afterLookupClient) LookupDirectoryEntry(ctx context.Context, req *filer
 }
 
 // runViewRequestAs runs operation as an account that owns nothing, so only a
-// policy grants it anything, and returns the status and the raw body.
-func runViewRequestAs(t *testing.T, m *Manager, client filer_pb.SeaweedFilerClient, operation string, input interface{}) (int, []byte) {
+// policy or the identity actions given grant it anything, and returns the
+// status and the raw body.
+func runViewRequestAs(t *testing.T, m *Manager, client filer_pb.SeaweedFilerClient, operation string, input interface{}, actions ...string) (int, []byte) {
 	t.Helper()
 	body, err := json.Marshal(input)
 	require.NoError(t, err)
-	identity := &testIdentity{Name: "reader", Account: &testIdentityAccount{Id: "reader"}}
+	identity := &testIdentity{Name: "reader", Account: &testIdentityAccount{Id: "reader"}, Actions: actions}
 	req, err := newManagerRequest(s3_constants.SetIdentityInContext(assignedCtx(), identity), operation, body, "reader")
 	require.NoError(t, err)
 	recorder := httptest.NewRecorder()

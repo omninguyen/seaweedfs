@@ -107,7 +107,14 @@ func (h *S3TablesHandler) handleCreateTable(w http.ResponseWriter, r *http.Reque
 		}
 		// only a caller who may read the existing table gets it back
 		readable, readErr := h.mayReadTable(r, filerClient, existing, bucketName, namespaceName, tableName, existingMetadata.OwnerAccountID)
-		if readErr != nil {
+		if errors.Is(readErr, filer_pb.ErrNotFound) {
+			// The bucket went after the table was read, so the table went too.
+			// Nothing is written and a retry answers on what is there now.
+			// Going on to create instead could bring back a gone bucket's
+			// directory, which the filer creates for any entry written under it.
+			h.writeError(w, http.StatusConflict, ErrCodeConflict, "table changed during create, retry the request")
+			return readErr
+		} else if readErr != nil {
 			h.writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to check table")
 			return readErr
 		}
@@ -2670,7 +2677,9 @@ func (h *S3TablesHandler) refuseClaimedNamespace(w http.ResponseWriter, r *http.
 }
 
 // mayReadTable reports whether the caller may read (GetTable) the existing
-// table entry, under its own and its bucket's policies and tags.
+// table entry, under its own and its bucket's policies and tags. An error
+// wrapping filer_pb.ErrNotFound means its bucket is gone, and the table with
+// it, as for loadAuthContext.
 func (h *S3TablesHandler) mayReadTable(r *http.Request, filerClient FilerClient, table *filer_pb.Entry, bucketName, namespaceName, tableName, ownerAccountID string) (bool, error) {
 	auth, err := h.loadAuthContext(r, filerClient, table, GetTableBucketPath(bucketName))
 	if err != nil {

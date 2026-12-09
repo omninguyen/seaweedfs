@@ -82,7 +82,11 @@ func (h *S3TablesHandler) handleCreateView(w http.ResponseWriter, r *http.Reques
 	bucketPath := GetTableBucketPath(bucketName)
 	auth, err := h.loadAuthContext(r, filerClient, namespace, bucketPath)
 	if err != nil {
-		h.writeError(w, http.StatusInternalServerError, ErrCodeInternalError, fmt.Sprintf("failed to fetch policies: %v", err))
+		if errors.Is(err, filer_pb.ErrNotFound) {
+			h.writeError(w, http.StatusNotFound, ErrCodeNoSuchNamespace, fmt.Sprintf("namespace %s not found", namespaceName))
+		} else {
+			h.writeError(w, http.StatusInternalServerError, ErrCodeInternalError, fmt.Sprintf("failed to fetch policies: %v", err))
+		}
 		return err
 	}
 
@@ -277,7 +281,11 @@ func (h *S3TablesHandler) handleGetView(w http.ResponseWriter, r *http.Request, 
 	accountID := h.getAccountID(r)
 	auth, err := h.loadAuthContext(r, filerClient, view, GetTableBucketPath(bucketName))
 	if err != nil {
-		h.writeError(w, http.StatusInternalServerError, ErrCodeInternalError, fmt.Sprintf("failed to fetch policies: %v", err))
+		if errors.Is(err, filer_pb.ErrNotFound) {
+			h.writeError(w, http.StatusNotFound, ErrCodeNoSuchView, fmt.Sprintf("view %s not found", viewName))
+		} else {
+			h.writeError(w, http.StatusInternalServerError, ErrCodeInternalError, fmt.Sprintf("failed to fetch policies: %v", err))
+		}
 		return err
 	}
 	viewARN := h.generateViewARN(metadata.OwnerAccountID, bucketName, namespace+"/"+viewName)
@@ -341,6 +349,14 @@ func (h *S3TablesHandler) handleListViews(w http.ResponseWriter, r *http.Request
 	err = filerClient.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
 		namespacePath := GetNamespacePath(bucketName, namespaceName)
 		bucketPath := GetTableBucketPath(bucketName)
+		// An absent namespace lists nothing, to a caller allowed to learn
+		// that it is absent.
+		absent := func() error {
+			if !h.authorizeAbsentTarget(r, &singleClient{client}, "ListViews", bucketName, namespaceName, "", "", nil) {
+				return ErrAccessDenied
+			}
+			return filer_pb.ErrNotFound
+		}
 		var nsMeta namespaceMetadata
 		namespace, err := h.lookupEntry(r.Context(), client, namespacePath)
 		var data []byte
@@ -351,17 +367,16 @@ func (h *S3TablesHandler) handleListViews(w http.ResponseWriter, r *http.Request
 			if !errors.Is(err, filer_pb.ErrNotFound) && !errors.Is(err, ErrAttributeNotFound) {
 				return err
 			}
-			if !h.authorizeAbsentTarget(r, &singleClient{client}, "ListViews", bucketName, namespaceName, "", "", nil) {
-				return ErrAccessDenied
-			}
-			return filer_pb.ErrNotFound
+			return absent()
 		}
 		if err := json.Unmarshal(data, &nsMeta); err != nil {
 			return err
 		}
 
 		auth, err := h.loadAuthContext(r, &singleClient{client}, namespace, bucketPath)
-		if err != nil {
+		if errors.Is(err, filer_pb.ErrNotFound) {
+			return absent()
+		} else if err != nil {
 			return err
 		}
 		bucketARN := h.generateTableBucketARN(auth.bucketMetadata.OwnerAccountID, bucketName)
@@ -534,7 +549,11 @@ func (h *S3TablesHandler) authorizeUpdateView(w http.ResponseWriter, r *http.Req
 	accountID := h.getAccountID(r)
 	auth, err := h.loadAuthContext(r, filerClient, view, GetTableBucketPath(bucketName))
 	if err != nil {
-		h.writeError(w, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		if errors.Is(err, filer_pb.ErrNotFound) {
+			h.writeError(w, http.StatusNotFound, ErrCodeNoSuchView, "view not found")
+		} else {
+			h.writeError(w, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		}
 		return nil, err
 	}
 	viewARN := h.generateViewARN(metadata.OwnerAccountID, bucketName, namespaceName+"/"+viewName)
@@ -723,7 +742,11 @@ func (h *S3TablesHandler) handleDeleteView(w http.ResponseWriter, r *http.Reques
 	accountID := h.getAccountID(r)
 	auth, err := h.loadAuthContext(r, filerClient, view, GetTableBucketPath(bucketName))
 	if err != nil {
-		h.writeError(w, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		if errors.Is(err, filer_pb.ErrNotFound) {
+			h.writeError(w, http.StatusNotFound, ErrCodeNoSuchView, fmt.Sprintf("view %s not found", viewName))
+		} else {
+			h.writeError(w, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		}
 		return err
 	}
 	viewARN := h.generateViewARN(metadata.OwnerAccountID, bucketName, namespaceName+"/"+viewName)
@@ -816,7 +839,10 @@ type authContext struct {
 }
 
 // loadAuthContext reads the bucket once and returns it, with the policy of
-// resource, the view, namespace or table entry the caller already read.
+// resource, the view, namespace or table entry the caller already read. An
+// error wrapping filer_pb.ErrNotFound means the bucket went after the caller
+// read resource. A bucket is deleted only once it holds nothing, so resource
+// is gone too, and the caller answers as for an absent one.
 func (h *S3TablesHandler) loadAuthContext(r *http.Request, filerClient FilerClient, resource *filer_pb.Entry, bucketPath string) (authContext, error) {
 	auth := authContext{resourcePolicy: policyFromEntry(resource), bucketTags: map[string]string{}}
 	err := filerClient.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
