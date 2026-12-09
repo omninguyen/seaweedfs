@@ -11,6 +11,16 @@
    "symbols": 80
   },
   {
+   "id": "weed/filer/assign_pool.go",
+   "label": "filer/assign_pool.go",
+   "file": "weed/filer/assign_pool.go",
+   "kind": "file",
+   "layer": 16,
+   "in": 1,
+   "out": 1,
+   "symbols": 35
+  },
+  {
    "id": "weed/filer/configuration.go",
    "label": "filer/configuration.go",
    "file": "weed/filer/configuration.go",
@@ -58,7 +68,7 @@
    "layer": 15,
    "in": 14,
    "out": 5,
-   "symbols": 22
+   "symbols": 23
   },
   {
    "id": "weed/filer/entry_codec.go",
@@ -137,7 +147,7 @@
    "kind": "file",
    "layer": 16,
    "in": 28,
-   "out": 6,
+   "out": 7,
    "symbols": 32
   },
   {
@@ -166,8 +176,8 @@
    "file": "weed/filer/filer.go",
    "kind": "file",
    "layer": 14,
-   "in": 17,
-   "out": 19,
+   "in": 18,
+   "out": 20,
    "symbols": 52
   },
   {
@@ -268,7 +278,7 @@
    "layer": 18,
    "in": 0,
    "out": 3,
-   "symbols": 16
+   "symbols": 17
   },
   {
    "id": "weed/filer/filer_lazy_remote_listing.go",
@@ -526,9 +536,9 @@
    "file": "weed/filer/metadata_event_context.go",
    "kind": "file",
    "layer": 17,
-   "in": 5,
+   "in": 6,
    "out": 0,
-   "symbols": 10
+   "symbols": 17
   },
   {
    "id": "weed/filer/metadata_event_sink.go",
@@ -577,7 +587,7 @@
    "kind": "file",
    "layer": 18,
    "in": 4,
-   "out": 2,
+   "out": 3,
    "symbols": 7
   },
   {
@@ -786,9 +796,9 @@
    "file": "weed/pb/filer_pb/filer_pb_helper.go",
    "kind": "file",
    "layer": 12,
-   "in": 46,
+   "in": 50,
    "out": 2,
-   "symbols": 49
+   "symbols": 53
   },
   {
    "id": "weed/pb/filer_pb/listing_options.go",
@@ -1817,7 +1827,7 @@
    "kind": "file",
    "layer": 4,
    "in": 23,
-   "out": 35,
+   "out": 36,
    "symbols": 101
   },
   {
@@ -2018,7 +2028,7 @@
    "layer": 4,
    "in": 27,
    "out": 46,
-   "symbols": 72
+   "symbols": 73
   },
   {
    "id": "weed/s3api/s3api_object_handlers_rename.go",
@@ -2348,7 +2358,7 @@
    "layer": 20,
    "in": 20,
    "out": 8,
-   "symbols": 76
+   "symbols": 78
   },
   {
    "id": "weed/s3api/s3tables/handler.go",
@@ -2386,7 +2396,7 @@
    "file": "weed/s3api/s3tables/handler_maintenance.go",
    "kind": "file",
    "layer": 20,
-   "in": 3,
+   "in": 4,
    "out": 7,
    "symbols": 22
   },
@@ -2427,8 +2437,8 @@
    "kind": "file",
    "layer": 20,
    "in": 0,
-   "out": 6,
-   "symbols": 15
+   "out": 7,
+   "symbols": 16
   },
   {
    "id": "weed/s3api/s3tables/iam.go",
@@ -2528,7 +2538,7 @@
    "layer": 10,
    "in": 0,
    "out": 1,
-   "symbols": 17
+   "symbols": 20
   },
   {
    "id": "weed/s3api/s3vectors/discovery.go",
@@ -2538,7 +2548,7 @@
    "layer": 10,
    "in": 0,
    "out": 0,
-   "symbols": 22
+   "symbols": 25
   },
   {
    "id": "weed/s3api/s3vectors/execute.go",
@@ -2556,8 +2566,8 @@
    "file": "weed/s3api/s3vectors/handlers.go",
    "kind": "file",
    "layer": 10,
-   "in": 2,
-   "out": 11,
+   "in": 5,
+   "out": 13,
    "symbols": 79
   },
   {
@@ -2568,6 +2578,16 @@
    "layer": 10,
    "in": 0,
    "out": 1,
+   "symbols": 4
+  },
+  {
+   "id": "weed/s3api/s3vectors/index_mode.go",
+   "label": "s3vectors/index_mode.go",
+   "file": "weed/s3api/s3vectors/index_mode.go",
+   "kind": "file",
+   "layer": 10,
+   "in": 0,
+   "out": 2,
    "symbols": 4
   },
   {
@@ -2588,7 +2608,7 @@
    "layer": 10,
    "in": 0,
    "out": 2,
-   "symbols": 10
+   "symbols": 13
   },
   {
    "id": "weed/s3api/s3vectors/metadata_limits.go",
@@ -2596,9 +2616,9 @@
    "file": "weed/s3api/s3vectors/metadata_limits.go",
    "kind": "file",
    "layer": 10,
-   "in": 1,
+   "in": 2,
    "out": 1,
-   "symbols": 6
+   "symbols": 10
   },
   {
    "id": "weed/s3api/s3vectors/operations.go",
@@ -2616,9 +2636,9 @@
    "file": "weed/s3api/s3vectors/query.go",
    "kind": "file",
    "layer": 10,
-   "in": 1,
-   "out": 1,
-   "symbols": 3
+   "in": 2,
+   "out": 2,
+   "symbols": 11
   },
   {
    "id": "weed/s3api/s3vectors/server.go",
@@ -2641,14 +2661,34 @@
    "symbols": 9
   },
   {
+   "id": "weed/s3api/s3vectors/text_query.go",
+   "label": "s3vectors/text_query.go",
+   "file": "weed/s3api/s3vectors/text_query.go",
+   "kind": "file",
+   "layer": 10,
+   "in": 1,
+   "out": 3,
+   "symbols": 4
+  },
+  {
+   "id": "weed/s3api/s3vectors/text_search.go",
+   "label": "s3vectors/text_search.go",
+   "file": "weed/s3api/s3vectors/text_search.go",
+   "kind": "file",
+   "layer": 10,
+   "in": 1,
+   "out": 3,
+   "symbols": 13
+  },
+  {
    "id": "weed/s3api/s3vectors/types.go",
    "label": "s3vectors/types.go",
    "file": "weed/s3api/s3vectors/types.go",
    "kind": "file",
    "layer": 10,
-   "in": 6,
+   "in": 10,
    "out": 1,
-   "symbols": 54
+   "symbols": 63
   },
   {
    "id": "weed/s3api/stats.go",
@@ -2817,8 +2857,8 @@
    "kind": "file",
    "layer": 13,
    "in": 5,
-   "out": 21,
-   "symbols": 37
+   "out": 22,
+   "symbols": 38
   },
   {
    "id": "weed/server/filer_grpc_server_admin.go",
@@ -2907,7 +2947,7 @@
    "kind": "file",
    "layer": 13,
    "in": 0,
-   "out": 11,
+   "out": 12,
    "symbols": 10
   },
   {
@@ -3046,9 +3086,9 @@
    "file": "weed/worker/tasks/iceberg/deletion_vector.go",
    "kind": "file",
    "layer": 11,
-   "in": 2,
+   "in": 3,
    "out": 8,
-   "symbols": 13
+   "symbols": 14
   },
   {
    "id": "weed/worker/tasks/iceberg/detection.go",
@@ -3167,7 +3207,7 @@
    "kind": "file",
    "layer": 11,
    "in": 6,
-   "out": 2,
+   "out": 3,
    "symbols": 30
   },
   {
@@ -3311,6 +3351,16 @@
    "r": "imports_from",
    "w": 1,
    "via": []
+  },
+  {
+   "s": "weed/filer/assign_pool.go",
+   "t": "weed/filer/filer.go",
+   "r": "indirect_call",
+   "w": 2,
+   "via": [
+    ".InitAssignPool() \u2192 .GetMaster()",
+    ".Assign() \u2192 .GetMaster()"
+   ]
   },
   {
    "s": "weed/filer/configuration.go",
@@ -3810,6 +3860,15 @@
    ]
   },
   {
+   "s": "weed/filer/filechunks.go",
+   "t": "weed/pb/filer_pb/filer_pb_helper.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "FileSize() \u2192 IsRemoteCut()"
+   ]
+  },
+  {
    "s": "weed/filer/filechunks_read.go",
    "t": "weed/filer/filechunks.go",
    "r": "references",
@@ -3863,6 +3922,15 @@
     "TruncateChunks() \u2192 FileChunk",
     "TruncateChunks() \u2192 FileChunk",
     "TruncateChunks() \u2192 FileChunk"
+   ]
+  },
+  {
+   "s": "weed/filer/filer.go",
+   "t": "weed/filer/assign_pool.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "Filer \u2192 assignPool"
    ]
   },
   {
@@ -4052,8 +4120,9 @@
    "s": "weed/filer/filer.go",
    "t": "weed/filer/metadata_event_context.go",
    "r": "calls",
-   "w": 2,
+   "w": 3,
    "via": [
+    ".CreateEntry() \u2192 replacedChunksKept()",
     ".ensureParentDirectoryEntry() \u2192 metadataEventsSuppressed()",
     ".ensureParentDirectoryEntry() \u2192 recordCreatedParent()"
    ]
@@ -4267,7 +4336,7 @@
    "r": "calls",
    "w": 1,
    "via": [
-    ".deleteChunksIfNotNew() \u2192 MinusChunks()"
+    ".DeleteChunksIfNotNew() \u2192 MinusChunks()"
    ]
   },
   {
@@ -4298,7 +4367,7 @@
    "r": "calls",
    "w": 1,
    "via": [
-    ".deleteChunksIfNotNew() \u2192 FileIdsString()"
+    ".DeleteChunksIfNotNew() \u2192 FileIdsString()"
    ]
   },
   {
@@ -5111,6 +5180,15 @@
    ]
   },
   {
+   "s": "weed/filer/read_remote.go",
+   "t": "weed/pb/filer_pb/filer_pb_helper.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".IsInRemoteOnly() \u2192 IsRemoteCut()"
+   ]
+  },
+  {
    "s": "weed/filer/read_write.go",
    "t": "weed/filer/filechunks.go",
    "r": "calls",
@@ -5393,12 +5471,12 @@
    "s": "weed/filer/stream.go",
    "t": "weed/filer/filechunks.go",
    "r": "calls",
-   "w": 7,
+   "w": 8,
    "via": [
+    "IsSameData() \u2192 FileSize()",
     "PrepareStreamContentWithThrottler() \u2192 NonOverlappingVisibleIntervals()",
     "PrepareStreamContentWithThrottler() \u2192 ViewFromVisibleIntervals()",
-    "PrepareStreamContentWithPrefetch() \u2192 NonOverlappingVisibleIntervals()",
-    "PrepareStreamContentWithPrefetch() \u2192 ViewFromVisibleIntervals()"
+    "PrepareStreamContentWithPrefetch() \u2192 NonOverlappingVisibleIntervals()"
    ]
   },
   {
@@ -5673,12 +5751,12 @@
    "s": "weed/pb/filer_pb/filer_pb_helper.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 30,
+   "w": 32,
    "via": [
+    "remoteStampId() \u2192 RemoteEntry",
+    "IsRemoteCut() \u2192 RemoteEntry",
     ".SSEType() \u2192 SSEType",
-    "ToFileIdObject() \u2192 FileId",
-    "CreateEntry() \u2192 SeaweedFilerClient",
-    "CreateEntry() \u2192 CreateEntryRequest"
+    "ToFileIdObject() \u2192 FileId"
    ]
   },
   {
@@ -12588,6 +12666,15 @@
   },
   {
    "s": "weed/s3api/s3api_object_handlers.go",
+   "t": "weed/pb/filer_pb/filer_pb_helper.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".shouldFallBackToRemote() \u2192 IsRemoteCut()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_object_handlers.go",
    "t": "weed/s3api/bucket_paths.go",
    "r": "calls",
    "w": 8,
@@ -13165,7 +13252,7 @@
    "r": "calls",
    "w": 3,
    "via": [
-    ".GetObjectAttributesHandler() \u2192 parseConditionalHeaders()",
+    ".GetObjectAttributesHandler() \u2192 parseConditionalHeadersForReads()",
     ".GetObjectAttributesHandler() \u2192 .validateConditionalHeadersForReads()",
     ".GetObjectAttributesHandler() \u2192 .getObjectETag()"
    ]
@@ -13737,9 +13824,10 @@
    "s": "weed/s3api/s3api_object_handlers_copy.go",
    "t": "weed/s3api/s3err/",
    "r": "calls",
-   "w": 2,
+   "w": 3,
    "via": [
     ".CopyObjectHandler() \u2192 WriteErrorResponse()",
+    ".CopyObjectHandler() \u2192 WriteErrorResponseWithMessage()",
     ".CopyObjectPartHandler() \u2192 WriteErrorResponse()"
    ]
   },
@@ -15758,11 +15846,12 @@
    "s": "weed/s3api/s3api_object_handlers_put.go",
    "t": "weed/pb/filer_pb/filer_pb_helper.go",
    "r": "calls",
-   "w": 3,
+   "w": 4,
    "via": [
     ".putToFiler() \u2192 CreateEntryWithResponse()",
     "sameFileChunks() \u2192 ToFileIdObject()",
-    ".assignUploadVolume() \u2192 AssignVolumeResponseError()"
+    ".assignUploadVolume() \u2192 AssignVolumeResponseError()",
+    "objectETag() \u2192 IsRemoteCut()"
    ]
   },
   {
@@ -19347,7 +19436,7 @@
    "s": "weed/s3api/s3tables/filer_ops.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 74,
+   "w": 76,
    "via": [
     ".createDirectory() \u2192 SeaweedFilerClient",
     ".createDirectoryExclusive() \u2192 SeaweedFilerClient",
@@ -19420,9 +19509,10 @@
    "s": "weed/s3api/s3tables/filer_ops.go",
    "t": "weed/s3api/s3tables/utils.go",
    "r": "references",
-   "w": 2,
+   "w": 3,
    "via": [
     ".loadNamespaceMetadata() \u2192 namespaceMetadata",
+    "namespaceMetadataFromEntry() \u2192 namespaceMetadata",
     ".refuseUpdatedMetadataLocation() \u2192 tableMetadataInternal"
    ]
   },
@@ -19919,7 +20009,7 @@
    "s": "weed/s3api/s3tables/handler_table.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 9,
+   "w": 10,
    "via": [
     ".listTablesInNamespaceWithClient() \u2192 SeaweedFilerClient",
     ".listTablesWithClient() \u2192 SeaweedFilerClient",
@@ -20030,24 +20120,24 @@
    "s": "weed/s3api/s3tables/handler_view.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 4,
+   "w": 5,
    "via": [
     ".listViewsInNamespace() \u2192 SeaweedFilerClient",
     "completedViewMetadata() \u2192 Entry",
-    "singleClient \u2192 SeaweedFilerClient",
-    ".WithFilerClient() \u2192 SeaweedFilerClient"
+    ".loadAuthContext() \u2192 Entry",
+    "singleClient \u2192 SeaweedFilerClient"
    ]
   },
   {
    "s": "weed/s3api/s3tables/handler_view.go",
    "t": "weed/s3api/s3tables/filer_ops.go",
    "r": "calls",
-   "w": 12,
+   "w": 15,
    "via": [
     ".handleCreateView() \u2192 catalogAssignedLocation()",
+    ".handleCreateView() \u2192 namespaceMetadataFromEntry()",
     ".handleCreateView() \u2192 isNamespaceCreatedAt()",
-    ".handleCreateView() \u2192 isUnfinishedCreate()",
-    ".handleCreateView() \u2192 CatalogRecordRoot()"
+    ".handleCreateView() \u2192 isUnfinishedCreate()"
    ]
   },
   {
@@ -20057,9 +20147,19 @@
    "w": 35,
    "via": [
     ".handleListViews() \u2192 isAuthError()",
+    ".loadAuthContext() \u2192 tagsFromEntry()",
     ".authorizeViewOp() \u2192 getIdentityActions()",
-    ".authorizeViewOp() \u2192 callerSubject()",
-    ".handleCreateView() \u2192 .readRequestBody()"
+    ".authorizeViewOp() \u2192 callerSubject()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3tables/handler_view.go",
+   "t": "weed/s3api/s3tables/handler_maintenance.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".handleCreateView() \u2192 policyFromEntry()",
+    ".loadAuthContext() \u2192 policyFromEntry()"
    ]
   },
   {
@@ -20102,7 +20202,7 @@
    "via": [
     "updateViewTarget \u2192 tableMetadataInternal",
     "completedViewMetadata() \u2192 tableMetadataInternal",
-    ".loadAuthContext() \u2192 tableBucketMetadata"
+    "authContext \u2192 tableBucketMetadata"
    ]
   },
   {
@@ -20463,9 +20563,12 @@
    "s": "weed/s3api/s3vectors/handlers.go",
    "t": "weed/s3api/s3vectors/query.go",
    "r": "calls",
-   "w": 1,
+   "w": 6,
    "via": [
-    ".handleQueryVectors() \u2192 searchMode()"
+    ".handleQueryVectors() \u2192 searchMode()",
+    ".handleQueryVectors() \u2192 parseQueryPage()",
+    ".handleQueryVectors() \u2192 checkQueryMode()",
+    ".handleQueryVectors() \u2192 queryDigest()"
    ]
   },
   {
@@ -20491,9 +20594,31 @@
   },
   {
    "s": "weed/s3api/s3vectors/handlers.go",
+   "t": "weed/s3api/s3vectors/text_query.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".handleQueryVectors() \u2192 checkQueryTexts()",
+    ".handleQueryVectors() \u2192 reportedDistance()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3vectors/handlers.go",
+   "t": "weed/s3api/s3vectors/text_search.go",
+   "r": "calls",
+   "w": 6,
+   "via": [
+    ".handleCreateIndex() \u2192 textSearchFields()",
+    ".handleCreateIndex() \u2192 textSearchRecord()",
+    ".handleGetIndex() \u2192 hasTextSearch()",
+    ".handleGetIndex() \u2192 addTextSearchConfigurations()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3vectors/handlers.go",
    "t": "weed/s3api/s3vectors/types.go",
    "r": "calls",
-   "w": 51,
+   "w": 52,
    "via": [
     "catalogErr() \u2192 writeError()",
     "vectorErr() \u2192 writeError()",
@@ -20533,6 +20658,28 @@
    ]
   },
   {
+   "s": "weed/s3api/s3vectors/index_mode.go",
+   "t": "weed/s3api/s3vectors/handlers.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".handleUpdateIndexMode() \u2192 catalogErr()",
+    ".handlePutVectorBucketDefaultIndexMode() \u2192 catalogErr()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3vectors/index_mode.go",
+   "t": "weed/s3api/s3vectors/types.go",
+   "r": "calls",
+   "w": 6,
+   "via": [
+    ".handleUpdateIndexMode() \u2192 readJSON()",
+    ".handleUpdateIndexMode() \u2192 writeError()",
+    ".handleUpdateIndexMode() \u2192 writeJSON()",
+    ".handlePutVectorBucketDefaultIndexMode() \u2192 readJSON()"
+   ]
+  },
+  {
    "s": "weed/s3api/s3vectors/limits.go",
    "t": "weed/s3api/s3_constants/",
    "r": "imports_from",
@@ -20563,10 +20710,11 @@
    "s": "weed/s3api/s3vectors/metadata_keys.go",
    "t": "weed/s3api/s3vectors/handlers.go",
    "r": "calls",
-   "w": 3,
+   "w": 4,
    "via": [
     ".MetadataKeys() \u2192 tableID()",
     ".UpdateMetadataKey() \u2192 tableID()",
+    ".CatalogIndex() \u2192 catalogErrCode()",
     ".trustedIndex() \u2192 indexFromRecord()"
    ]
   },
@@ -20574,8 +20722,9 @@
    "s": "weed/s3api/s3vectors/metadata_keys.go",
    "t": "weed/s3api/s3vectors/types.go",
    "r": "references",
-   "w": 2,
+   "w": 3,
    "via": [
+    ".CatalogIndex() \u2192 Index",
     ".trustedIndex() \u2192 Index",
     "metadataKeyIndexable() \u2192 Index"
    ]
@@ -20584,9 +20733,10 @@
    "s": "weed/s3api/s3vectors/metadata_limits.go",
    "t": "weed/s3api/s3vectors/types.go",
    "r": "references",
-   "w": 2,
+   "w": 3,
    "via": [
     "validateMetadataConfiguration() \u2192 MetadataConfiguration",
+    "validateTextSearchConfigurations() \u2192 TextSearchConfiguration",
     "checkVectorMetadata() \u2192 MetadataConfiguration"
    ]
   },
@@ -20596,6 +20746,15 @@
    "r": "imports_from",
    "w": 13,
    "via": []
+  },
+  {
+   "s": "weed/s3api/s3vectors/query.go",
+   "t": "weed/s3api/s3vectors/types.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "queryDigest() \u2192 QueryVectorsRequest"
+   ]
   },
   {
    "s": "weed/s3api/s3vectors/server.go",
@@ -20761,6 +20920,102 @@
    "via": [
     ".tagTarget() \u2192 vectorBucketARNs",
     ".authorizeTagging() \u2192 vectorBucketARNs"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3vectors/text_query.go",
+   "t": "weed/s3api/s3vectors/handlers.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".queryTextVectors() \u2192 vectorErr()",
+    ".queryTextVectors() \u2192 structToMap()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3vectors/text_query.go",
+   "t": "weed/s3api/s3vectors/query.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".queryTextVectors() \u2192 pageLeaseRefused()",
+    ".queryTextVectors() \u2192 firstPage()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3vectors/text_query.go",
+   "t": "weed/s3api/s3vectors/query.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".queryTextVectors() \u2192 queryPage"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3vectors/text_query.go",
+   "t": "weed/s3api/s3vectors/types.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".queryTextVectors() \u2192 writeError()",
+    ".queryTextVectors() \u2192 writeJSON()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3vectors/text_query.go",
+   "t": "weed/s3api/s3vectors/types.go",
+   "r": "references",
+   "w": 3,
+   "via": [
+    "checkQueryTexts() \u2192 QueryText",
+    ".queryTextVectors() \u2192 vectorBucketARNs",
+    ".queryTextVectors() \u2192 QueryVectorsRequest"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3vectors/text_search.go",
+   "t": "weed/s3api/s3vectors/handlers.go",
+   "r": "calls",
+   "w": 9,
+   "via": [
+    ".checkTextSearchEngines() \u2192 tableID()",
+    ".markTextSearch() \u2192 recordVersionToken()",
+    ".markTextSearch() \u2192 catalogErrCode()",
+    ".markRacedTextSearch() \u2192 tableID()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3vectors/text_search.go",
+   "t": "weed/s3api/s3vectors/metadata_limits.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    "textSearchUpdate() \u2192 validateTextSearchConfigurations()",
+    "textSearchUpdate() \u2192 validateTextSearchKey()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3vectors/text_search.go",
+   "t": "weed/s3api/s3vectors/types.go",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    "markErr() \u2192 writeError()",
+    ".handleUpdateMetadataConfiguration() \u2192 readJSON()",
+    ".handleUpdateMetadataConfiguration() \u2192 writeError()",
+    ".handleUpdateMetadataConfiguration() \u2192 writeJSON()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3vectors/text_search.go",
+   "t": "weed/s3api/s3vectors/types.go",
+   "r": "references",
+   "w": 6,
+   "via": [
+    "textSearchFields() \u2192 MetadataConfiguration",
+    "addTextSearchConfigurations() \u2192 Index",
+    ".checkTextSearchEngines() \u2192 vectorBucketARNs",
+    ".markTextSearch() \u2192 vectorBucketARNs"
    ]
   },
   {
@@ -21268,12 +21523,12 @@
    "s": "weed/server/filer_grpc_server.go",
    "t": "weed/filer/entry.go",
    "r": "references",
-   "w": 9,
+   "w": 10,
    "via": [
     ".fencedFindEntry() \u2192 Entry",
+    ".createEntryInTransaction() \u2192 Entry",
     ".latestVersionedConditionEntry() \u2192 Entry",
-    ".applyStorageDefaultsToEntry() \u2192 Entry",
-    ".updateEntry() \u2192 Entry"
+    ".applyStorageDefaultsToEntry() \u2192 Entry"
    ]
   },
   {
@@ -21310,12 +21565,12 @@
    "s": "weed/server/filer_grpc_server.go",
    "t": "weed/filer/filechunks.go",
    "r": "calls",
-   "w": 5,
+   "w": 6,
    "via": [
     ".ListEntries() \u2192 FileSize()",
+    ".createEntryInTransaction() \u2192 DoMinusChunks()",
     ".updateEntry() \u2192 DoMinusChunks()",
-    ".cleanupChunks() \u2192 CompactFileChunks()",
-    ".cleanupChunks() \u2192 MinusChunks()"
+    ".cleanupChunks() \u2192 CompactFileChunks()"
    ]
   },
   {
@@ -21340,6 +21595,17 @@
   },
   {
    "s": "weed/server/filer_grpc_server.go",
+   "t": "weed/filer/metadata_event_context.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".createEntryInTransaction() \u2192 WithCreatedParents()",
+    ".createEntryInTransaction() \u2192 WithReplacedChunksKept()",
+    ".createEntryInTransaction() \u2192 WithExpiredParentsRefused()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server.go",
    "t": "weed/filer/metadata_event_sink.go",
    "r": "calls",
    "w": 3,
@@ -21353,7 +21619,7 @@
    "s": "weed/server/filer_grpc_server.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 44,
+   "w": 45,
    "via": [
     ".LookupDirectoryEntry() \u2192 LookupDirectoryEntryRequest",
     ".LookupDirectoryEntry() \u2192 LookupDirectoryEntryResponse",
@@ -21402,12 +21668,12 @@
    "s": "weed/server/filer_grpc_server.go",
    "t": "weed/server/filer_grpc_scope_context.go",
    "r": "calls",
-   "w": 5,
+   "w": 6,
    "via": [
     ".CreateEntry() \u2192 scopeKeepOnly()",
+    ".createEntryInTransaction() \u2192 scopeKeepOnly()",
     ".UpdateEntry() \u2192 scopeKeepOnly()",
-    ".AppendToEntry() \u2192 scopeKeepOnly()",
-    ".DeleteEntry() \u2192 scopeKeepOnly()"
+    ".AppendToEntry() \u2192 scopeKeepOnly()"
    ]
   },
   {
@@ -21458,12 +21724,12 @@
    "s": "weed/server/filer_grpc_server.go",
    "t": "weed/server/filer_grpc_server_condition.go",
    "r": "calls",
-   "w": 10,
+   "w": 13,
    "via": [
     ".CreateEntry() \u2192 conditionIsSet()",
     ".CreateEntry() \u2192 writeConditionSatisfied()",
-    ".ObjectTransaction() \u2192 conditionIsSet()",
-    ".ObjectTransaction() \u2192 writeConditionSatisfied()"
+    ".createEntryInTransaction() \u2192 clauseSatisfied()",
+    ".createEntryInTransaction() \u2192 conditionIsSet()"
    ]
   },
   {
@@ -21604,9 +21870,10 @@
    "s": "weed/server/filer_grpc_server_condition.go",
    "t": "weed/pb/filer_pb/filer_pb_helper.go",
    "r": "calls",
-   "w": 1,
+   "w": 2,
    "via": [
-    "clauseSatisfied() \u2192 BeforeEntrySerialization()"
+    "clauseSatisfied() \u2192 BeforeEntrySerialization()",
+    "storedEntryETag() \u2192 IsRemoteCut()"
    ]
   },
   {
@@ -21815,6 +22082,15 @@
     ".CacheRemoteObjectToLocalCluster() \u2192 CacheRemoteObjectToLocalClusterResponse",
     ".doCacheRemoteObjectToLocalCluster() \u2192 CacheRemoteObjectToLocalClusterRequest",
     ".doCacheRemoteObjectToLocalCluster() \u2192 CacheRemoteObjectToLocalClusterResponse"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_remote.go",
+   "t": "weed/pb/filer_pb/filer_pb_helper.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".doCacheRemoteObjectToLocalCluster() \u2192 IsRemoteCut()"
    ]
   },
   {
@@ -22335,6 +22611,18 @@
     ".compactDataFiles() \u2192 splitDeleteHeavy()",
     ".compactDataFiles() \u2192 buildDeleteHeavyBins()",
     ".compactDataFiles() \u2192 consumedDeletionVectors()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/compact.go",
+   "t": "weed/worker/tasks/iceberg/deletion_vector.go",
+   "r": "references",
+   "w": 4,
+   "via": [
+    "mergeParquetFiles() \u2192 deletionVectorSet",
+    "mergeParquetFilesInto() \u2192 deletionVectorSet",
+    "visitFilteredParquetRows() \u2192 deletionVectorSet",
+    "mergeParquetFilesSorted() \u2192 deletionVectorSet"
    ]
   },
   {
@@ -23512,6 +23800,15 @@
    "w": 1,
    "via": [
     "lineageSourceOf() \u2192 manifestEntrySeqNum()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/row_lineage.go",
+   "t": "weed/worker/tasks/iceberg/deletion_vector.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "copyFileRows() \u2192 deletionVectorSet"
    ]
   },
   {

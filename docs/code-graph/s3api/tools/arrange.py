@@ -126,6 +126,9 @@ NAME_COLLISIONS = {
      'weed/worker/tasks/iceberg/deletion_vector.go', '.read()'),  # read := GenMergedReadFunc
     ('weed/filer/filechunks_truncate.go', 'expandManifestAt()',
      'weed/filer/filechunk_manifest.go', '.resolve()'),           # parameter resolve
+    # found at e7431c03 the same way
+    ('weed/server/filer_grpc_server.go', '.createEntryInTransaction()',
+     'weed/server/filer_grpc_server_rename.go', '.release()'),    # release :=
 }
 # Types defined outside the graphed files. graphify pins such a type to the
 # first input file that mentions it, so a reference to it would point at a file
