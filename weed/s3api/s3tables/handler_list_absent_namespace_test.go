@@ -269,3 +269,68 @@ func TestListTablesAcrossNamespacesListsOnlyNamespaces(t *testing.T) {
 	}
 	assert.Equal(t, []string{"a/t", "d/t"}, listed)
 }
+
+// listBudgetClient fails the ListEntries calls past budget, so a listing that
+// keeps asking the filer for the same entries ends instead of hanging.
+type listBudgetClient struct {
+	filer_pb.SeaweedFilerClient
+	budget int
+}
+
+func (c *listBudgetClient) ListEntries(ctx context.Context, req *filer_pb.ListEntriesRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[filer_pb.ListEntriesResponse], error) {
+	if c.budget--; c.budget < 0 {
+		return nil, errors.New("listed the same entries again and again")
+	}
+	return c.SeaweedFilerClient.ListEntries(ctx, req, opts...)
+}
+
+// A page of ListTables across namespaces can end inside a namespace, and the
+// next page resumes in it. When that namespace is no longer one by then, the
+// next page goes on past it: to the namespaces after it, or to the end.
+func TestListTablesAcrossNamespacesResumesPastAGoneNamespace(t *testing.T) {
+	bucketPath := GetTableBucketPath(renameTestBucket)
+	for _, gone := range []struct {
+		name string
+		make func(fs *s3tablestest.MemFiler) // nil: ns stays a namespace
+	}{
+		{"still a namespace", nil},
+		{"unfinished", func(fs *s3tablestest.MemFiler) { plantCreateMark(fs, bucketPath, "ns") }},
+		{"kept directory", func(fs *s3tablestest.MemFiler) { fs.Put(bucketPath, "ns", nil) }},
+	} {
+		for _, followed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, followed by a namespace %v", gone.name, followed), func(t *testing.T) {
+				fs, m := startEmptyBucket(t)
+				arn := mustBucketARN(t)
+				requireOK(t, m, fs, "CreateNamespace", createNamespaceNsRequest(t))
+				requireOK(t, m, fs, "CreateTable", createTableRequest(t, "ns", "t1"))
+				requireOK(t, m, fs, "CreateTable", createTableRequest(t, "ns", "t2"))
+				want := []string{}
+				if followed {
+					requireOK(t, m, fs, "CreateNamespace", &CreateNamespaceRequest{TableBucketARN: arn, Namespace: []string{"ns2"}})
+					requireOK(t, m, fs, "CreateTable", createTableRequest(t, "ns2", "t"))
+					want = []string{"ns2/t"}
+				}
+				first := &ListTablesResponse{}
+				require.NoError(t, m.Execute(assignedCtx(), NewManagerClient(fs.Client), "ListTables",
+					&ListTablesRequest{TableBucketARN: arn, MaxTables: 1}, first, ""))
+				require.Len(t, first.Tables, 1)
+				require.Equal(t, "ns/t1", first.ContinuationToken, "the page ends inside ns")
+
+				if gone.make == nil {
+					want = []string{"ns/t2"}
+				} else {
+					gone.make(fs)
+				}
+				next := &ListTablesResponse{}
+				client := &listBudgetClient{SeaweedFilerClient: fs.Client, budget: 20}
+				require.NoError(t, m.Execute(assignedCtx(), NewManagerClient(client), "ListTables",
+					&ListTablesRequest{TableBucketARN: arn, MaxTables: 1, ContinuationToken: first.ContinuationToken}, next, ""))
+				listed := []string{}
+				for _, table := range next.Tables {
+					listed = append(listed, flattenNamespace(table.Namespace)+"/"+table.Name)
+				}
+				assert.Equal(t, want, listed)
+			})
+		}
+	}
+}

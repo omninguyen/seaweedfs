@@ -973,6 +973,11 @@ func (h *S3TablesHandler) listTablesInAllNamespaces(r *http.Request, client file
 			// Only the namespaces ListNamespaces lists: a directory without a
 			// namespace record its create confirmed holds no table to list.
 			if !entry.Entry.IsDirectory || strings.HasPrefix(entry.Entry.Name, ".") || !isFinishedNamespaceEntry(entry.Entry) {
+				if entry.Entry.Name == continuationNamespace {
+					// The namespace the token resumes in is gone: the next
+					// batch starts after it, not at it again.
+					startTableName = ""
+				}
 				continue
 			}
 
