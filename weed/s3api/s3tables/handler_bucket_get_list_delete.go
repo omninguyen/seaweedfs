@@ -328,8 +328,13 @@ func (h *S3TablesHandler) handleDeleteTableBucket(w http.ResponseWriter, r *http
 		}
 	}()
 	err = filerClient.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
-		// 1. Get metadata for ownership check
-		data, err := h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyMetadata)
+		// 1. Get metadata for ownership check, with the policy and tags, from
+		// one lookup: what is decided on is what the bucket held at one instant.
+		bucket, err := h.lookupEntry(r.Context(), client, bucketPath)
+		if err != nil {
+			return err
+		}
+		data, err := extendedAttr(bucket, ExtendedKeyMetadata)
 		if err != nil {
 			return err
 		}
@@ -340,20 +345,10 @@ func (h *S3TablesHandler) handleDeleteTableBucket(w http.ResponseWriter, r *http
 			return filer_pb.ErrNotFound
 		}
 
-		// Fetch bucket policy if it exists
-		policyData, err := h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyPolicy)
-		if err != nil {
-			if errors.Is(err, ErrAttributeNotFound) {
-				// No bucket policy set; proceed with empty bucketPolicy
-			} else {
-				return fmt.Errorf("failed to fetch bucket policy: %w", err)
-			}
-		} else {
-			bucketPolicy = string(policyData)
-		}
+		bucketPolicy = policyFromEntry(bucket)
 		var bucketTags map[string]string
 		if bucketPolicy != "" {
-			if bucketTags, err = h.readTags(r.Context(), client, bucketPath); err != nil {
+			if bucketTags, err = tagsFromEntry(bucket); err != nil {
 				return err
 			}
 		}

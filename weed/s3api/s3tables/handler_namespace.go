@@ -73,65 +73,52 @@ func (h *S3TablesHandler) handleCreateNamespace(w http.ResponseWriter, r *http.R
 	var bucketTags map[string]string
 	ownerAccountID := h.getAccountID(r)
 	err = filerClient.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
-		data, err := h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyMetadata)
-		if err != nil {
-			if errors.Is(err, ErrAttributeNotFound) {
-				dir, name := splitPath(bucketPath)
-				entryResp, lookupErr := filer_pb.LookupEntry(r.Context(), client, &filer_pb.LookupDirectoryEntryRequest{
-					Directory: dir,
-					Name:      name,
-				})
-				if lookupErr != nil {
-					return lookupErr
-				}
-				if entryResp.Entry == nil || !IsTableBucketEntry(entryResp.Entry) {
-					return filer_pb.ErrNotFound
-				}
-				if !h.mayRepairOwnerlessBucket(r) {
-					return errOwnerlessBucket
-				}
-				// Repair the marker-only entry under the entry lock so a
-				// creator finishing its own create in the meantime keeps its
-				// owner: adopt whatever metadata is there, write only when it
-				// is still absent.
-				if err := h.mutateEntryExtended(r.Context(), client, bucketPath, func(extended map[string][]byte) error {
-					if data, ok := extended[ExtendedKeyMetadata]; ok {
-						return json.Unmarshal(data, &bucketMetadata)
-					}
-					bucketMetadata = tableBucketMetadata{
-						Name:           bucketName,
-						CreatedAt:      time.Now(),
-						OwnerAccountID: ownerAccountID,
-					}
-					metadataBytes, err := json.Marshal(&bucketMetadata)
-					if err != nil {
-						return fmt.Errorf("failed to marshal bucket metadata: %w", err)
-					}
-					extended[ExtendedKeyMetadata] = metadataBytes
-					return nil
-				}); err != nil {
-					return err
-				}
-			} else {
-				return err
-			}
-		} else if err := json.Unmarshal(data, &bucketMetadata); err != nil {
-			return fmt.Errorf("failed to unmarshal bucket metadata: %w", err)
-		}
-
-		// Fetch bucket policy if it exists
-		policyData, err := h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyPolicy)
-		if err == nil {
-			bucketPolicy = string(policyData)
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch bucket policy: %v", err)
-		}
-		bucketTags, err = h.readTags(r.Context(), client, bucketPath)
+		// One lookup: the owner, policy and tags decided on below are what the
+		// bucket held at one instant.
+		bucket, err := h.lookupEntry(r.Context(), client, bucketPath)
 		if err != nil {
 			return err
 		}
-
-		return nil
+		if data, err := extendedAttr(bucket, ExtendedKeyMetadata); err == nil {
+			if err := json.Unmarshal(data, &bucketMetadata); err != nil {
+				return fmt.Errorf("failed to unmarshal bucket metadata: %w", err)
+			}
+			bucketPolicy = policyFromEntry(bucket)
+			bucketTags, err = tagsFromEntry(bucket)
+			return err
+		}
+		if !IsTableBucketEntry(bucket) {
+			return filer_pb.ErrNotFound
+		}
+		if !h.mayRepairOwnerlessBucket(r) {
+			return errOwnerlessBucket
+		}
+		// Repair the marker-only entry under the entry lock so a creator
+		// finishing its own create in the meantime keeps its owner: adopt
+		// whatever metadata is there, write only when it is still absent. The
+		// policy and tags come from that same record.
+		return h.mutateEntryExtended(r.Context(), client, bucketPath, func(extended map[string][]byte) error {
+			var err error
+			repaired := &filer_pb.Entry{Extended: extended}
+			bucketPolicy = policyFromEntry(repaired)
+			if bucketTags, err = tagsFromEntry(repaired); err != nil {
+				return err
+			}
+			if data, ok := extended[ExtendedKeyMetadata]; ok {
+				return json.Unmarshal(data, &bucketMetadata)
+			}
+			bucketMetadata = tableBucketMetadata{
+				Name:           bucketName,
+				CreatedAt:      time.Now(),
+				OwnerAccountID: ownerAccountID,
+			}
+			metadataBytes, err := json.Marshal(&bucketMetadata)
+			if err != nil {
+				return fmt.Errorf("failed to marshal bucket metadata: %w", err)
+			}
+			extended[ExtendedKeyMetadata] = metadataBytes
+			return nil
+		})
 	})
 
 	if err != nil {
@@ -451,18 +438,15 @@ func (h *S3TablesHandler) handleUpdateNamespace(w http.ResponseWriter, r *http.R
 			return err
 		}
 
-		policyData, err := h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyPolicy)
-		if err == nil {
-			bucketPolicy = string(policyData)
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch bucket policy: %v", err)
-		}
-		bucketTags, err = h.readTags(r.Context(), client, bucketPath)
+		// One lookup for the bucket's policy and tags. A bucket gone since the
+		// namespace was read took the namespace with it.
+		bucket, err := h.lookupEntry(r.Context(), client, bucketPath)
 		if err != nil {
-			return err
+			return fmt.Errorf("failed to fetch bucket: %w", err)
 		}
-
-		return nil
+		bucketPolicy = policyFromEntry(bucket)
+		bucketTags, err = tagsFromEntry(bucket)
+		return err
 	})
 
 	if err != nil {
@@ -806,31 +790,20 @@ func (h *S3TablesHandler) handleDeleteNamespace(w http.ResponseWriter, r *http.R
 		if err := json.Unmarshal(data, &metadata); err != nil {
 			return fmt.Errorf("failed to unmarshal metadata: %w", err)
 		}
+		// One lookup for the bucket's policy and tags. A bucket gone since the
+		// namespace was read took the namespace with it.
+		bucket, err := h.lookupEntry(r.Context(), client, bucketPath)
+		if err != nil {
+			return fmt.Errorf("failed to fetch bucket: %w", err)
+		}
 		// Checked after the namespace read: a bucket created again holds only
 		// namespaces of its own, and the claim below is bound to this one.
-		if createdAt, bound := boundTableBucket(r.Context()); bound {
-			bucket, err := h.lookupEntry(r.Context(), client, bucketPath)
-			if err != nil {
-				return err
-			}
-			if !isTableBucketCreatedAt(createdAt)(bucket) {
-				return filer_pb.ErrNotFound
-			}
+		if createdAt, bound := boundTableBucket(r.Context()); bound && !isTableBucketCreatedAt(createdAt)(bucket) {
+			return filer_pb.ErrNotFound
 		}
-
-		// Fetch bucket policy if it exists
-		policyData, err := h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyPolicy)
-		if err == nil {
-			bucketPolicy = string(policyData)
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch bucket policy: %v", err)
-		}
-		bucketTags, err = h.readTags(r.Context(), client, bucketPath)
-		if err != nil {
-			return err
-		}
-
-		return nil
+		bucketPolicy = policyFromEntry(bucket)
+		bucketTags, err = tagsFromEntry(bucket)
+		return err
 	})
 
 	if err != nil {
