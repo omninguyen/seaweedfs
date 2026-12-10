@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"path"
 	"strconv"
@@ -1607,24 +1606,6 @@ func (h *S3TablesHandler) handleRenameView(w http.ResponseWriter, r *http.Reques
 	return h.renameCatalogEntry(w, r, filerClient, viewEntryKind)
 }
 
-// renameReadsMatchSnapshot reports whether the source attributes a rename read
-// separately (reads, plus the parsed tags) are the ones in snapshot, the entry
-// its claim asserts. An absent attribute matches an empty read.
-func renameReadsMatchSnapshot(snapshot map[string][]byte, tags map[string]string, reads map[string][]byte) bool {
-	for key, value := range reads {
-		if !bytes.Equal(snapshot[key], value) {
-			return false
-		}
-	}
-	var snapshotTags map[string]string
-	if raw := snapshot[ExtendedKeyTags]; len(raw) > 0 {
-		if err := json.Unmarshal(raw, &snapshotTags); err != nil {
-			return false
-		}
-	}
-	return maps.Equal(snapshotTags, tags)
-}
-
 // markSourceGone tags a missing source path so the rename reports it under the
 // source name instead of the closed-parent mapping naming the destination.
 func markSourceGone(err error) error {
@@ -1677,7 +1658,6 @@ func (h *S3TablesHandler) renameCatalogEntry(w http.ResponseWriter, r *http.Requ
 	destPath := GetTablePath(bucketName, destNamespace, destName)
 
 	var metadata tableMetadataInternal
-	var metadataXattr []byte
 	var metadataVersionXattr []byte
 	var maintenanceXattr []byte
 	var maintenanceStatusXattr []byte
@@ -1688,74 +1668,44 @@ func (h *S3TablesHandler) renameCatalogEntry(w http.ResponseWriter, r *http.Requ
 	var bucketMetadata tableBucketMetadata
 	var srcExtended map[string][]byte
 	err = filerClient.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
-		data, err := h.getExtendedAttribute(r.Context(), client, srcPath, ExtendedKeyMetadata)
-		if err != nil {
-			return err
-		}
-		metadataXattr = data
-		if err := json.Unmarshal(data, &metadata); err != nil {
-			return fmt.Errorf("failed to unmarshal table metadata: %w", err)
-		}
-
-		if versionData, err := h.getExtendedAttribute(r.Context(), client, srcPath, ExtendedKeyMetadataVersion); err == nil {
-			metadataVersionXattr = versionData
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch metadata version: %w", err)
-		}
-
-		policyData, err := h.getExtendedAttribute(r.Context(), client, srcPath, ExtendedKeyPolicy)
-		if err == nil {
-			tablePolicy = string(policyData)
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch table policy: %w", err)
-		}
-		tableTags, err = h.readTags(r.Context(), client, srcPath)
-		if err != nil {
-			return err
-		}
-
+		// One lookup of the source: what the rename decides on and carries to
+		// the destination is the snapshot its claim and its clear assert.
 		srcEntry, err := h.lookupEntry(r.Context(), client, srcPath)
 		if err != nil {
 			return err
 		}
 		srcExtended = srcEntry.Extended
-
+		data, err := extendedAttr(srcEntry, ExtendedKeyMetadata)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(data, &metadata); err != nil {
+			return fmt.Errorf("failed to unmarshal table metadata: %w", err)
+		}
+		metadataVersionXattr = srcExtended[ExtendedKeyMetadataVersion]
+		tablePolicy = policyFromEntry(srcEntry)
+		if tableTags, err = tagsFromEntry(srcEntry); err != nil {
+			return err
+		}
 		// The maintenance configuration and its last-run status belong to the
 		// table, so they move with it; leaving them behind re-enables
 		// maintenance under the new name and leaks the old settings onto
 		// whatever is created at the old one.
-		for _, attr := range []struct {
-			key  string
-			dest *[]byte
-		}{
-			{ExtendedKeyMaintenance, &maintenanceXattr},
-			{ExtendedKeyMaintenanceStatus, &maintenanceStatusXattr},
-		} {
-			data, err := h.getExtendedAttribute(r.Context(), client, srcPath, attr.key)
-			if err == nil {
-				*attr.dest = data
-			} else if !errors.Is(err, ErrAttributeNotFound) {
-				return fmt.Errorf("failed to fetch %s: %w", attr.key, err)
-			}
-		}
+		maintenanceXattr = srcExtended[ExtendedKeyMaintenance]
+		maintenanceStatusXattr = srcExtended[ExtendedKeyMaintenanceStatus]
 
-		bucketPath := GetTableBucketPath(bucketName)
-		data, err = h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyMetadata)
-		if err == nil {
+		// One lookup for the bucket's owner, policy and tags.
+		bucket, err := h.lookupEntry(r.Context(), client, GetTableBucketPath(bucketName))
+		if err != nil {
+			return fmt.Errorf("failed to fetch bucket metadata: %w", err)
+		}
+		if data, err := extendedAttr(bucket, ExtendedKeyMetadata); err == nil {
 			if err := json.Unmarshal(data, &bucketMetadata); err != nil {
 				return fmt.Errorf("failed to unmarshal bucket metadata: %w", err)
 			}
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch bucket metadata: %w", err)
 		}
-		policyData, err = h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyPolicy)
-		if err == nil {
-			bucketPolicy = string(policyData)
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch bucket policy: %w", err)
-		}
-		bucketTags, err = h.readTags(r.Context(), client, bucketPath)
-		if err != nil {
+		bucketPolicy = policyFromEntry(bucket)
+		if bucketTags, err = tagsFromEntry(bucket); err != nil {
 			return err
 		}
 
@@ -1818,19 +1768,19 @@ func (h *S3TablesHandler) renameCatalogEntry(w http.ResponseWriter, r *http.Requ
 	var destNamespacePolicy string
 	var destExists bool
 	err = filerClient.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
-		data, err := h.getExtendedAttribute(r.Context(), client, destNamespacePath, ExtendedKeyMetadata)
+		// One lookup for the destination namespace's owner and policy.
+		destNs, err := h.lookupEntry(r.Context(), client, destNamespacePath)
+		if err != nil {
+			return err
+		}
+		data, err := extendedAttr(destNs, ExtendedKeyMetadata)
 		if err != nil {
 			return err
 		}
 		if err := json.Unmarshal(data, &destNamespaceMetadata); err != nil {
 			return fmt.Errorf("failed to unmarshal destination namespace metadata: %w", err)
 		}
-		policyData, err := h.getExtendedAttribute(r.Context(), client, destNamespacePath, ExtendedKeyPolicy)
-		if err == nil {
-			destNamespacePolicy = string(policyData)
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch destination namespace policy: %w", err)
-		}
+		destNamespacePolicy = policyFromEntry(destNs)
 		if destEntry, err := h.lookupEntry(r.Context(), client, destPath); err == nil {
 			_, hasMetadata := destEntry.Extended[ExtendedKeyMetadata]
 			destExists = hasMetadata && !isUnfinishedCreate(destEntry.Extended)
@@ -1871,22 +1821,8 @@ func (h *S3TablesHandler) renameCatalogEntry(w http.ResponseWriter, r *http.Requ
 		return NewAuthError(kind.renameOp, principal, "not authorized to create "+kind.noun+" in the destination namespace")
 	}
 
-	// The destination is built from attributes read one lookup at a time, but
-	// the claim and the source clear assert srcExtended. A write landing between
-	// those reads would let the claim succeed while the destination publishes
-	// the older values, dropping the write; refuse it so the caller retries.
-	// Past this check metadata is the claimed snapshot, so the token compares
-	// against it.
-	if !renameReadsMatchSnapshot(srcExtended, tableTags, map[string][]byte{
-		ExtendedKeyMetadata:          metadataXattr,
-		ExtendedKeyMetadataVersion:   metadataVersionXattr,
-		ExtendedKeyPolicy:            []byte(tablePolicy),
-		ExtendedKeyMaintenance:       maintenanceXattr,
-		ExtendedKeyMaintenanceStatus: maintenanceStatusXattr,
-	}) {
-		h.writeError(w, http.StatusConflict, ErrCodeConflict, kind.noun+" changed during rename, retry the request")
-		return ErrConcurrentUpdate
-	}
+	// metadata is the snapshot the claim asserts, so the token compares
+	// against it: a write landing since makes the claim fail.
 	if req.VersionToken != "" && metadata.VersionToken != req.VersionToken {
 		h.writeError(w, http.StatusConflict, ErrCodeConflict, "version token mismatch")
 		return ErrVersionTokenMismatch

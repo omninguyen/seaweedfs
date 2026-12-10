@@ -420,10 +420,10 @@ func TestRenameTableVersionTokenMismatch(t *testing.T) {
 	assertRenameRefused(t, m, fs)
 }
 
-// The token must be checked against the snapshot the claim asserts, not the
-// metadata read at the start of the rename. An UpdateTable landing between
-// the two moves the token on; checking the first read would accept the stale
-// token, and the claim would then succeed on the newer snapshot.
+// The token is checked against the snapshot the claim asserts. An UpdateTable
+// landing between the rename's read and its claim moves the token on; the
+// claim then fails on the newer record instead of succeeding with the stale
+// token.
 func TestRenameTableVersionTokenCheckedAgainstClaimedSnapshot(t *testing.T) {
 	fs, m := startRenameManager(t)
 	setRenameSourceVersionToken(t, fs, "tok-1")
@@ -440,9 +440,8 @@ func TestRenameTableVersionTokenCheckedAgainstClaimedSnapshot(t *testing.T) {
 }
 
 // Without a token the same race must still not publish the metadata read
-// before the update: the claim succeeds on the newer snapshot, so a rename
-// built from the first read would move the table back to v3 and drop the
-// update's commit.
+// before the update: a rename that claimed the newer record with what it read
+// before would move the table back to v3 and drop the update's commit.
 func TestRenameTableRefusesSourceChangedBetweenReads(t *testing.T) {
 	fs, m := startRenameManager(t)
 	setRenameSourceVersionToken(t, fs, "tok-1")
@@ -459,17 +458,16 @@ func TestRenameTableRefusesSourceChangedBetweenReads(t *testing.T) {
 }
 
 // renameDuringUpdate renames t to t2 carrying token while an UpdateTable to
-// v4 lands between the rename's first read of the source and the lookup its
-// claim snapshots, and returns the rename's answer.
+// v4 lands between the rename's read of the source and its claim, and returns
+// the rename's answer.
 func renameDuringUpdate(t *testing.T, fs *s3tablestest.MemFiler, m *Manager, token string) (int, S3TablesError) {
 	t.Helper()
 	nsPath := GetNamespacePath(renameTestBucket, "ns")
 
-	// The rename's first lookup of the source reads its metadata; the second
-	// starts the reads that end in the lookupEntry the claim snapshots. The
-	// update lands on that second lookup. Its own lookups re-enter this hook,
-	// so it fires once under a mutex and a flag rather than a sync.Once,
-	// which would deadlock on the nested call.
+	// The rename's first lookup of the source is the snapshot it decides on;
+	// the update lands on the second, as the claim starts. Its own lookups
+	// re-enter this hook, so it fires once under a mutex and a flag rather
+	// than a sync.Once, which would deadlock on the nested call.
 	var (
 		mu           sync.Mutex
 		lookups      int
@@ -510,38 +508,6 @@ func renameDuringUpdate(t *testing.T, fs *s3tablestest.MemFiler, m *Manager, tok
 	mu.Unlock()
 	require.Equal(t, http.StatusOK, updateStatus, "competing update: %+v", updateResp)
 	return status, resp
-}
-
-func TestRenameReadsMatchSnapshot(t *testing.T) {
-	snapshot := map[string][]byte{
-		ExtendedKeyMetadata: []byte(`{"name":"t"}`),
-		ExtendedKeyPolicy:   []byte(`{"Version":"2012-10-17"}`),
-		ExtendedKeyTags:     []byte(`{"team":"a"}`),
-	}
-	reads := func(policy string) map[string][]byte {
-		return map[string][]byte{
-			ExtendedKeyMetadata:    snapshot[ExtendedKeyMetadata],
-			ExtendedKeyPolicy:      []byte(policy),
-			ExtendedKeyMaintenance: nil,
-		}
-	}
-	cases := []struct {
-		name   string
-		policy string
-		tags   map[string]string
-		want   bool
-	}{
-		{"unchanged", `{"Version":"2012-10-17"}`, map[string]string{"team": "a"}, true},
-		{"policy changed", `{"Version":"2008-10-17"}`, map[string]string{"team": "a"}, false},
-		{"policy removed", "", map[string]string{"team": "a"}, false},
-		{"tag value changed", `{"Version":"2012-10-17"}`, map[string]string{"team": "b"}, false},
-		{"tags removed", `{"Version":"2012-10-17"}`, nil, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, renameReadsMatchSnapshot(snapshot, tc.tags, reads(tc.policy)))
-		})
-	}
 }
 
 // A rename moves the catalog record, never the files. A record without a
