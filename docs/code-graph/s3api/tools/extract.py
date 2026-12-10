@@ -10,7 +10,9 @@ if importlib.metadata.version('graphifyy') != GRAPHIFY_VERSION:
     sys.exit(f'extract.py needs graphifyy {GRAPHIFY_VERSION}: pip install graphifyy=={GRAPHIFY_VERSION}')
 REPO = Path('/home/user/seaweedfs')
 S3 = REPO / 'weed/s3api'
-NEIGH = ['s3err','s3_constants','policy_engine','s3lifecycle','lifecycle_xml','s3bucket','cors','s3lifecycle/scheduler','s3_objectlock','policy','s3notification']
+NEIGH = ['s3err','s3_constants','policy_engine','s3lifecycle','lifecycle_xml','s3bucket','cors','s3lifecycle/scheduler','s3_objectlock','policy','s3notification',
+         # S3 Tables row ingestion's own packages (#13698): one node each
+         's3tables/rowchannel','s3tables/rowingest']
 # Satellite packages graphed file by file (the S3 Tables catalog, lane 20, and
 # lanes 8-10). s3tables/s3tablestest is test support and stays out: only the
 # package's top-level files are globbed.

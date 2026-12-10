@@ -329,5 +329,22 @@
  "weed/filer/assign_pool.go": 16,
  "weed/s3api/s3vectors/index_mode.go": 10,
  "weed/s3api/s3vectors/text_query.go": 10,
- "weed/s3api/s3vectors/text_search.go": 10
+ "weed/s3api/s3vectors/text_search.go": 10,
+ "weed/filer/filer_lock_mark.go": 14,
+ "weed/pb/filer_pb/lock_required.go": 12,
+ "weed/s3api/s3api_tables_rows.go": 7,
+ "weed/s3api/s3api_tables_rows_ingest.go": 7,
+ "weed/s3api/s3api_tables_rows_payload.go": 7,
+ "weed/s3api/s3tables/catalog_mutation.go": 20,
+ "weed/s3api/s3tables/handler_ingest_fence.go": 20,
+ "weed/s3api/s3tables/handler_rows.go": 20,
+ "weed/s3api/s3tables/iceberg_schema.go": 20,
+ "weed/s3api/s3tables/ingest_fence.go": 20,
+ "weed/s3api/s3tables/ingest_state.go": 20,
+ "weed/s3api/s3tables/rowchannel/": 20,
+ "weed/s3api/s3tables/rowingest/": 20,
+ "weed/server/filer_grpc_server_lock_write.go": 13,
+ "weed/worker/tasks/iceberg/row_ingest.go": 11,
+ "weed/worker/tasks/iceberg/row_ingest_handler.go": 11,
+ "weed/worker/tasks/iceberg/table_append_writer.go": 11
 }

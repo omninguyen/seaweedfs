@@ -129,6 +129,50 @@ NAME_COLLISIONS = {
     # found at e7431c03 the same way
     ('weed/server/filer_grpc_server.go', '.createEntryInTransaction()',
      'weed/server/filer_grpc_server_rename.go', '.release()'),    # release :=
+    # found at d88462624 the same way, with the callers of the row-ingest
+    # methods (mutate, lookup, discard, flush, write, release) the new files add
+    ('weed/s3api/s3api_tables_rows.go', '.rowsRoute()',
+     'weed/s3api/s3api_object_handlers_copy_cleanup.go', '.release()'),  # release, errCode := limitBucket
+    ('weed/s3api/s3tables/catalog_mutation.go', 'mutateCatalogEntry()',
+     'weed/s3api/s3tables/rowchannel/mutate.go', '.mutate()'),     # parameter mutate
+    ('weed/s3api/s3tables/filer_ops.go', '.deleteDirectoryIfMatches()',
+     'weed/s3api/s3tables/catalog_mutation.go', '.release()'),     # release, err := nameTableLock
+    ('weed/s3api/s3tables/filer_ops.go', '.moveCatalogRecord()',
+     'weed/s3api/s3tables/catalog_mutation.go', '.write()'),       # parameter write
+    ('weed/s3api/s3tables/filer_ops.go', '.mutateCatalogRecord()',
+     'weed/s3api/s3tables/rowchannel/mutate.go', '.mutate()'),     # parameter mutate
+    ('weed/s3api/s3tables/filer_ops.go', '.mutateEntryAsserting()',
+     'weed/s3api/s3tables/rowchannel/mutate.go', '.mutate()'),     # parameter mutate
+    ('weed/s3api/s3tables/filer_ops.go', '.mutateEntryExtended()',
+     'weed/s3api/s3tables/rowchannel/mutate.go', '.mutate()'),     # parameter mutate
+    ('weed/s3api/s3tables/filer_ops.go', '.updateExtendedAttribute()',
+     'weed/s3api/s3tables/rowchannel/mutate.go', '.mutate()'),     # parameter mutate
+    ('weed/s3api/s3tables/rowchannel/blobs.go', '.put()',
+     'weed/worker/tasks/iceberg/row_ingest_handler.go', '.discard()'),  # discard := func
+    ('weed/s3api/s3tables/rowchannel/blobs.go', '.writeFile()',
+     'weed/worker/tasks/iceberg/row_ingest_handler.go', '.discard()'),  # chunks, discard, err :=
+    ('weed/s3api/s3tables/rowchannel/enable.go', 'Enable()',
+     'weed/s3api/s3tables/rowingest/avro_schema.go', '.lookup()'),  # lookup := func
+    ('weed/server/filer_grpc_server_lock_write.go', '.underNamedLock()',
+     'weed/s3api/s3notification/forwarder.go', '.forward()'),      # parameter forward
+    ('weed/worker/tasks/iceberg/operations.go', '.commitWithOptions()',
+     'weed/s3api/s3tables/rowchannel/mutate.go', '.mutate()'),     # parameter mutate
+    ('weed/filer/filechunk_manifest.go', 'MaybeManifestize()',
+     'weed/s3api/s3tables/rowchannel/blobs.go', 'deleteChunks()'),  # parameter deleteChunks
+    ('weed/s3api/iceberg/manifest_repair.go', 'transcodeManifestAvro()',
+     'weed/s3api/s3tables/rowchannel/mutate.go', '.mutate()'),     # parameter mutate
+    ('weed/s3api/s3api_object_versioning.go', '.deleteSpecificObjectVersion()',
+     'weed/s3api/s3tables/rowingest/avro_schema.go', '.lookup()'),  # lookup :=
+    ('weed/s3api/s3api_object_versioning.go', 'lookupVersionsEntryWithRetry()',
+     'weed/s3api/s3tables/rowingest/avro_schema.go', '.lookup()'),  # parameter lookup
+    ('weed/s3api/s3vectors/handlers.go', '.mutateVectorPolicy()',
+     'weed/s3api/s3tables/rowchannel/mutate.go', '.mutate()'),     # parameter mutate
+    ('weed/worker/tasks/iceberg/compact_order.go', 'splitOrderedBin()',
+     'weed/worker/tasks/iceberg/table_append_writer.go', '.flush()'),  # flush := func
+    ('weed/worker/tasks/iceberg/deletion_vector.go', 'buildDeleteHeavyBins()',
+     'weed/worker/tasks/iceberg/table_append_writer.go', '.flush()'),  # flush := func
+    ('weed/worker/tasks/iceberg/row_lineage.go', 'copyFileRows()',
+     'weed/worker/tasks/iceberg/row_ingest.go', '.write()'),       # parameter write
 }
 # Types defined outside the graphed files. graphify pins such a type to the
 # first input file that mentions it, so a reference to it would point at a file
