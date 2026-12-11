@@ -1,0 +1,21 @@
+# PyTorch client for the SeaweedFS Lance Namespace integration test.
+#
+# lance.torch is how a training job reads Lance: the same pylance the LanceDB
+# suite pins, plus torch. torch comes from the CPU index; the default wheel
+# brings several gigabytes of CUDA libraries this test never loads.
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Pinned to the versions this suite was verified against, like the LanceDB
+# client: an upstream release should not change what an old commit reproduces.
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
+    "torch==2.15.0" \
+ && pip install --no-cache-dir \
+    "lance-namespace==0.8.6" \
+    "pylance==10.0.0" \
+    "pyarrow==25.0.1"
+
+COPY pytorch_ops.py /app/
+
+CMD ["python3", "/app/pytorch_ops.py", "--help"]
