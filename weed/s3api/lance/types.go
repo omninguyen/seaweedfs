@@ -141,9 +141,15 @@ type DropTableResponse struct {
 	Properties map[string]string `json:"properties"`
 }
 
+// RenameTableRequest is the spec's new_table_name, plus new_namespace_id when
+// the table also moves to another namespace. NewID is the full destination
+// identifier this catalog took before it followed the spec, kept so a client
+// written against that shape still works.
 type RenameTableRequest struct {
-	ID    []string `json:"id,omitempty"`
-	NewID []string `json:"new_id"`
+	ID             []string `json:"id,omitempty"`
+	NewTableName   string   `json:"new_table_name,omitempty"`
+	NewNamespaceID []string `json:"new_namespace_id,omitempty"`
+	NewID          []string `json:"new_id,omitempty"`
 }
 
 type RenameTableResponse struct{}

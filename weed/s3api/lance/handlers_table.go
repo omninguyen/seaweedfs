@@ -1,6 +1,7 @@
 package lance
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -595,9 +596,14 @@ func (s *Server) handleRenameTable(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, codeInvalidInput, err.Error())
 		return
 	}
-	destBucket, destNS, destName, err := identifier(req.NewID).table()
+	dest, err := req.destination(bucket, ns)
 	if err != nil {
-		writeError(w, r, http.StatusBadRequest, codeInvalidInput, "new_id: "+err.Error())
+		writeError(w, r, http.StatusBadRequest, codeInvalidInput, err.Error())
+		return
+	}
+	destBucket, destNS, destName, err := dest.table()
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, codeInvalidInput, "rename destination: "+err.Error())
 		return
 	}
 	if destBucket != bucket {
@@ -624,6 +630,24 @@ func (s *Server) handleRenameTable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, RenameTableResponse{})
+}
+
+// destination resolves where a rename of the table at bucket/ns goes. Without
+// new_namespace_id the table stays in its namespace, as the spec says. The name
+// itself is checked by the storage layer, as for any other table.
+func (req RenameTableRequest) destination(bucket string, ns []string) (identifier, error) {
+	if req.NewTableName == "" {
+		if len(req.NewID) == 0 {
+			return nil, fmt.Errorf("new_table_name is required")
+		}
+		return identifier(req.NewID), nil
+	}
+	dest := identifier{bucket}
+	dest = append(dest, ns...)
+	if len(req.NewNamespaceID) > 0 {
+		dest = append(identifier{}, req.NewNamespaceID...)
+	}
+	return append(dest, req.NewTableName), nil
 }
 
 // lanceTable is the catalog's record of one Lance table.

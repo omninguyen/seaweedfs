@@ -731,3 +731,48 @@ func TestRegisterOfAnExistingName(t *testing.T) {
 		}
 	})
 }
+
+// A rename carries the spec's new_table_name, and new_namespace_id only when the
+// table also moves. Clients built from the spec (the Spark connector's
+// ALTER TABLE ... RENAME TO among them) send nothing else, so a catalog that
+// reads only a full destination identifier refuses every one of them.
+func TestRenameTableFollowsTheSpec(t *testing.T) {
+	h := newTestHarness(t)
+
+	h.createBucket(t, "analytics", s3tables.FormatLance)
+	h.mustDo(t, http.MethodPost, "/v1/namespace/analytics$sales/create", `{}`, http.StatusOK)
+	h.mustDo(t, http.MethodPost, "/v1/namespace/analytics$archive/create", `{}`, http.StatusOK)
+	h.mustDo(t, http.MethodPost, "/v1/table/analytics$sales$orders/declare", `{}`, http.StatusOK)
+
+	// In place: new_namespace_id left out keeps the table where it is.
+	h.mustDo(t, http.MethodPost, "/v1/table/analytics$sales$orders/rename",
+		`{"new_table_name":"orders_v2"}`, http.StatusOK)
+	h.mustDo(t, http.MethodPost, "/v1/table/analytics$sales$orders/exists", `{}`, http.StatusNotFound)
+	h.mustDo(t, http.MethodPost, "/v1/table/analytics$sales$orders_v2/exists", `{}`, http.StatusOK)
+
+	// Across namespaces: new_namespace_id is a namespace identifier from the
+	// root, so its first part is the table bucket.
+	h.mustDo(t, http.MethodPost, "/v1/table/analytics$sales$orders_v2/rename",
+		`{"new_table_name":"orders_2024","new_namespace_id":["analytics","archive"]}`, http.StatusOK)
+	h.mustDo(t, http.MethodPost, "/v1/table/analytics$sales$orders_v2/exists", `{}`, http.StatusNotFound)
+	h.mustDo(t, http.MethodPost, "/v1/table/analytics$archive$orders_2024/exists", `{}`, http.StatusOK)
+
+	// The full destination identifier this catalog took before still works.
+	h.mustDo(t, http.MethodPost, "/v1/table/analytics$archive$orders_2024/rename",
+		`{"new_id":["analytics","sales","orders"]}`, http.StatusOK)
+	h.mustDo(t, http.MethodPost, "/v1/table/analytics$sales$orders/exists", `{}`, http.StatusOK)
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"no destination", `{}`},
+		{"another bucket", `{"new_table_name":"x","new_namespace_id":["elsewhere","sales"]}`},
+		{"a bucket with no namespace", `{"new_table_name":"x","new_namespace_id":["analytics"]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h.mustDo(t, http.MethodPost, "/v1/table/analytics$sales$orders/rename", tc.body, http.StatusBadRequest)
+			h.mustDo(t, http.MethodPost, "/v1/table/analytics$sales$orders/exists", `{}`, http.StatusOK)
+		})
+	}
+}
