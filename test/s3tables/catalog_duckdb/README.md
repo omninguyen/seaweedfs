@@ -1,9 +1,42 @@
 # DuckDB Iceberg Integration Test
 
-Drives the SeaweedFS Iceberg REST catalog with DuckDB, starting with what
-matters most for a catalog many engines write to: concurrent commits.
+Drives the SeaweedFS Iceberg REST catalog with DuckDB the way S3 Tables users
+do, with pyiceberg on the other side of the same tables. Two tests, one cluster
+each:
 
-## Why concurrency first
+- `TestDuckDBIcebergCatalog` (`duckdb_catalog.py`): connecting, DDL, DML and
+  snapshots, and interop with pyiceberg (A-D below).
+- `TestDuckDBIcebergConcurrency` (`duckdb_concurrency.py`): writers racing on
+  one table (E below).
+
+Both start `weed mini` with the Iceberg catalog, create a table bucket, and put
+a recording proxy in front of the catalog. The clients talk to the proxy, so
+every request is counted by how it authenticated, and every write is seen with
+its requirements and the status it was answered with. A write answered with
+anything but a 2xx, a 409, or a credential refusal (401, 403) fails the test.
+
+## Connecting, DDL, DML, interop
+
+| Step | What it proves |
+| --- | --- |
+| A1 | OAuth2 client credentials: DuckDB gets a token from `/v1/oauth/tokens`, lists, writes and reads |
+| A2 | `ATTACH 'arn:aws:s3tables:…' (ENDPOINT_TYPE s3_tables, ENDPOINT …)`, the form AWS documents: DuckDB signs with SigV4, creates, writes and reads, and OAuth sees the same rows. The harness checks SigV4 requests really arrived |
+| A3 | a wrong OAuth secret is refused with 401 and a wrong SigV4 key with 403, each within seconds, and the refused create leaves no table |
+| B1 | 16 DuckDB types, from DECIMAL and TIMESTAMPTZ to LIST, STRUCT, MAP, UUID and TIME, round-trip through DuckDB and pyiceberg, NULLs included |
+| B2 | ADD, RENAME and DROP COLUMN, then RENAME TO: old rows kept, both engines agree on schema and data |
+| B3 | DROP TABLE removes the table and frees its name; DROP SCHEMA is refused while the schema holds a table, then succeeds |
+| C1 | each INSERT is one append snapshot; CTAS holds exactly its query |
+| C2 | DELETE, UPDATE, and DELETE of updated rows: DuckDB and pyiceberg read the same rows through the delete files |
+| C3 | every snapshot reads back by `AT (VERSION => …)` and `AT (TIMESTAMP => …)`; unknown ones are refused |
+| D1 | pyiceberg writes a table partitioned by identity, day and bucket, renames and adds columns, deletes rows: DuckDB reads every row identically |
+| D2 | DuckDB prunes on each partition transform (fewer files read, per `EXPLAIN ANALYZE`) and returns what pyiceberg does |
+| D3 | DuckDB inserts, deletes and updates in that table: pyiceberg reads the same rows, and the new file sits in the partition the spec gives it |
+
+DuckDB's `AUTHORIZATION_TYPE 'sigv4'` does not work against a custom endpoint:
+it derives the signing service from an AWS host name. The ARN form in A2 is the
+documented one, and the run records the refusal in its SUMMARY line.
+
+## Why concurrency matters
 
 The catalog commits by compare-and-swap. When it loses that race it reloads the
 table and re-applies the client's updates itself, which is safe only when the
@@ -12,12 +45,7 @@ With that requirement a lost race is a clean 409; without it, the retry stacks a
 snapshot built on a stale parent onto the new one. So what DuckDB sends decides
 whether a race is a conflict or a lost update, and this suite records both.
 
-## What it does
-
-`TestDuckDBIcebergConcurrency` starts `weed mini` with the Iceberg catalog,
-creates a table bucket, and puts a recording proxy in front of the catalog. The
-clients talk to the proxy, so every commit is seen with its requirements and the
-status it was answered with. Then it runs `duckdb_iceberg_ops.py` in a container.
+## Concurrent writers
 
 Every writer records a statement in its ledger only after DuckDB reported it
 committed, so the final contents of each table are known exactly.
@@ -64,12 +92,14 @@ Recorded by the proxy, so they show up in the log of every run:
 
     cd test/s3tables/catalog_duckdb
     (cd ../../../weed && go build .)     # the harness runs this binary
-    go test -run TestDuckDBIcebergConcurrency -v -timeout 30m .
+    go test -v -timeout 30m .                                   # both
+    go test -run TestDuckDBIcebergCatalog -v -timeout 30m .     # A-D only
 
 Skipped without Docker, in `-short` mode, and when the client image has no
 iceberg extension. `Dockerfile.client` installs the extensions at build time,
 which needs `extensions.duckdb.org`.
 
 - `DUCKDB_ICEBERG_CLIENT_IMAGE=<image>` uses an image already built. The
-  harness mounts `duckdb_iceberg_ops.py` into it.
-- `DUCKDB_ICEBERG_ONLY=E1,E6` runs only those scenarios.
+  harness mounts the `.py` files of this checkout into it.
+- `DUCKDB_ICEBERG_ONLY=A2,E1` runs only those scenarios, in whichever test has
+  them.

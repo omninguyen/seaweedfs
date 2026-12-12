@@ -1327,7 +1327,7 @@ jobs:
           }
           # A skip here means the client image lost its iceberg extension,
           # which would otherwise pass silently.
-          if grep -q -- "--- SKIP: TestDuckDBIcebergConcurrency" test-output.log; then
+          if grep -q -- "--- SKIP: TestDuckDBIceberg" test-output.log; then
             echo "DuckDB Iceberg tests were skipped"
             exit 1
           fi

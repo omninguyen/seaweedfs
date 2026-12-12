@@ -1,4 +1,4 @@
-# DuckDB client for the SeaweedFS Iceberg REST catalog concurrency test.
+# DuckDB client for the SeaweedFS Iceberg REST catalog integration tests.
 #
 # DuckDB writes Iceberg through its iceberg extension; pyiceberg is the second
 # engine some scenarios race it against, and reads the snapshot lineage back.
@@ -10,13 +10,14 @@ WORKDIR /app
 # and which requirements it sends, is exactly what this test is about.
 RUN pip install --no-cache-dir \
     "duckdb==2.0.1" \
-    "pyiceberg[pyarrow]==0.12.0" \
+    "pyiceberg[pyarrow,pyiceberg-core]==0.12.0" \
+    "pyiceberg-core==0.10.1" \
     "pyarrow==26.0.1"
 
 # Extensions are versioned with DuckDB itself; installing them here keeps the
 # test run off the extension repository.
 RUN python3 -c "import duckdb; c = duckdb.connect(); [c.execute(f'INSTALL {e}') for e in ('httpfs', 'avro', 'iceberg')]"
 
-COPY duckdb_iceberg_ops.py /app/
+COPY duckdb_common.py duckdb_catalog.py duckdb_concurrency.py /app/
 
-CMD ["python3", "/app/duckdb_iceberg_ops.py", "--help"]
+CMD ["python3", "/app/duckdb_catalog.py", "--help"]

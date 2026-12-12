@@ -5,7 +5,8 @@
 // re-applies the client's updates to the new metadata itself. That is only safe
 // when the client's requirements pin the snapshot it built on, so what the
 // client sends decides whether a lost race is a clean 409 or a lost update.
-// duckdb_iceberg_ops.py races real writers; the proxy here records every commit
+// duckdb_concurrency.py races real writers and duckdb_catalog.py covers the
+// rest; the proxy here records every commit
 // on its way through, so a failure says what the client sent and what the
 // catalog answered.
 package duckdb
@@ -40,11 +41,32 @@ const (
 	clientTimeout      = 20 * time.Minute
 )
 
+// TestDuckDBIcebergCatalog runs the A-D scenarios of duckdb_catalog.py: OAuth2
+// and SigV4 connections, DDL, DML with time travel, and pyiceberg on the other
+// side of the same tables.
+func TestDuckDBIcebergCatalog(t *testing.T) {
+	rec, _ := runSuite(t, "duckdb_catalog.py")
+	// A2 is the S3 Tables way in; make sure it really arrived signed.
+	if only := os.Getenv("DUCKDB_ICEBERG_ONLY"); only == "" || strings.Contains(only, "A2") {
+		if rec.schemeCount("duckdb", "sigv4") == 0 {
+			t.Errorf("no DuckDB request reached the catalog signed with SigV4")
+		}
+	}
+}
+
 // TestDuckDBIcebergConcurrency runs the E scenarios: DuckDB writers racing on
 // one table, with pyiceberg where a second engine matters. Every commit must be
-// answered with success or 409 - a lost race is a conflict, never a 400 or a 500 - and
-// the client checks that every committed row, and only those, is in the table.
+// answered with success or 409 - a lost race is a conflict, never a 400 or a
+// 500 - and the client checks that every committed row, and only those, is in
+// the table.
 func TestDuckDBIcebergConcurrency(t *testing.T) {
+	runSuite(t, "duckdb_concurrency.py")
+}
+
+// runSuite starts a cluster with a table bucket, puts the recorder in front of
+// its catalog, and runs one driver against it.
+func runSuite(t *testing.T, script string) (*recorder, string) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("Skipping integration test in short mode")
 	}
@@ -53,7 +75,7 @@ func TestDuckDBIcebergConcurrency(t *testing.T) {
 	}
 
 	env := newEnvironment(t)
-	defer env.cleanup()
+	t.Cleanup(env.cleanup)
 	env.start(t)
 
 	bucket := "duckdb-" + randomSuffix()
@@ -63,8 +85,9 @@ func TestDuckDBIcebergConcurrency(t *testing.T) {
 	// Reported even when the client fails: what was sent and answered is the
 	// first thing a failure here needs.
 	var out string
-	defer func() { rec.report(t, out) }()
-	out = env.runClient(t, clientImage(t), bucket)
+	t.Cleanup(func() { rec.report(t, out) })
+	out = env.runClient(t, clientImage(t), bucket, script)
+	return rec, out
 }
 
 type environment struct {
@@ -253,6 +276,26 @@ type commitRecord struct {
 type recorder struct {
 	mu      sync.Mutex
 	records []commitRecord
+	// schemes counts every request by client and how it authenticated.
+	schemes map[string]map[string]int
+}
+
+func (rec *recorder) schemeCount(client, scheme string) int {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return rec.schemes[client][scheme]
+}
+
+func authScheme(header string) string {
+	switch h := strings.ToLower(header); {
+	case h == "":
+		return "none"
+	case strings.HasPrefix(h, "bearer "):
+		return "bearer"
+	case strings.HasPrefix(h, "aws4-hmac-sha256"):
+		return "sigv4"
+	}
+	return "other"
 }
 
 // startRecorder puts a reverse proxy in front of the catalog. The clients talk
@@ -261,15 +304,19 @@ func (env *environment) startRecorder(t *testing.T) *recorder {
 	t.Helper()
 
 	target, _ := url.Parse(fmt.Sprintf("http://%s:%d", env.bindIP, env.icebergPort))
+	// The Host header is left as the client sent it: SigV4 signs it, and the
+	// catalog checks the signature against what arrives.
 	proxy := httputil.NewSingleHostReverseProxy(target)
-	director := proxy.Director
-	proxy.Director = func(r *http.Request) {
-		director(r)
-		r.Host = target.Host
-	}
 
-	rec := &recorder{}
+	rec := &recorder{schemes: map[string]map[string]int{}}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		client, scheme := clientOf(r.UserAgent()), authScheme(r.Header.Get("Authorization"))
+		rec.mu.Lock()
+		if rec.schemes[client] == nil {
+			rec.schemes[client] = map[string]int{}
+		}
+		rec.schemes[client][scheme]++
+		rec.mu.Unlock()
 		kind := writeKind(r)
 		var body []byte
 		if kind != "" {
@@ -285,7 +332,7 @@ func (env *environment) startRecorder(t *testing.T) *recorder {
 		requirements, updates := commitShape(kind, body)
 		rec.mu.Lock()
 		rec.records = append(rec.records, commitRecord{
-			client:       clientOf(r.UserAgent()),
+			client:       client,
 			kind:         kind,
 			path:         r.URL.Path,
 			status:       sw.status,
@@ -402,8 +449,12 @@ func (rec *recorder) report(t *testing.T, clientOutput string) {
 	}
 	byClient := map[string]*tally{}
 	for _, r := range rec.records {
-		// 204 is how a multi-table commit succeeds.
-		if (r.status < 200 || r.status > 299) && r.status != http.StatusConflict {
+		// 204 is how a multi-table commit succeeds; 401 and 403 are a
+		// credential refused, which A3 asks for.
+		switch {
+		case r.status >= 200 && r.status <= 299, r.status == http.StatusConflict,
+			r.status == http.StatusUnauthorized, r.status == http.StatusForbidden:
+		default:
 			t.Errorf("%s %s by %s was answered %d; a lost race must be a 409 (requirements %v, updates %v)",
 				r.kind, r.path, r.client, r.status, r.requirements, r.updates)
 		}
@@ -442,15 +493,15 @@ func (rec *recorder) report(t *testing.T, clientOutput string) {
 			reqs = append(reqs, fmt.Sprintf("%s in %d", req, n))
 		}
 		sort.Strings(reqs)
-		t.Logf("%s: %d table commits, %d multi-table commits, answers %v; requirements sent: %s",
-			name, c.commits, c.transactions, c.statuses, strings.Join(reqs, ", "))
+		t.Logf("%s: %d table commits, %d multi-table commits, answers %v; requirements sent: %s; requests by auth: %v",
+			name, c.commits, c.transactions, c.statuses, strings.Join(reqs, ", "), rec.schemes[name])
 	}
 
 	if duck := byClient["duckdb"]; duck != nil {
 		surfaced := surfacedConflicts(clientOutput)
 		conflicts := duck.statuses[http.StatusConflict]
 		switch {
-		case surfaced < 0:
+		case surfaced < 0, conflicts == 0:
 		case conflicts > surfaced:
 			t.Logf("DuckDB retried %d of its %d conflicts itself and surfaced %d to the user", conflicts-surfaced, conflicts, surfaced)
 		default:
@@ -499,31 +550,34 @@ func clientImage(t *testing.T) string {
 	return defaultClientImage
 }
 
-func (env *environment) runClient(t *testing.T, image, bucket string) string {
+func (env *environment) runClient(t *testing.T, image, bucket, script string) string {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), clientTimeout)
 	defer cancel()
 
-	// The script is mounted over the image's copy, so a prebuilt image always
-	// runs the script of this checkout.
-	script, err := filepath.Abs("duckdb_iceberg_ops.py")
-	if err != nil {
-		t.Fatalf("locate duckdb_iceberg_ops.py: %v", err)
-	}
 	args := []string{"run", "--rm",
 		"--add-host", "host.docker.internal:host-gateway",
-		"-v", script + ":/app/duckdb_iceberg_ops.py:ro",
 		"-e", "AWS_REGION=us-east-1",
-		image,
-		"python3", "/app/duckdb_iceberg_ops.py",
+	}
+	// The scripts are mounted over the image's copies, so a prebuilt image
+	// always runs the scripts of this checkout.
+	for _, file := range []string{"duckdb_common.py", "duckdb_catalog.py", "duckdb_concurrency.py"} {
+		path, err := filepath.Abs(file)
+		if err != nil {
+			t.Fatalf("locate %s: %v", file, err)
+		}
+		args = append(args, "-v", path+":/app/"+file+":ro")
+	}
+	args = append(args, image,
+		"python3", "/app/"+script,
 		// Through the recorder, not straight to the catalog.
 		"--catalog-url", fmt.Sprintf("http://host.docker.internal:%d", env.proxyPort),
 		"--s3-endpoint", fmt.Sprintf("host.docker.internal:%d", env.s3Port),
 		"--bucket", bucket,
 		"--access-key", env.accessKey,
 		"--secret-key", env.secretKey,
-	}
+	)
 	if only := os.Getenv("DUCKDB_ICEBERG_ONLY"); only != "" {
 		args = append(args, "--only", only)
 	}
