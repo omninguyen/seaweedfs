@@ -217,7 +217,11 @@ PQ giảm kích thước index khoảng 30 lần, nhưng không giảm dữ li�
     - `AdminCluster::observe` lưu danh sách này. Không giữ danh sách cũ khi admin gửi rỗng: danh sách cũ có thể thiếu một engine cũ vừa đăng ký.
     - Worker nạp TLS client bằng `grpc_client_tls("grpc.client", "grpc.vector")`, cùng section `[grpc.vector]` mà `weed-vector` dùng, để chạy được với mTLS.
   - Danh sách rỗng, hoặc có engine không báo `SERVING`: không build PQ. Bảng chưa có index thì build IVF_FLAT, bảng đã có index thì giữ nguyên. Job ghi tên các engine thiếu capability vào summary. Lần này không ghi vào `pq_state`.
-  - Còn hở: một engine cũ đăng ký sau lần kiểm tra (hạ cấp engine). Muốn hạ cấp engine thì phải đặt `index_type = flat` và chờ các bảng chuyển xong trước. Điều này được ghi vào mô tả trường `index_type`.
+  - Còn hở: một engine cũ đăng ký sau lần kiểm tra (hạ cấp engine). Quy trình hạ cấp engine, ghi vào mô tả trường `index_type` và README:
+    1. Đặt `index_type = flat` và chờ mọi bảng chuyển về IVF_FLAT.
+    2. Chờ thêm ít nhất `queryPageLease` (5 phút, `weed/s3api/s3vectors/query.go`) sau lần chuyển cuối. Chuyển đổi không làm mất hiệu lực token trang đã cấp: trang sau gửi lại phiên bản và lease cũ (`handlers.go`), nên engine nhận nó sẽ đọc phiên bản còn index PQ. Lease được đặt ở trang đầu và không được gia hạn, nên sau 5 phút mọi token trên phiên bản PQ đều hết hạn, và engine trả lỗi lease hết hạn thay vì khoảng cách nén.
+    3. Sau đó mới hạ cấp engine.
+  - Job chuyển đổi ghi thời điểm commit vào `output_values`, để người vận hành biết lúc nào bước 2 xong.
 - **Nâng cấp cuốn chiếu `weed-worker`**: các trường mới của form đi kèm `descriptor_version: 2` (hiện là 1 trong `VectorIndexHandler::descriptor`). Admin chỉ giữ descriptor đang lưu khi nó có `DescriptorVersion` lớn hơn bản gửi tới (`config_store.go`), nên nếu giữ 1, một worker cũ đăng ký lại sẽ ghi đè và làm mất các trường mới trên Admin UI. Trong lúc nâng cấp, worker cũ có thể vẫn build IVF_FLAT cho bảng mà chính sách chọn PQ; detection trên worker mới sẽ chuyển đổi bảng đó sau.
 - **Worker cũ còn sót, bảng đã PQ**: vẫn thêm delta được, vì Lance dùng lại bảng mã. `retrain_due` cũ trả `false` nên bảng không được train lại cho tới khi nâng cấp xong.
 - **Rollback**: đặt lại `index_type = flat`, bước phát hiện sẽ chuyển từng bảng một tên về IVF_FLAT. Fragment gốc chưa từng bị đổi, nên không cần migration. Bảng có nhiều tên index không đi qua bước này (xem "Không xung đột với Enterprise").
