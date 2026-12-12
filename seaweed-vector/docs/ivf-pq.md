@@ -101,7 +101,7 @@ Năm điều của DEV_PLAN giữ nguyên với IVF_PQ. Thiết kế này thêm 
   - `pq_sub_vector_dim` có sàn và trần như các trường số khác của worker (`*_FLOOR` / `*_CEILING` rồi `clamp`, xem `compact.rs`): 2 và 16.
 - **Bits**: cố định 8, tức 256 từ mã mỗi đoạn.
 - **Cỡ bảng tối thiểu**: 65.536 dòng, bằng cỡ mẫu Lance dùng để train bảng mã. Bảng chưa đạt 65.536 dòng không lên PQ dù chính sách là `pq` (xem ngưỡng có trễ ở trên).
-  - Lance cần tối thiểu 2^8 = 256 vector train được, nếu không thì trả lỗi "Not enough rows to train PQ" (`pq/builder.rs`). Với cosine, vector 0 thành NaN và bị loại trước khi train (`vector/builder.rs` gọi `filter_finite_training_data`), mà gateway không chặn vector 0. Vì vậy số dòng không đủ để biết chắc. Build PQ gặp đúng lỗi này thì ghi `pq_state` lý do `untrainable` kèm số dòng, rồi trong cùng lần chạy build IVF_FLAT nếu bảng dưới `flat_fallback_max_mb` (xem "Trạng thái PQ của bảng" trong Chịu lỗi). Detection không đề xuất lại PQ cho bảng đó tới khi số dòng gấp đôi hoặc hết thời gian chờ, nên không có vòng build lại vô hạn.
+  - Lance cần tối thiểu 2^8 = 256 vector train được, nếu không thì trả lỗi "Not enough rows to train PQ" (`pq/builder.rs`). Với cosine, vector 0 thành NaN và bị loại trước khi train (`vector/builder.rs` gọi `filter_finite_training_data`), mà gateway không chặn vector 0. Vì vậy số dòng không đủ để biết chắc. Build PQ gặp đúng lỗi này thì ghi `pq_state` lý do `untrainable` kèm số dòng, rồi build IVF_FLAT ngay trong lần chạy đó (xem "Trạng thái PQ của bảng" trong Chịu lỗi). Đây là trường hợp chưa đủ dữ liệu để train, giống bảng dưới 65.536 dòng, chứ không phải lỗi hạ tầng. Detection không đề xuất lại PQ cho bảng đó tới khi số dòng gấp đôi, nên không có vòng build lại vô hạn.
 - **Probes**: giữ `probes_for` cho tới khi phase 0 cho thấy nên khác. Mỗi lần dò rẻ hơn nên có thể tăng `min`.
 
 | Số chiều | `d` | `num_sub_vectors` (byte mỗi vector) | Tỉ lệ nén |
@@ -143,7 +143,7 @@ Vẫn là job `lance_vector_index` trong `weed-worker`. Không có job mới.
 - **Purge**: nhánh purge của `lance_cleanup_versions` (`jobs/purge.rs`) chạy `compact_files` rồi gọi thẳng `optimize_indices(&OptimizeOptions::retrain())`. Với IVF_PQ, Lance build segment mới giữ loại PQ 8 bit và số partition cũ (`build_fresh_vector_segment` → `fresh_vector_segment_params`) và train lại bảng mã, nên khi còn dưới 256 vector train được thì purge thất bại mãi.
   - Purge chạy trong `lance_cleanup_versions`, chỉ có `retain_hours` và `min_versions_to_keep`, không có chính sách của `lance_vector_index`. Vì vậy purge không gọi `choose_params`; nó đọc loại index, metric và `num_sub_vectors` từ chính index đang có, như `lance_optimize_indices`.
   - Đang là IVF_FLAT: giữ nguyên hành vi hiện tại.
-  - Đang là IVF_PQ và số dòng còn lại ≥ 32.768 (ngưỡng dưới): build lại IVF_PQ qua `build_with_params(replace = true)`, giữ `num_sub_vectors` cũ, số partition theo `partitions_for(rows)`. Gặp "Not enough rows to train PQ" thì hạ về IVF_FLAT. Purge không có `flat_fallback_max_mb`; bảng ≥ 32.768 dòng mà không đủ 256 vector train được thì gần như toàn vector 0.
+  - Đang là IVF_PQ và số dòng còn lại ≥ 32.768 (ngưỡng dưới): build lại IVF_PQ qua `build_with_params(replace = true)`, giữ `num_sub_vectors` cũ, số partition theo `partitions_for(rows)`. Gặp "Not enough rows to train PQ" thì hạ về IVF_FLAT, như lần build đầu.
   - Đang là IVF_PQ và 0 < số dòng < 32.768: hạ về IVF_FLAT.
   - Không còn dòng nào: bỏ index. `drop_index` commit một `CreateIndex` không có `new_indices`, nên bước kiểm tra trùng tên của Lance không bảo vệ nó. Nó bỏ segment theo UUID mà nó đã đọc, nên một segment build xong đồng thời vẫn còn lại; segment đó phủ fragment có thật nên vẫn đúng.
   - Khi bảng lớn lại, detection chuyển về PQ theo chính sách. Bảng có nhiều tên index giữ nguyên hành vi purge hiện tại: purge không build lại qua `vector_idx` trên bảng đó, vì như vậy sẽ trộn tên.
@@ -216,7 +216,7 @@ PQ giảm kích thước index khoảng 30 lần, nhưng không giảm dữ li�
     - `ClusterContext` thêm `repeated string vector_grpc_addresses = 7`, admin điền trong `plugin_api.go` giống `s3_grpc_addresses`.
     - `AdminCluster::observe` lưu danh sách này. Không giữ danh sách cũ khi admin gửi rỗng: danh sách cũ có thể thiếu một engine cũ vừa đăng ký.
     - Worker nạp TLS client bằng `grpc_client_tls("grpc.client", "grpc.vector")`, cùng section `[grpc.vector]` mà `weed-vector` dùng, để chạy được với mTLS.
-  - Danh sách rỗng, hoặc có engine không báo `SERVING`: không build PQ. Bảng chưa có index thì build IVF_FLAT nếu dưới `flat_fallback_max_mb`, bảng đã có index thì giữ nguyên. Job ghi tên các engine thiếu capability vào summary. Lần này không ghi vào `pq_state`.
+  - Danh sách rỗng, hoặc có engine không báo `SERVING`: không build PQ. Bảng chưa có index thì chưa build gì, bảng đã có index thì giữ nguyên: cụm chưa sẵn sàng không phải lý do đổi loại index mà chính sách đã chọn, và nâng cấp engine trước worker là thứ tự đã ghi trong README. Job ghi tên các engine thiếu capability vào summary. Lần này không ghi vào `pq_state`.
   - Còn hở: một engine cũ đăng ký sau lần kiểm tra (hạ cấp engine). Quy trình hạ cấp engine, ghi vào mô tả trường `index_type` và README:
     1. Đặt `index_type = flat` và chờ mọi bảng chuyển về IVF_FLAT.
     2. Chờ thêm ít nhất `queryPageLease` (5 phút, `weed/s3api/s3vectors/query.go`) sau lần chuyển cuối. Chuyển đổi không làm mất hiệu lực token trang đã cấp: trang sau gửi lại phiên bản và lease cũ (`handlers.go`), nên engine nhận nó sẽ đọc phiên bản còn index PQ. Lease được đặt ở trang đầu và không được gia hạn, nên sau 5 phút mọi token trên phiên bản PQ đều hết hạn, và engine trả lỗi lease hết hạn thay vì khoảng cách nén.
@@ -260,20 +260,21 @@ Lỗi ở engine:
 
 **Trạng thái PQ của bảng.** Nếu không ghi lại các lần thất bại, một bảng mà build PQ luôn vượt timeout, luôn bị xung đột, hoặc không train được sẽ được đề xuất lại mãi, mỗi lần để lại một bộ file mồ côi.
 
-- **Một khóa duy nhất.** `seaweedfs.vector_index.pq_state` trong config của bảng Lance (`update_config`, giống `seaweedfs.sort.text_fields_checked` của job sort) giữ: số lần thử, số lần lỗi tạm thời liên tiếp, thời điểm thử cuối, UUID của lần build đang thử, dấu cấu hình của lần thử (`pq_sub_vector_dim`, timeout), lý do chặn (`attempts` hoặc `untrainable`) kèm số dòng lúc chặn, và số lần đã bị chặn.
+- **Một khóa duy nhất.** `seaweedfs.vector_index.pq_state` trong config của bảng Lance (`update_config`, giống `seaweedfs.sort.text_fields_checked` của job sort) giữ: số lần thử, số lần lỗi tạm thời liên tiếp, thời điểm thử cuối, UUID của lần build đang thử, dấu cấu hình của lần thử (`pq_sub_vector_dim`, timeout), lý do chặn (`attempts`, `invalid` hoặc `untrainable`) kèm số dòng lúc chặn, và số lần đã bị chặn.
 - **Đếm lần thử, không đếm lần lỗi.** Worker quá hạn có thể không kịp ghi gì, nên trước mỗi lần build PQ, job tăng số lần thử và ghi UUID của lần build trong cùng một commit. Commit PQ thành công thì xóa khóa.
 - **Lỗi tạm thời được hoàn lại, có giới hạn.** Job tự kết thúc với lỗi đọc hoặc ghi từ filer hay volume server (lỗi I/O của `object_store`, không phải xung đột, hết hạn hay OOM) thì giảm lại số lần thử trước khi báo lỗi, và tăng số lần lỗi tạm thời liên tiếp. Quá `pq_max_attempts` lần liên tiếp thì không hoàn nữa, để một volume hỏng lâu không làm bảng build lại mãi. Worker bị evict hay bị giết thì không kịp hoàn, nên vẫn tính.
 - **Xung đột cũng được tính.** `RetryableCommitConflict` do `lance_optimize_indices` hoặc `lance_compact` chen ngang lặp lại mỗi lần trên một bảng ghi liên tục; không tính nó thì bảng đó chiếm slot `max_execution_concurrency: 1` mãi. Chỉ hai trường hợp không tính: job dừng vì bảng đã đúng loại, và engine thiếu capability (khi đó job không build PQ).
-- **Không train được thì chặn ngay.** Lỗi "Not enough rows to train PQ" ghi lý do `untrainable` với số dòng lúc đó.
+- **Không train được thì chặn ngay và dùng IVF_FLAT.** Lỗi "Not enough rows to train PQ" ghi lý do `untrainable` với số dòng lúc đó, và job build IVF_FLAT trong cùng lần chạy. Đây là trường hợp duy nhất job tự chọn IVF_FLAT khi chính sách là PQ, vì đó là tính chất của dữ liệu chứ không phải lỗi.
+- **Lỗi vĩnh viễn thì chặn tới khi đổi cấu hình.** Lance từ chối tham số (`InvalidInput`, ví dụ tham số PQ không hợp lệ với bảng) thì ghi lý do `invalid`. Thử lại theo thời gian không giúp gì, nên chỉ thử lại khi dấu cấu hình đổi. Milvus làm tương tự: lỗi không thể tự hết thì đánh dấu index `Failed` và ngừng giao lại.
 - **Chỉ chặn việc lên PQ.** `pq_state` chỉ được xét khi bảng chưa có index hoặc đang là IVF_FLAT. Bảng đã là IVF_PQ thì bỏ qua `pq_state` và dọn nó. Nhờ vậy, nếu worker chết giữa commit `CreateIndex` thành công và commit xóa khóa, chu kỳ sau không phá index IVF_PQ vừa build.
-- **Khi bị chặn, chỉ hạ về IVF_FLAT nếu bảng đủ nhỏ.** Đạt `pq_max_attempts` (mặc định 3), hoặc đang `untrainable`, thì `choose_params` không chọn PQ:
+- **Build lỗi thì không đổi loại index.** Đạt `pq_max_attempts` (mặc định 3) hoặc bị chặn với lý do `invalid` thì `choose_params` không chọn PQ, nhưng cũng không chọn loại khác thay:
   - Bảng đã là IVF_FLAT: giữ nguyên, không build lại.
-  - Bảng chưa có index và kích thước vector (số dòng × số chiều × 4 byte) ≤ `flat_fallback_max_mb` (mặc định bằng `pq_min_vector_mb`, tức 1024): build IVF_FLAT.
-  - Bảng chưa có index và lớn hơn trần đó: không build gì. Bảng tiếp tục được quét chính xác như mọi bảng chưa có index hôm nay, và detection báo bảng bị chặn kèm lý do để admin cảnh báo. IVF_FLAT của bảng lớn nhân đôi dung lượng lưu trữ (bảng 10M × 768 thêm khoảng 30,8 GB), mà người vận hành thường chọn PQ chính vì không có chỗ đó. Ai muốn hạ về IVF_FLAT với mọi cỡ bảng thì nâng `flat_fallback_max_mb`.
-  - Cache index của engine có giới hạn (`CacheSizes::detect`), nên IVF_FLAT lớn không làm engine hết bộ nhớ, chỉ làm trượt cache nhiều hơn.
+  - Bảng chưa có index: chưa build gì. Bảng tiếp tục được quét chính xác như mọi bảng chưa có index hôm nay, và detection báo bảng bị chặn kèm lý do để admin cảnh báo.
+  - Người vận hành xử lý: nâng timeout, thêm RAM hoặc đĩa tạm cho worker, hoặc đặt `index_type = flat` nếu muốn IVF_FLAT. Đổi cấu hình thì thử lại ngay.
+  - Lý do: không hệ thống nào trong số đã tham khảo tự đổi sang loại index khác khi build lỗi. Milvus đánh dấu index `Failed` (lỗi tạm thời thì `Retry`); job train IVF/PQ của OpenSearch lỗi thì model ở trạng thái failed; loại index của pgvector và Elasticsearch cố định trong DDL hoặc mapping. Đổi loại tự động chỉ đi theo kích thước dữ liệu và chỉ đi lên: Weaviate chuyển flat sang HNSW khi đủ object và không quay lại, và chỉ nén khi đủ dữ liệu train. Tự hạ về IVF_FLAT cũng có thể nhân đôi dung lượng lưu trữ (bảng 10M × 768 thêm khoảng 30,8 GB), mà người vận hành thường chọn PQ chính vì không có chỗ đó.
 - **Ghi khóa có thể xung đột.** Hai `UpdateConfig` sửa cùng một khóa trả `IncompatibleTransaction` và Lance không tự thử lại (`check_update_config_txn`). Tăng số lần thử thất bại thì lần đó không build PQ và job báo lý do. Xóa khóa thất bại thì vô hại, vì bảng đã là IVF_PQ nên khóa bị bỏ qua và được dọn ở lần sau.
-- **Thử lại có backoff.** Lần bị chặn thứ `n` chờ `min(2^(n-1), pq_retry_after_days)` ngày kể từ lần thử cuối (1, 2, 4, rồi 7 ngày với mặc định `pq_retry_after_days = 7`); với `untrainable`, chờ tới khi số dòng gấp đôi số dòng lúc chặn; đổi dấu cấu hình, ví dụ người vận hành nâng timeout, thì thử lại ngay. Hết thời gian chờ thì số lần thử về 0, còn số lần bị chặn giữ lại.
-- **Theo dõi**: số bảng đang bị chặn lên PQ, theo lý do, và số bảng lớn đang không có index vì vượt `flat_fallback_max_mb`, hiện trong kết quả detection để admin thấy.
+- **Thử lại có backoff.** Với lý do `attempts`, lần bị chặn thứ `n` chờ `min(2^(n-1), pq_retry_after_days)` ngày kể từ lần thử cuối (1, 2, 4, rồi 7 ngày với mặc định `pq_retry_after_days = 7`); với `untrainable`, chờ tới khi số dòng gấp đôi số dòng lúc chặn; với `invalid`, chờ đổi cấu hình. Đổi dấu cấu hình, ví dụ người vận hành nâng timeout, thì thử lại ngay. Hết thời gian chờ thì số lần thử về 0, còn số lần bị chặn giữ lại.
+- **Theo dõi**: số bảng đang bị chặn lên PQ theo lý do, và trong đó số bảng chưa có index, hiện trong kết quả detection để admin thấy và cảnh báo.
 
 ### API surface
 
@@ -343,7 +344,7 @@ Bản Enterprise đóng mã nguồn và được bảo trì riêng. Thiết kế
 ### Phase 2 — Job build trong worker (medium)
 
 - `IndexParams`, `choose_params`, `build_with_params` và `pq_settings` mới; `build`, `build_with`, `index_settings` giữ nguyên.
-- Form `lance_vector_index` có `index_type`, `pq_min_vector_mb`, `pq_sub_vector_dim`, `pq_max_attempts`, `pq_retry_after_days`, `flat_fallback_max_mb`, mặc định `flat`, và `descriptor_version: 2`.
+- Form `lance_vector_index` có `index_type`, `pq_min_vector_mb`, `pq_sub_vector_dim`, `pq_max_attempts`, `pq_retry_after_days`, mặc định `flat`, và `descriptor_version: 2`.
 - Kiểm tra capability `ivf_pq` của mọi engine trước khi build hoặc chuyển đổi sang PQ, với danh sách `vector_grpc_addresses` từ admin (thêm field vào `ClusterContext`, admin điền, `AdminCluster` lưu) và TLS `[grpc.vector]`.
 - Điều kiện tiên quyết, làm trước mọi phần khác của phase này: job tự hủy build khi gần hết `execution_timeout` và không commit sau hạn; worker thực thi `CancelRequest` qua `request_id → CancellationToken`, hủy và chờ mọi execution khi stream tới admin đứt, và báo đúng `running_work` trong heartbeat.
 - Lease phiên bản `weed-worker-build-` cho `lance_vector_index` và `lance_optimize_indices`; `oldest_leased` và `reap_expired` nhận tiền tố mới.
@@ -353,7 +354,7 @@ Bản Enterprise đóng mã nguồn và được bảo trì riêng. Thiết kế
 - Detection chuyển đổi hai chiều. `retrain_due` và `optimize(retrain)` cho IVF_PQ. Kết quả job có loại index.
 - Unit test theo mẫu các job khác:
   - `choose_params` với số chiều 384, 100, 97, 388 và 1028, `pq_sub_vector_dim` ở sàn và trần, và bảng dưới 65.536 dòng.
-  - Build PQ gặp "Not enough rows to train PQ" (bảng cosine nhiều vector 0) thì ghi `pq_state` `untrainable`, build IVF_FLAT nếu dưới `flat_fallback_max_mb`, và chu kỳ detection sau không đề xuất lại PQ.
+  - Build PQ gặp "Not enough rows to train PQ" (bảng cosine nhiều vector 0) thì ghi `pq_state` `untrainable`, build IVF_FLAT, và chu kỳ detection sau không đề xuất lại PQ.
   - Ngưỡng có trễ: bảng nằm giữa ngưỡng trên và ngưỡng dưới giữ loại đang có.
   - Cụm có filer group khác rỗng và cụm mTLS: kiểm tra capability thấy đúng các engine.
   - Purge trên bảng PQ còn dưới 256 dòng sống chuyển bảng về IVF_FLAT thay vì thất bại.
@@ -364,7 +365,7 @@ Bản Enterprise đóng mã nguồn và được bảo trì riêng. Thiết kế
   - Execution dừng khi bảng đã đúng loại, chuyển đổi khi khác loại, và dừng với lý do khi có nhiều tên.
   - Có một engine thiếu capability thì không build PQ, và không ghi vào `pq_state`.
   - `pq_state`: tăng trước build, xóa khi thành công, xung đột commit cũng được tính, lỗi I/O tạm thời được hoàn tới giới hạn; đạt `pq_max_attempts` thì `choose_params` không lên PQ; thời gian chờ tăng 1, 2, 4, 7 ngày; số dòng gấp đôi (với `untrainable`) hoặc đổi cấu hình thì thử lại. Bảng đã là IVF_PQ bỏ qua `pq_state` và dọn nó; lỗi `IncompatibleTransaction` khi ghi `pq_state` thì lần đó không build PQ.
-  - Bị chặn: bảng chưa có index dưới `flat_fallback_max_mb` build IVF_FLAT, trên trần thì không build gì và detection báo.
+  - Bị chặn vì `attempts` hoặc `invalid`: bảng chưa có index không được build gì, bảng IVF_FLAT giữ nguyên, detection báo; `invalid` chỉ thử lại khi đổi cấu hình. Engine thiếu capability: bảng chưa có index không được build IVF_FLAT thay.
   - Cleanup với `retain_hours = 0` chạy giữa lúc build không hủy build; `CancelRequest` và stream đứt dừng build và trả slot; UUID mồ côi trong `pq_state` được xóa ở lần chạy sau.
 - Exit: một cụm mới với `index_type = pq` tự build IVF_PQ cho bảng 100k vector. Các test bảng nhỏ vẫn chính xác. Không đổi giao diện trong bảng ở "Không xung đột với Enterprise".
 
@@ -378,8 +379,9 @@ Bản Enterprise đóng mã nguồn và được bảo trì riêng. Thiết kế
 ## Rủi ro
 
 - **Refine đọc ngẫu nhiên trên volume server.** Khi cache trượt, độ trễ p99 tăng. Trần `C` theo byte và `refine_max_bytes` giới hạn số byte đọc; `ReadCache` khó giúp vì key theo range chính xác, phase 3 đo.
-- **Bảng ghi liên tục khó lên PQ.** Compaction của SeaweedFS không dùng chế độ hoãn remap index của Lance, nên một lần `compact_files` viết lại fragment mà build PQ đang phủ làm commit PQ thất bại (`Rewrite` đối với `CreateIndex` trong `conflict_resolver.rs`); `lance_optimize_indices` cũng vậy. Vì xung đột được tính vào `pq_state`, bảng đó bị chặn lên PQ sau N lần (chỉ hạ về IVF_FLAT nếu dưới `flat_fallback_max_mb`) và thử lại sau thời gian chờ, thay vì chiếm slot `max_execution_concurrency: 1` mãi.
+- **Bảng ghi liên tục khó lên PQ.** Compaction của SeaweedFS không dùng chế độ hoãn remap index của Lance, nên một lần `compact_files` viết lại fragment mà build PQ đang phủ làm commit PQ thất bại (`Rewrite` đối với `CreateIndex` trong `conflict_resolver.rs`); `lance_optimize_indices` cũng vậy. Vì xung đột được tính vào `pq_state`, bảng đó bị chặn lên PQ sau N lần, giữ loại đang có, và thử lại sau thời gian chờ, thay vì chiếm slot `max_execution_concurrency: 1` mãi.
 - **Bảng mã lệch theo dữ liệu.** Giữa hai lần train lại, dòng mới được mã hóa bằng bảng mã cũ. Quá khoảng 4,2M dòng thì không còn train lại (giới hạn 2.048 partition). Refine bù một phần recall; train lại theo số dòng đã train để dành cho sau.
+- **Bảng lớn chưa có index khi bị chặn.** Mỗi truy vấn trên bảng đó quét chính xác toàn bộ vector gốc (bảng 10M × 768 là khoảng 30,7 GB). LanceDB Cloud chặn trường hợp này bằng giới hạn brute-force, từ chối truy vấn trên bảng lớn thay vì chạy; engine của SeaweedFS chưa có giới hạn đó. Thiết kế này chỉ báo bảng bị chặn cho admin; giới hạn quét chính xác là một thay đổi riêng.
 - **Lệch phiên bản.** Engine cũ gặp bảng PQ sẽ trả khoảng cách nén. Worker kiểm tra capability trước khi build PQ; phần còn hở là hạ cấp engine sau khi bảng đã PQ (xem Tương thích phiên bản).
 - **Thời gian build.** Train bảng mã và mã hóa mọi vector có thể vượt timeout 3600 giây với bảng lớn. Phase 0 đo; nếu cần, nâng timeout riêng cho PQ. Bảng nào vẫn thất bại thì bị chặn lên PQ với thời gian chờ tăng dần (xem Chịu lỗi), nên không lặp mãi.
 - **Code dùng chung đổi hành vi.** Enterprise dùng chung `query`; refine sẽ bật trên bảng IVF_PQ với mọi caller. Signature không đổi, và thay đổi được ghi trong mô tả PR.
