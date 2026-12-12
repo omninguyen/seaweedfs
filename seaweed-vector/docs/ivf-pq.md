@@ -179,6 +179,42 @@ PQ giảm kích thước index khoảng 30 lần, nhưng không giảm dữ li�
 - **Worker cũ còn sót, bảng đã PQ**: vẫn thêm delta được, vì Lance dùng lại bảng mã. `retrain_due` cũ trả `false` nên bảng không được train lại cho tới khi nâng cấp xong.
 - **Rollback**: đặt lại `index_type = flat`, bước phát hiện sẽ chuyển từng bảng một tên về IVF_FLAT. Fragment gốc chưa từng bị đổi, nên không cần migration. Bảng chia shard không đi qua bước này; rollback của chúng là chuyển đổi theo shard của phase 4, và build PQ chia shard chỉ được bật khi đường đó đã có.
 
+### Chịu lỗi
+
+Bốn nguyên tắc giữ cho mọi lỗi kết thúc ở "chậm hơn" hoặc "thử lại", không bao giờ ở "sai":
+
+1. **Vector gốc là nguồn dữ liệu chuẩn, index chỉ là bản dẫn xuất.** Không bước nào sửa fragment gốc. Mất index thì truy vấn chậm đi, dữ liệu không mất, và index luôn dựng lại được.
+2. **Mỗi thay đổi index là một commit Lance nguyên tử.** Trước commit không ai thấy index mới; sau commit mọi request mới thấy nó. Engine không bao giờ đọc một index đang build dở.
+3. **Tail luôn được quét chính xác**, nên recall không về 0 khi index cũ hoặc thiếu.
+4. **Refine luôn trả khoảng cách thật** (điều 6 của hợp đồng). Lỗi về chất lượng chỉ làm giảm recall.
+
+Lỗi ở worker:
+
+| Tình huống | Hệ quả | Cơ chế |
+| --- | --- | --- |
+| Worker chết hoặc mất kết nối giữa lúc build | Bảng giữ index cũ | Chưa commit thì chưa có gì thay đổi. Lần detection sau đề xuất lại. |
+| Build vượt timeout 3600 giây | Như trên | Admin hủy lần chạy. Job không đặt `retry_limit`, nên chờ detection sau. |
+| File index build dở | Tốn chỗ tạm thời | `lance_cleanup_versions` chạy với `delete_unverified: false`, nên Lance chỉ xóa file không manifest nào tham chiếu khi file cũ hơn 7 ngày. |
+| Hai job ghi `vector_idx` cùng lúc | Commit sau thất bại | `RetryableCommitConflict` (xem "Ai build, và khi nào"). |
+| Build PQ thất bại lặp lại | Bảng hạ về IVF_FLAT | Xem bên dưới. |
+
+Lỗi ở engine:
+
+| Tình huống | Hệ quả | Cơ chế |
+| --- | --- | --- |
+| Volume server lỗi khi đọc vector gốc để refine | Request lỗi | `direct_read.rs` thử mọi vị trí của volume theo thứ tự (mặc định timeout 10 giây mỗi vị trí, `VOLUME_READ_TIMEOUT`), rồi tra lại vị trí và thử thêm một lượt. Hiện lỗi này thành `INTERNAL` (HTTP 500). Xem Câu hỏi mở. |
+| Cleanup xóa phiên bản đang đọc | Trang sau dùng tiếp tới khi lease hết; request lẻ nhận lỗi "retry" | Page lease giữ phiên bản. Sau chuyển đổi, phiên bản cũ vẫn đọc được (mặc định giữ 168 giờ, ít nhất 5 phiên bản). |
+| Engine khởi động lại | Vài truy vấn đầu chậm hơn | Không có trạng thái cần khôi phục; `IndexProfile` nạp lại từ file index. |
+| Engine cũ gặp bảng PQ | Khoảng cách nén | Phát hành engine trước worker, mặc định `flat`. |
+
+**Hạ về IVF_FLAT sau N lần build PQ thất bại.** Nếu không có bước này, một bảng mà build PQ luôn vượt timeout sẽ được đề xuất lại mãi, mỗi lần để lại một bộ file mồ côi.
+
+- **Đếm lần thử, không đếm lần lỗi.** Worker bị giết khi timeout không kịp ghi gì, nên trước mỗi lần build PQ, job tăng `seaweedfs.vector_index.pq_attempts` trong config của bảng Lance (`update_config`, giống `seaweedfs.sort.text_fields_checked` của job sort) và ghi kèm thời điểm thử. Commit PQ thành công thì xóa khóa này.
+- **Lỗi không do build không bị tính.** Khi job còn sống để thấy lỗi `RetryableCommitConflict`, hoặc job dừng vì bảng đã đúng loại, nó trả lại lần thử đã đếm.
+- **Quyết định nằm trong `choose_params`.** Khi `pq_attempts ≥ pq_max_attempts` (mặc định 3), hàm trả `IndexParams::Flat`: bảng chưa có index thì build IVF_FLAT, bảng đã có IVF_FLAT thì giữ nguyên. Lý do ghi vào `output_values` và summary của job: "PQ build failed N times; kept IVF_FLAT".
+- **Thử lại sau thời gian chờ.** Sau `pq_retry_after_days` (mặc định 7 ngày, bằng thời gian Lance giữ file mồ côi) kể từ lần thử cuối, bộ đếm hết hiệu lực và PQ được thử lại. Người vận hành nâng timeout hoặc đổi `pq_sub_vector_dim` cũng nên thử lại ngay, nên bộ đếm ghi kèm cấu hình của lần thử và bị bỏ qua khi cấu hình đổi.
+- **Theo dõi**: số bảng đang bị hạ về IVF_FLAT hiện trong kết quả detection để admin thấy.
+
 ### API surface
 
 Không cần tham số mới trong API S3 Vectors; API của AWS cũng không nêu tên thuật toán. Một mục có thể làm sau: chọn loại index riêng cho từng index, lưu trong metadata của cột vector lúc `CreateIndex` giống `distance_metric`. Đó sẽ là phần mở rộng riêng của SeaweedFS.
@@ -223,13 +259,14 @@ Các yêu cầu của DEV_PLAN giữ nguyên. Bên dưới là phần PQ chạm 
 ### Phase 2 — Job build trong worker (medium)
 
 - `IndexParams`, `choose_params`, `build_with` nhận tham số.
-- Form `lance_vector_index` có `index_type`, `pq_min_vector_mb`, `pq_sub_vector_dim`, mặc định `flat`.
+- Form `lance_vector_index` có `index_type`, `pq_min_vector_mb`, `pq_sub_vector_dim`, `pq_max_attempts`, `pq_retry_after_days`, mặc định `flat`.
 - Detection chuyển đổi hai chiều. `retrain_due` và `optimize(retrain)` cho IVF_PQ. Kết quả job có loại index.
 - Unit test theo mẫu các job khác:
   - `choose_params` với số chiều 384, 100 và 97, và bảng dưới 65.536 dòng.
   - Chuyển FLAT ↔ PQ mà bitmap phạm vi bao phủ vẫn đủ.
   - Train lại PQ giữ `num_sub_vectors`.
   - Execution dừng khi bảng đã đúng loại, chuyển đổi khi khác loại, và dừng với lý do khi có nhiều tên.
+  - `pq_attempts`: tăng trước build, xóa khi thành công, trả lại khi xung đột; đạt `pq_max_attempts` thì `choose_params` trả `Flat`; hết `pq_retry_after_days` hoặc đổi cấu hình thì thử lại PQ.
 - Exit: một cụm mới với `index_type = pq` tự build IVF_PQ cho bảng 100k vector. Các test bảng nhỏ vẫn chính xác.
 
 ### Phase 3 — Kiểm thử tích hợp, docs và gates (small)
@@ -252,7 +289,7 @@ Các yêu cầu của DEV_PLAN giữ nguyên. Bên dưới là phần PQ chạm 
 - **Refine đọc ngẫu nhiên trên volume server.** Khi cache trượt, độ trễ p99 tăng. Trần `C` giới hạn số vector đọc; phase 0 đo tỉ lệ trúng cache.
 - **Bảng mã lệch theo dữ liệu.** Giữa hai lần train lại, dòng mới được mã hóa bằng bảng mã cũ. Quá khoảng 4,2M dòng thì không còn train lại (giới hạn 2.048 partition). Refine bù một phần recall; train lại theo số dòng đã train để dành cho sau.
 - **Lệch phiên bản.** Engine cũ gặp bảng PQ sẽ trả khoảng cách nén. Phát hành engine trước worker, và mặc định `flat`.
-- **Thời gian build.** Train bảng mã và mã hóa mọi vector có thể vượt timeout 3600 giây với bảng lớn. Phase 0 đo; nếu cần, nâng timeout riêng cho PQ.
+- **Thời gian build.** Train bảng mã và mã hóa mọi vector có thể vượt timeout 3600 giây với bảng lớn. Phase 0 đo; nếu cần, nâng timeout riêng cho PQ. Bảng nào vẫn thất bại thì tự hạ về IVF_FLAT (xem Chịu lỗi), nên không lặp mãi.
 - **Dot product.** Lance không train trên phần dư với dot product, nên recall có thể thấp hơn L2 và cosine. Phase 0 có một bộ dữ liệu dot product.
 - **Filter chọn lọc.** Đây là rủi ro của DEV_PLAN và còn nguyên với PQ. Prefilter có thể làm Lance dò thêm partition tới `maximum_nprobes`, và refine nhân thêm số vector gốc phải đọc.
 
@@ -262,7 +299,13 @@ Các yêu cầu của DEV_PLAN giữ nguyên. Bên dưới là phần PQ chạm 
 - `F` và `C` có nên là tham số dòng lệnh của `weed-vector` không? Hiện engine không có cờ nào cho cache; nó tự chia một phần tư bộ nhớ theo tỉ lệ 2:4:1 (`CacheSizes::detect`).
 - Worker có nên kiểm tra phiên bản engine đã đăng ký với master trước khi build PQ không? Thông tin đăng ký hiện có mang phiên bản không?
 - Khi nào cân nhắc đổi mặc định từ `flat` sang `auto`?
+- **Lỗi đọc khi refine.** Refine đọc cùng fragment với quét tail và `return_data`, nên đây không phải loại lỗi mới, chỉ là thêm lần đọc. Tham khảo:
+  - SeaweedFS #12917 thêm hedged read cho chunk trong `weed/util/http`: một vị trí im lặng quá 200 ms (header) hoặc 100 ms (body) thì hỏi thêm vị trí kế, tối đa hai lần, với ngân sách khoảng 10% số lần đọc. Client Rust `sw-client` mà engine dùng chưa có cơ chế này; nó thử từng vị trí với timeout 10 giây.
+  - Qdrant đọc vector gốc để rescore và có `read_fan_out_delay_ms`: gửi thêm request tới replica khác khi request đầu chậm quá ngưỡng.
+  - Milvus giữ replica trong bộ nhớ trên nhiều query node; proxy gặp lỗi thì cập nhật cache và gửi lại tới node khác.
+  - Weaviate rescore PQ bằng vector gốc trên đĩa. Không engine nào trong số trên lặng lẽ trả kết quả chỉ chấm bằng mã PQ khi đọc vector gốc lỗi; Qdrant chỉ bỏ rescore khi request yêu cầu.
+  - Hướng đề xuất: đưa hedged read vào `sw-client` (một PR riêng, có lợi cho mọi lần đọc của engine và worker); đổi lỗi đọc từ volume thành `UNAVAILABLE` (HTTP 503) để client retry có backoff; không trả kết quả chưa refine, và không quét chính xác dự phòng vì cách đó đọc cùng fragment, còn nhiều hơn.
 
 ## Out of scope
 
-HNSW, IVF_SQ và IVF_RQ (Lance 10 đã có, để dành cho thiết kế sau), PQ 4-bit, chọn loại index riêng cho từng index qua API, và tham số recall hoặc refine cho từng request trong API S3 Vectors.
+HNSW, IVF_SQ và IVF_RQ (Lance 10 đã có, để dành cho thiết kế sau), PQ 4-bit, chọn loại index riêng cho từng index qua API, và tham số recall hoặc refine cho từng request trong API S3 Vectors. Độ bền khi ghi (fsync) áp dụng cho mọi lần ghi Lance, không riêng PQ, và được bàn ở một PR khác. Giám sát recall khi đang chạy là nhiệm vụ của monitor ở admin; thiết kế này chỉ xuất các metric `index_queries_total{index_type}` và `refine_vectors_total` để admin dùng.
