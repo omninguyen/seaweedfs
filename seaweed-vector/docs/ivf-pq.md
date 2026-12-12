@@ -87,27 +87,38 @@ Năm điều của DEV_PLAN giữ nguyên với IVF_PQ. Thiết kế này thêm 
 ### Loại index và tham số
 
 - **Người vận hành chọn, mặc định là IVF_FLAT.** Form của `lance_vector_index` có thêm `index_type`: `flat` (mặc định), `pq`, hoặc `auto`. `auto` chọn PQ khi số dòng × số chiều × 4 byte vượt `pq_min_vector_mb` (đề xuất 1024, phase 0 chốt).
-- **Chỉ một job quyết định.** `lance_optimize_indices` giữ nguyên loại và tham số đã ghi trong chính index Lance, đọc lại qua `index_settings`. Nhờ vậy cấu hình không thể lệch giữa hai form.
+- **Chỉ một job quyết định.** `lance_optimize_indices` giữ nguyên loại và tham số đã ghi trong chính index Lance. Nhờ vậy cấu hình không thể lệch giữa hai form.
+  - Loại index và `num_sub_vectors` / `nbits` đọc từ `IndexMetadata.index_details` trong manifest (`VectorIndexDetails`, như `derive_vector_index_type` và `vector_params_from_details` của Lance), không tốn I/O. `index_settings` hiện chỉ đọc `num_partitions`, `index_type`, `metric_type` ở cấp đầu của `index_statistics`; với IVF_PQ, `num_sub_vectors` và `nbits` nằm trong object con `sub_index`. Chỉ khi `index_details` trống mới mở index.
 - **Metric lấy từ bảng**, như hiện nay (`distance_metric` trong metadata của cột vector).
 - **Partitions**: giữ `partitions_for(rows)`.
-- **Sub-vectors**: `num_sub_vectors` = ước lớn nhất của số chiều không vượt `dim / pq_sub_vector_dim`, với `pq_sub_vector_dim` mặc định là 8. Kết quả dưới 4 thì bảng giữ IVF_FLAT, và job ghi lý do.
+- **Sub-vectors**: Lance chia vector thành `num_sub_vectors` đoạn bằng nhau, mỗi đoạn `d = dim / num_sub_vectors` chiều mã hóa thành một byte (`pq/builder.rs`), nên `num_sub_vectors` phải là ước của `dim`. Quy tắc chặn cả hai phía của `d`:
+  - Chỉ xét các ước có `2 ≤ d ≤ 16` và `num_sub_vectors ≥ 4`. `d ≥ 2` giữ tỉ lệ nén ≥ 8 lần (4·d); `d ≤ 16` tránh đoạn quá dài làm sập recall. Quy tắc cũ (ước lớn nhất không vượt `dim / 8`, chỉ chặn `≥ 4`) cho `dim = 388 = 4 × 97` ra 4 đoạn 97 chiều; quy tắc mới ra 97 đoạn 4 chiều.
+  - Trong các ước đó, chọn `d` gần `pq_sub_vector_dim` nhất (mặc định 8); bằng nhau thì chọn `d` lớn hơn, tức nén nhiều hơn.
+  - Không có ước nào thỏa thì bảng giữ IVF_FLAT, và job ghi lý do.
+  - `pq_sub_vector_dim` có sàn và trần như các trường số khác của worker (`*_FLOOR` / `*_CEILING` rồi `clamp`, xem `compact.rs`): 2 và 16.
 - **Bits**: cố định 8, tức 256 từ mã mỗi đoạn.
 - **Cỡ bảng tối thiểu**: 65.536 dòng, bằng cỡ mẫu Lance dùng để train bảng mã. Bảng nhỏ hơn giữ IVF_FLAT dù chính sách là `pq`.
+  - Lance cần tối thiểu 2^8 = 256 vector train được, nếu không thì trả lỗi "Not enough rows to train PQ" (`pq/builder.rs`). Với cosine, vector 0 thành NaN và bị loại trước khi train (`vector/builder.rs` gọi `filter_finite_training_data`), mà gateway không chặn vector 0. Vì vậy số dòng không đủ để biết chắc: build PQ gặp đúng lỗi này thì build IVF_FLAT ngay trong lần chạy đó, và lần này không tính vào `pq_attempts`.
+  - Build chia shard (phase 4) áp dụng sàn này cho từng shard, không chỉ cho cả bảng.
 - **Probes**: giữ `probes_for` cho tới khi phase 0 cho thấy nên khác. Mỗi lần dò rẻ hơn nên có thể tăng `min`.
 
-| Số chiều | `num_sub_vectors` | Byte mỗi vector trong index | Tỉ lệ nén |
+| Số chiều | `d` | `num_sub_vectors` (byte mỗi vector) | Tỉ lệ nén |
 | --- | --- | --- | --- |
-| 384 | 48 | 48 | 32 lần |
-| 768 | 96 | 96 | 32 lần |
-| 1024 | 128 | 128 | 32 lần |
+| 384 | 8 | 48 | 32 lần |
+| 768 | 8 | 96 | 32 lần |
+| 1024 | 8 | 128 | 32 lần |
 | 100 | 10 | 10 | 40 lần |
-| 97 | 1 (dưới 4) | giữ IVF_FLAT | không nén |
+| 388 (4 × 97) | 4 | 97 | 16 lần |
+| 1028 (4 × 257) | 4 | 257 | 16 lần |
+| 4084 (4 × 1021) | 4 | 1021 | 16 lần |
+| 97 (nguyên tố) | không có | giữ IVF_FLAT | không nén |
 
 ### Ai build, và khi nào
 
 Vẫn là job `lance_vector_index` trong `weed-worker`. Không có job mới.
 
 - **Detection**: giữ điều kiện hiện có cho bảng chưa có index. Thêm một nhánh cho bảng đã có index: nếu loại index đang có khác với loại mà chính sách chọn cho bảng đó, đề xuất một job chuyển đổi. Hiện bước này bỏ qua mọi bảng có `is_indexed`. Bảng có nhiều tên index (build chia shard) không được đề xuất ở đây, giống quy tắc train lại; chuyển đổi cho bảng đó thuộc phase 4.
+  - Nhánh chuyển đổi gọi chính `choose_params` mà execution dùng, bỏ qua bảng không còn dòng nào (`rows == 0`), và không bị chặn bởi `min_rows`: một bảng PQ bị xóa bớt dòng xuống dưới sàn vẫn được chuyển về IVF_FLAT.
 - **Execution**: `choose_params(rows, dim, policy)` trả `IndexParams::Flat { partitions }` hoặc `IndexParams::Pq { partitions, num_sub_vectors, num_bits }`. `build_with` nhận `IndexParams` và gọi `ivf_flat` hoặc `ivf_pq(partitions, 8, num_sub_vectors, metric, 50)`. Build mới dùng `replace = false`, chuyển đổi dùng `replace = true` với cùng tên `vector_idx`.
 - **Execution kiểm tra lại trên phiên bản vừa mở.** Hiện `skip_reason(is_indexed(..))` trong `jobs/vector_index.rs` báo thành công "already indexed" và dừng trước khi build. Điều kiện này đổi thành: dừng chỉ khi bảng đã có index đúng loại mà `choose_params` chọn; khác loại thì build với `replace = true`; nhiều tên thì dừng và ghi lý do. Nhờ vậy một job chuyển đổi đã lỗi thời (bảng đã đổi loại sau detection) không build lại vô ích.
 - **Chuyển đổi là một lần commit.** Trong lúc build, truy vấn vẫn dùng index cũ. Truy vấn đầu tiên sau commit thấy index mới, vì engine mở phiên bản mới nhất mỗi request. File index cũ được `lance_cleanup_versions` dọn khi phiên bản cũ hết hạn, và vẫn tôn trọng page lease.
@@ -127,6 +138,7 @@ Vẫn là job `lance_vector_index` trong `weed-worker`. Không có job mới.
 - **Thêm delta: không đổi.** Lance dùng lại model của segment gần nhất, gồm cả bảng mã PQ. Ngân sách tương đối `min(budget, 10%)` và `MAX_DELTAS` giữ nguyên.
 - **Train lại áp dụng cho IVF_PQ.** `retrain_due` chấp nhận cả hai loại với cùng quy tắc tăng trưởng. `optimize(retrain = true)` build lại qua `build_with`, với số partition cho số dòng hiện tại và giữ `num_sub_vectors` cũ. Không dùng `OptimizeOptions::retrain()` của Lance, vì nó không tính lại số partition, đúng như code hiện tại đã ghi.
 - **Giới hạn 2.048 partition giữ nguyên.** Quá khoảng 4,2M dòng, quy tắc không thể gấp đôi dưới trần 4.096, nên index không được train lại nữa. Với PQ, điều này cũng có nghĩa bảng mã không được train lại khi dữ liệu thay đổi phân bố. Ghi lại ở phần Rủi ro, không giải quyết trong thiết kế này.
+- **Purge**: nhánh purge của `lance_cleanup_versions` (`jobs/purge.rs`) chạy `compact_files` rồi gọi thẳng `optimize_indices(&OptimizeOptions::retrain())`. Với IVF_PQ, Lance build segment mới giữ loại PQ 8 bit và số partition cũ (`build_fresh_vector_segment` → `fresh_vector_segment_params`) và train lại bảng mã, nên khi còn dưới 256 vector train được thì purge thất bại mãi. Thiết kế đổi bước này cho bảng vector: purge build lại qua `choose_params` trên số dòng còn lại và `build_with(replace = true)`. Dưới sàn 65.536 dòng thì purge chuyển bảng về IVF_FLAT; gặp lỗi "Not enough rows to train PQ" cũng vậy. Bảng không còn dòng nào thì bỏ index. Khi bảng lớn lại, detection chuyển về PQ theo chính sách. Với bảng chia shard (phase 4): một shard xuống dưới sàn thì cả bộ shard chuyển về IVF_FLAT qua đường chuyển đổi theo shard, không bao giờ chỉ một shard.
 - **Compaction**: DEV_PLAN đã xác nhận Lance 10 giữ bitmap qua `compact_files` với IVF_FLAT. Phase 0 kiểm lại với IVF_PQ.
 
 ### Đường truy vấn và refine
@@ -139,8 +151,14 @@ Engine bật refine mỗi khi tìm qua index IVF_PQ. Đây là cách giữ đi�
   - Chia trang xếp theo (khoảng cách, key), mà khoảng cách nén hay bằng nhau hơn.
   - Gateway Enterprise gộp top-k từng phần từ nhiều engine, mỗi engine có thể đọc một delta với bảng mã riêng.
   - Không refine thì cả bốn chỗ trên xếp chung các khoảng cách khác thang đo.
-- **Factor có trần.** `k` là số ứng viên engine đã lấy về (`topK + min(topK, 100)`). Mỗi truy vấn đọc ngẫu nhiên `k × factor` vector gốc, với `factor = max(1, min(F, floor(C / k)))`. Đề xuất `F = 2` và `C = 20.000`, phase 0 chốt. `factor = 1` vẫn tính lại khoảng cách chính xác, chỉ không lấy thêm ứng viên.
-- **Profile của index**: mở rộng `default_probes` thành `IndexProfile { partitions, pq }`, lấy từ index đã mở chứ không từ `index_statistics`.
+- **Refine không phụ thuộc `nprobes`.** Hiện `query::scanner` chỉ gọi `default_probes` khi `query.nprobes` là `None`; với `Some(n)` nó chỉ kiểm tra có tên index rồi đặt `Probes { min: n, max: n }`, không mở index. Mà `nprobes` luôn có giá trị ở `QueryVectors` chia trang (`paged_probes`), `QueryTextVectors` chia trang (`text_query.rs`), router Enterprise (`VectorQuery.nprobes`) và cờ `--nprobes` của CLI. Vì vậy `scanner` lấy `IndexProfile` ở cả hai nhánh: `nprobes` chỉ quyết định số partition dò, còn việc có refine hay không luôn theo profile.
+- **Factor có trần.** `k` là số ứng viên engine đã lấy về:
+  - `QueryVectors`: `topK + min(topK, 100)`.
+  - `QueryTextVectors` (hybrid): `window + min(window, 100)` với `window = clamp(4 × topK, 100, 10.000)`, tức 200 tới 10.100.
+  - Mỗi truy vấn đọc ngẫu nhiên `k × factor` vector gốc, với `factor = max(1, min(F, floor(C / k)))`. Đề xuất `F = 2` và `C = 20.000`, phase 0 chốt. `factor = 1` vẫn tính lại khoảng cách chính xác, chỉ không lấy thêm ứng viên.
+  - Khi các kết quả bằng điểm kéo dài, cả hai đường tăng `k` tới `MAX_TIE_FETCH + 1 = 100.001`; khi đó `factor = 1` và refine đọc tới 100.001 vector (khoảng 154 MB với 384 chiều). Sau refine khoảng cách là thật nên bằng điểm chỉ còn ở vector trùng nhau, nhưng phase 0 vẫn đo trường hợp này.
+- **Không dùng `refine(factor > 1)` của Lance.** Dưới prefilter, `ANNIvfSubIndexExec` dừng dò thêm partition khi đã có `query.k` dòng (`late_search` trong `io/exec/knn.rs`), không phải `k × refine_factor`, dù mỗi partition và bước sắp xếp đã lấy `k × refine_factor` (`ivf/v2.rs`, `scanner.rs`). Với filter chọn lọc, số ứng viên thực vì thế có thể chỉ còn `k`. Engine gọi `nearest(k × factor)` cùng `refine(1)`, rồi tự cắt lấy `k` kết quả đầu: số vector đọc vẫn là `k × factor`, nhưng Lance dò partition tới khi đủ `k × factor` ứng viên.
+- **Profile của index**: mở rộng `default_probes` thành `IndexProfile { partitions, pq }`. `pq` đọc từ `index_details` trong manifest, không cần mở index; chỉ khi `index_details` trống mới mở index (`open_vector_index`). `partitions` vẫn lấy từ index đã mở chứ không từ `index_statistics`, và chỉ cần khi `nprobes` là `None`.
   - Cache theo UUID của segment (`Uuid → SegmentProfile { partitions, index_type }`), không theo (bảng, phiên bản). Một bảng bị xóa rồi tạo lại ở cùng vị trí đánh số phiên bản lại từ 1, như ghi chú của `LeaseKey` trong `maintenance.rs` đã nêu, nên key theo phiên bản có thể trả profile cũ. File dưới `_indices/<uuid>/` là write-once (`read_cache.rs::immutable`), nên profile của một UUID không bao giờ cũ.
   - Profile của một phiên bản gộp các segment mà manifest của nó liệt kê (`load_indices`, `default_probes` vốn duyệt theo `index.uuid`). Nếu một segment nào là PQ thì bật refine; refine trên segment FLAT chỉ tốn thêm lần đọc, không làm sai kết quả.
 - **Không đổi**:
@@ -156,6 +174,8 @@ Engine bật refine mỗi khi tìm qua index IVF_PQ. Đây là cách giữ đi�
 | 100 | 200 | 2 | 400 | 614 KB |
 | 1000 (mỗi trang) | 1100 | 2 | 2200 | 3,4 MB |
 | 10000 (mỗi trang) | 10100 | 1 | 10100 | 15,5 MB |
+| hybrid, 10 | 200 | 2 | 400 | 614 KB |
+| hybrid, ≥ 2500 | 10100 | 1 | 10100 | 15,5 MB |
 
 ### Bộ nhớ và I/O
 
@@ -230,7 +250,7 @@ Không cần tham số mới trong API S3 Vectors; API của AWS cũng không n�
 Các yêu cầu của DEV_PLAN giữ nguyên. Bên dưới là phần PQ chạm tới:
 
 - **Mỗi engine tự refine trước khi trả top-k từng phần.** Gateway gộp theo khoảng cách, nên khoảng cách từ mọi engine phải cùng thang đo. Điều này càng quan trọng vì mỗi delta có bảng mã riêng.
-- **Build chia shard** (`build_index_task`): mỗi shard train tâm cụm và bảng mã riêng trên fragment của nó. DEV_PLAN đã chấp nhận điều này cho tâm cụm (*"Each delta is probed on its own centroids"*). Với PQ, refine làm việc gộp vẫn đúng. Phần này thuộc phase 4.
+- **Build chia shard** (`build_index_task`): mỗi shard train tâm cụm và bảng mã riêng trên fragment của nó (`build_filtered_vector_index` lấy mẫu train trong đúng `fragment_filter` của shard). Vì vậy sàn 65.536 dòng áp dụng cho từng shard: số shard của một build PQ là `min(số engine, floor(rows / 65.536))`; dưới 2 thì build không chia shard. Không shard nào được hạ riêng về IVF_FLAT, vì như vậy vi phạm điều 2 của hợp đồng. DEV_PLAN đã chấp nhận điều này cho tâm cụm (*"Each delta is probed on its own centroids"*). Với PQ, refine làm việc gộp vẫn đúng. Phần này thuộc phase 4.
 - **`resident_bytes` nhỏ hơn khoảng 30 lần.** Cách tính W (`W_mem`, `W_scan`) và `--capacity-bytes` không đổi. Mỗi engine sẽ giữ được nhiều segment hơn.
 - **Refine đọc fragment dữ liệu**, cùng cách worker đọc tail: trực tiếp từ filer và volume server. `prewarm_index_segments` chỉ làm nóng index; phase 4 đo xem có cần làm nóng cả vector gốc không.
 - **Chuyển đổi thay UUID của segment**, nên là một placement epoch mới giống một lần gộp. Cơ chế make-before-break hiện có đã xử lý trường hợp này.
@@ -254,7 +274,8 @@ Các yêu cầu của DEV_PLAN giữ nguyên. Bên dưới là phần PQ chạm 
 
 - `IndexProfile` thay cho đếm partition trong `default_probes`, cache theo UUID segment. Test: bảng bị xóa rồi tạo lại ở cùng vị trí với loại index khác không dùng profile cũ.
 - Engine báo capability `weed.vector.capability.ivf_pq` qua gRPC health, cùng chỗ với `METADATA_COLUMNS_CAPABILITY` và `TEXT_FIELDS_CAPABILITY` (`metrics.rs`, `Metrics::set_connected`).
-- Refine có trần trong `query::scanner` khi `profile.pq`.
+- Refine có trần trong `query::scanner` khi `profile.pq`, ở cả nhánh `nprobes = Some(n)` lẫn `None`, theo cách `nearest(k × factor)` + `refine(1)`.
+- Test: `QueryVectors` chia trang, `QueryTextVectors` chia trang và truy vấn có `nprobes` tường minh trên bảng PQ đều trả khoảng cách bằng quét chính xác; filter 1% trên bảng PQ vẫn trả đủ `topK` với recall đạt gate.
 - Metrics `refine_vectors_total` và `index_queries_total{index_type}`.
 - `verify.rs` kiểm tra theo recall với PQ.
 - Test trong `crates/core`:
@@ -271,7 +292,10 @@ Các yêu cầu của DEV_PLAN giữ nguyên. Bên dưới là phần PQ chạm 
 - Kiểm tra capability `ivf_pq` của mọi engine trước khi build hoặc chuyển đổi sang PQ.
 - Detection chuyển đổi hai chiều. `retrain_due` và `optimize(retrain)` cho IVF_PQ. Kết quả job có loại index.
 - Unit test theo mẫu các job khác:
-  - `choose_params` với số chiều 384, 100 và 97, và bảng dưới 65.536 dòng.
+  - `choose_params` với số chiều 384, 100, 97, 388 và 1028, `pq_sub_vector_dim` ở sàn và trần, và bảng dưới 65.536 dòng.
+  - Build PQ gặp "Not enough rows to train PQ" (bảng cosine nhiều vector 0) thì build IVF_FLAT.
+  - Purge trên bảng PQ còn dưới 256 dòng sống chuyển bảng về IVF_FLAT thay vì thất bại.
+  - `index_settings` đọc `num_sub_vectors` của IVF_PQ.
   - Chuyển FLAT ↔ PQ mà bitmap phạm vi bao phủ vẫn đủ.
   - Train lại PQ giữ `num_sub_vectors`.
   - Execution dừng khi bảng đã đúng loại, chuyển đổi khi khác loại, và dừng với lý do khi có nhiều tên.
@@ -288,7 +312,7 @@ Các yêu cầu của DEV_PLAN giữ nguyên. Bên dưới là phần PQ chạm 
 
 ### Phase 4 — Build PQ chia shard cho Enterprise (medium)
 
-- `build_index_task` nhận `IndexParams`, mỗi shard train bảng mã riêng.
+- `build_index_task` nhận `IndexParams`, mỗi shard train bảng mã riêng. `plan_index` chia shard sao cho mỗi shard có ít nhất 65.536 dòng khi build PQ.
 - Chuyển đổi theo shard, cũng là đường rollback của bảng chia shard. Chỉ đổi loại index, giữ nguyên tên và phân chia fragment của từng shard:
   - Với mỗi tên shard `X`, build một segment loại mới phủ đúng các fragment mà `X` đang phủ ở phiên bản đọc, dưới chính tên `X`, bằng `execute_uncommitted`.
   - Commit một transaction `CreateIndex` duy nhất: `new_indices` là các segment mới, `removed_indices` là mọi segment cũ của các tên đó.
@@ -306,7 +330,7 @@ Các yêu cầu của DEV_PLAN giữ nguyên. Bên dưới là phần PQ chạm 
 - **Lệch phiên bản.** Engine cũ gặp bảng PQ sẽ trả khoảng cách nén. Worker kiểm tra capability trước khi build PQ; phần còn hở là hạ cấp engine sau khi bảng đã PQ (xem Tương thích phiên bản).
 - **Thời gian build.** Train bảng mã và mã hóa mọi vector có thể vượt timeout 3600 giây với bảng lớn. Phase 0 đo; nếu cần, nâng timeout riêng cho PQ. Bảng nào vẫn thất bại thì tự hạ về IVF_FLAT (xem Chịu lỗi), nên không lặp mãi.
 - **Dot product.** Lance không train trên phần dư với dot product, nên recall có thể thấp hơn L2 và cosine. Phase 0 có một bộ dữ liệu dot product.
-- **Filter chọn lọc.** Đây là rủi ro của DEV_PLAN và còn nguyên với PQ. Prefilter có thể làm Lance dò thêm partition tới `maximum_nprobes`, và refine nhân thêm số vector gốc phải đọc.
+- **Filter chọn lọc.** Đây là rủi ro của DEV_PLAN và còn nguyên với PQ. Prefilter có thể làm Lance dò thêm partition tới `maximum_nprobes`, và refine nhân thêm số vector gốc phải đọc. Vì engine xin `k × factor` ứng viên, Lance dò thêm nhiều partition hơn trước dưới filter; phase 0 đo độ trễ với filter 10% và 1%.
 
 ## Câu hỏi mở
 
