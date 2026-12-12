@@ -54,9 +54,7 @@ fn unit(seed: u64) -> f32 {
 fn vector(i: usize) -> Vec<f32> {
     let centre = mix(i as u64) % CENTRES;
     (0..DIM)
-        .map(|d| {
-            unit(centre * 1_000 + d as u64) + 0.1 * unit((i * DIM + d) as u64 ^ 0x5eed)
-        })
+        .map(|d| unit(centre * 1_000 + d as u64) + 0.1 * unit((i * DIM + d) as u64 ^ 0x5eed))
         .collect()
 }
 
@@ -74,7 +72,10 @@ fn schema(metric: DistanceType) -> Arc<Schema> {
     };
     let vector = Field::new(
         "vector",
-        DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Float32, true)), DIM as i32),
+        DataType::FixedSizeList(
+            Arc::new(Field::new("item", DataType::Float32, true)),
+            DIM as i32,
+        ),
         false,
     )
     .with_metadata([("distance_metric".to_string(), name.to_string())].into());
@@ -99,7 +100,9 @@ fn batch(
     RecordBatch::try_new(
         schema(metric),
         vec![
-            Arc::new(StringArray::from_iter_values(keys.clone().map(|i| format!("k{i}")))),
+            Arc::new(StringArray::from_iter_values(
+                keys.clone().map(|i| format!("k{i}")),
+            )),
             Arc::new(vectors),
             Arc::new(UInt32Array::from_iter_values(keys.map(bucket))),
         ],
@@ -202,6 +205,9 @@ struct Search<'a> {
     prefilter: bool,
     probes: Option<(usize, usize)>,
     use_index: bool,
+    /// Set on every search, as the engine does: a scan that skips the index
+    /// otherwise falls back to L2.
+    metric: DistanceType,
 }
 
 const ALL_PROBES: Search<'static> = Search {
@@ -211,6 +217,7 @@ const ALL_PROBES: Search<'static> = Search {
     prefilter: true,
     probes: Some((PARTITIONS, PARTITIONS)),
     use_index: true,
+    metric: DistanceType::L2,
 };
 
 async fn search(dataset: &Dataset, query: &[f32], s: Search<'_>) -> Vec<(String, f32)> {
@@ -230,6 +237,7 @@ async fn search(dataset: &Dataset, query: &[f32], s: Search<'_>) -> Vec<(String,
         scan.prefilter(s.prefilter);
     }
     scan.use_index(s.use_index);
+    scan.distance_metric(s.metric);
     let batch = scan.try_into_batch().await.unwrap();
     let keys = batch["key"].as_any().downcast_ref::<StringArray>().unwrap();
     let distances = batch["_distance"]
@@ -242,7 +250,7 @@ async fn search(dataset: &Dataset, query: &[f32], s: Search<'_>) -> Vec<(String,
 }
 
 /// Every row's exact distance to `query`, from a scan that skips the index.
-async fn exact(dataset: &Dataset, query: &[f32]) -> HashMap<String, f32> {
+async fn exact(dataset: &Dataset, query: &[f32], metric: DistanceType) -> HashMap<String, f32> {
     let rows = dataset.count_rows(None).await.unwrap();
     search(
         dataset,
@@ -251,6 +259,7 @@ async fn exact(dataset: &Dataset, query: &[f32]) -> HashMap<String, f32> {
             k: rows,
             use_index: false,
             probes: None,
+            metric,
             ..ALL_PROBES
         },
     )
@@ -305,23 +314,31 @@ async fn refine_returns_true_distances() {
         let mut dataset = write(&dir, metric).await;
         build(&mut dataset, &pq(metric), false).await.unwrap();
         let query = vector(ROWS + 7);
-        let truth = exact(&dataset, &query).await;
+        let truth = exact(&dataset, &query, metric).await;
+        let probes = Search {
+            metric,
+            ..ALL_PROBES
+        };
 
         let refined = search(
             &dataset,
             &query,
             Search {
                 refine: Some(1),
-                ..ALL_PROBES
+                ..probes
             },
         )
         .await;
         assert_eq!(refined.len(), K);
         for (key, distance) in &refined {
-            assert!(close(*distance, truth[key]), "{metric:?} {key}: {distance} vs {}", truth[key]);
+            assert!(
+                close(*distance, truth[key]),
+                "{metric:?} {key}: {distance} vs {}",
+                truth[key]
+            );
         }
 
-        let compressed = search(&dataset, &query, ALL_PROBES).await;
+        let compressed = search(&dataset, &query, probes).await;
         assert!(
             compressed.iter().any(|(key, d)| !close(*d, truth[key])),
             "{metric:?}: PQ distances without refine should be approximate"
@@ -373,7 +390,13 @@ async fn compaction_keeps_a_pq_index_covering() {
     let dir = TempDir::new().unwrap();
     let mut dataset = write_with(&dir, DistanceType::L2, 1024, vector).await;
     for part in 1..4 {
-        append_with(&mut dataset, DistanceType::L2, part * 1024..(part + 1) * 1024, vector).await;
+        append_with(
+            &mut dataset,
+            DistanceType::L2,
+            part * 1024..(part + 1) * 1024,
+            vector,
+        )
+        .await;
     }
     build(&mut dataset, &pq(DistanceType::L2), false)
         .await
@@ -424,7 +447,10 @@ async fn replace_converts_in_one_commit() {
     let before = build(&mut dataset, &flat(DistanceType::L2), false)
         .await
         .unwrap();
-    for (params, want) in [(pq(DistanceType::L2), kind_pq()), (flat(DistanceType::L2), Kind::Flat)] {
+    for (params, want) in [
+        (pq(DistanceType::L2), kind_pq()),
+        (flat(DistanceType::L2), Kind::Flat),
+    ] {
         let version = dataset.version().version;
         let after = build(&mut dataset, &params, true).await.unwrap();
         assert_eq!(dataset.version().version, version + 1);
@@ -649,7 +675,7 @@ async fn a_prefilter_widens_to_k_times_factor_candidates() {
         .unwrap();
     let probes = probes_for(PARTITIONS);
     let query = vector(ROWS + 11);
-    let truth = exact(&dataset, &query).await;
+    let truth = exact(&dataset, &query, DistanceType::L2).await;
     let filter = "bucket < 5";
     let rows: HashMap<String, u32> = (0..ROWS).map(|i| (format!("k{i}"), bucket(i))).collect();
     let factor = 2;

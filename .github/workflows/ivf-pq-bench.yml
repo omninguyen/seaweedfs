@@ -1,8 +1,13 @@
 name: "IVF_PQ Phase 0 Benchmark"
 
 # Plain-Lance measurements behind seaweed-vector/docs/ivf-pq.md, phase 0.
-# A pull request touching the benchmark runs a small smoke configuration;
-# the full suite (1M rows) runs on demand.
+# A pull request touching the benchmark runs every configuration on 100k
+# rows and reports without gating; the full suite (1M rows) runs on demand
+# and gates on the phase 0 exit criteria.
+#
+# Synthetic vectors are drawn in a 32-dimension latent space. Recall through
+# PQ depends on how much structure the data has, so two real sets from
+# ann-benchmarks run as well.
 on:
   pull_request:
     branches: [ master ]
@@ -47,10 +52,18 @@ jobs:
           - name: dot-384
             metric: dot
             dim: 384
+          - name: glove-100
+            metric: cosine
+            dim: 100
+            dataset: glove-100-angular
+          - name: sift-128
+            metric: l2
+            dim: 128
+            dataset: sift-128-euclidean
     env:
       ROWS: ${{ github.event_name == 'workflow_dispatch' && inputs.rows || '100000' }}
       QUERIES: ${{ github.event_name == 'workflow_dispatch' && inputs.queries || '100' }}
-      GATE: ${{ (github.event_name != 'workflow_dispatch' || inputs.gate) && '--gate' || '' }}
+      GATE: ${{ (github.event_name == 'workflow_dispatch' && inputs.gate) && '--gate' || '' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -86,6 +99,21 @@ jobs:
           sudo mkdir -p /mnt/ivf-pq/data /mnt/ivf-pq/tmp
           sudo chown -R "$USER" /mnt/ivf-pq
 
+      # train becomes the table and test the queries, as raw f32.
+      - name: Fetch the real vectors
+        if: matrix.dataset
+        run: |
+          python3 -m pip install --quiet h5py numpy
+          curl -fsSL --retry 3 -o /mnt/ivf-pq/set.hdf5 "http://ann-benchmarks.com/${{ matrix.dataset }}.hdf5"
+          python3 - <<'PYTHON'
+          import h5py, numpy as np
+          with h5py.File("/mnt/ivf-pq/set.hdf5", "r") as f:
+              np.asarray(f["train"], dtype="<f4").tofile("/mnt/ivf-pq/vectors.f32")
+              np.asarray(f["test"], dtype="<f4").tofile("/mnt/ivf-pq/queries.f32")
+          PYTHON
+          rm /mnt/ivf-pq/set.hdf5
+          echo "FILES=--vectors-file /mnt/ivf-pq/vectors.f32 --queries-file /mnt/ivf-pq/queries.f32" >> "$GITHUB_ENV"
+
       - name: Run
         env:
           TMPDIR: /mnt/ivf-pq/tmp
@@ -93,7 +121,7 @@ jobs:
           set -o pipefail
           seaweed-vector/target/release/examples/ivf_pq_bench \
             --rows "$ROWS" --dim ${{ matrix.dim }} --metric ${{ matrix.metric }} \
-            --queries "$QUERIES" --dir /mnt/ivf-pq/data/table \
+            --queries "$QUERIES" --dir /mnt/ivf-pq/data/table ${FILES:-} \
             --report "$RUNNER_TEMP/ivf-pq-${{ matrix.name }}.json" $GATE \
             | tee "$RUNNER_TEMP/ivf-pq-${{ matrix.name }}.txt"
 

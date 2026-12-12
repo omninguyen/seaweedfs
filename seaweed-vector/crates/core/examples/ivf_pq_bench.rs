@@ -2,7 +2,9 @@
 //!
 //! Writes a clustered synthetic table, builds IVF_FLAT, measures it, then
 //! replaces it with IVF_PQ and measures PQ without refine and with each
-//! refine factor, unfiltered and under scattered filters. Probes follow the
+//! refine factor, unfiltered and under scattered filters. As the engine does,
+//! a search asks Lance for `topK + min(topK, 100)` rows (`k` below) and keeps
+//! the first topK. Probes follow the
 //! engine's `probes_for`; a filtered PQ search asks Lance for `k × factor`
 //! candidates and refines them without extra (the design), and also runs
 //! Lance's own `refine(factor)` for comparison.
@@ -85,8 +87,23 @@ struct Args {
     /// Spread around a centre, as PERF_NOISE.
     #[arg(long, default_value_t = 0.3)]
     noise: f32,
+    /// Dimensions of the latent space the vectors are drawn in, then
+    /// embedded into `dim`, as embeddings have a low intrinsic dimension.
+    /// 0 draws noise in all `dim` dimensions, as the perf suite does: every
+    /// point of a cluster is then nearly as far as any other, the worst case
+    /// for a quantizer.
+    #[arg(long, default_value_t = 32)]
+    latent_dim: usize,
+    /// Real vectors instead of synthetic ones: raw little-endian f32,
+    /// row-major, `dim` per row. The table takes the first `rows`.
+    #[arg(long, requires = "queries_file")]
+    vectors_file: Option<PathBuf>,
+    /// Queries for `vectors_file`, in the same format; the first `queries`.
+    #[arg(long, requires = "vectors_file")]
+    queries_file: Option<PathBuf>,
     #[arg(long, default_value_t = 200)]
     queries: usize,
+    /// topK; Lance is asked for topK + min(topK, 100) rows, as the engine does.
     #[arg(long, default_value_t = 10)]
     k: usize,
     /// Refine factors to measure; 0 is PQ without refine.
@@ -150,37 +167,110 @@ fn gauss(seed: u64) -> f32 {
 
 struct Data {
     dim: usize,
+    /// Real vectors (`--vectors-file`) followed by real queries, row-major.
+    loaded: Option<Vec<f32>>,
     noise: f32,
+    /// Centres in the latent space, or in the vector space without one.
     centres: Vec<Vec<f32>>,
+    /// `dim × latent` row-major: embeds a latent point into the vector
+    /// space. None draws noise in all `dim` dimensions.
+    projection: Option<Vec<f32>>,
+    latent: usize,
 }
 
 impl Data {
     fn new(args: &Args) -> Self {
+        let latent = if args.latent_dim == 0 {
+            args.dim
+        } else {
+            args.latent_dim
+        };
         let centres = (0..args.centres.max(1))
             .map(|c| {
-                (0..args.dim)
+                (0..latent)
                     .map(|d| gauss(((c as u64) << 20 | d as u64) ^ 0xc3a7))
                     .collect()
             })
             .collect();
+        let scale = 1.0 / (latent as f32).sqrt();
+        let projection = (args.latent_dim > 0).then(|| {
+            (0..args.dim * latent)
+                .map(|j| scale * gauss(j as u64 ^ 0x9a0f_0000_0000))
+                .collect()
+        });
         Data {
             dim: args.dim,
+            loaded: None,
             noise: args.noise,
             centres,
+            projection,
+            latent,
         }
     }
 
-    /// Row `i`'s vector; rows past the table are the queries.
+    /// Reads `rows` vectors then `queries` queries; shrinks `rows` and
+    /// `queries` to what the files hold.
+    fn load(args: &mut Args) -> Result<Self> {
+        let read = |path: &Path, want: usize| -> Result<Vec<f32>> {
+            let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+            let row = args.dim * 4;
+            if bytes.len() % row != 0 {
+                bail!(
+                    "{} is not a whole number of {}-dimension rows",
+                    path.display(),
+                    args.dim
+                );
+            }
+            let rows = (bytes.len() / row).min(want);
+            Ok(bytes[..rows * row]
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .collect())
+        };
+        let mut loaded = read(args.vectors_file.as_ref().unwrap(), args.rows)?;
+        args.rows = loaded.len() / args.dim;
+        let queries = read(args.queries_file.as_ref().unwrap(), args.queries)?;
+        args.queries = queries.len() / args.dim;
+        loaded.extend(queries);
+        Ok(Data {
+            dim: args.dim,
+            loaded: Some(loaded),
+            noise: 0.0,
+            centres: Vec::new(),
+            projection: None,
+            latent: 0,
+        })
+    }
+
+    /// Row `i`'s vector; rows past the table are the queries. Without a
+    /// latent space it is a centre plus noise in every dimension, as the
+    /// perf suite draws; with one, a centre plus noise in the latent space,
+    /// embedded into `dim`, plus a little noise in every dimension.
     fn vector_into(&self, i: u64, out: &mut Vec<f32>) {
         out.clear();
+        if let Some(loaded) = &self.loaded {
+            let at = i as usize * self.dim;
+            out.extend_from_slice(&loaded[at..at + self.dim]);
+            return;
+        }
         let centre = &self.centres[(mix(i) % self.centres.len() as u64) as usize];
-        let base = i.wrapping_mul(self.dim as u64);
-        out.extend(
-            centre
-                .iter()
-                .enumerate()
-                .map(|(d, c)| c + self.noise * gauss(base.wrapping_add(d as u64) ^ 0x5eed)),
-        );
+        let base = i.wrapping_mul(self.latent as u64);
+        let point = centre
+            .iter()
+            .enumerate()
+            .map(|(d, c)| c + self.noise * gauss(base.wrapping_add(d as u64) ^ 0x5eed));
+        match &self.projection {
+            None => out.extend(point),
+            Some(projection) => {
+                let point: Vec<f32> = point.collect();
+                let base = i.wrapping_mul(self.dim as u64);
+                out.extend((0..self.dim).map(|d| {
+                    let row = &projection[d * self.latent..(d + 1) * self.latent];
+                    let embedded: f32 = row.iter().zip(&point).map(|(w, z)| w * z).sum();
+                    embedded + AMBIENT_NOISE * gauss(base.wrapping_add(d as u64) ^ 0xa3b1)
+                }));
+            }
+        }
     }
 
     fn vector(&self, i: u64) -> Vec<f32> {
@@ -189,6 +279,9 @@ impl Data {
         out
     }
 }
+
+/// Noise in every dimension on top of an embedded latent point.
+const AMBIENT_NOISE: f32 = 0.01;
 
 /// Rows spread over 100 buckets by hash: a `bucket < p` filter keeps p % of
 /// the rows, scattered over every partition.
@@ -205,7 +298,13 @@ fn schema(args: &Args) -> Arc<Schema> {
         ),
         false,
     )
-    .with_metadata([("distance_metric".to_string(), args.metric.metadata().to_string())].into());
+    .with_metadata(
+        [(
+            "distance_metric".to_string(),
+            args.metric.metadata().to_string(),
+        )]
+        .into(),
+    );
     Arc::new(Schema::new(vec![
         Field::new("key", DataType::Utf8, false),
         vector,
@@ -233,7 +332,9 @@ async fn write_table(args: &Args, data: Arc<Data>, uri: &str) -> Result<Dataset>
         RecordBatch::try_new(
             batch_schema.clone(),
             vec![
-                Arc::new(StringArray::from_iter_values((start..end).map(|i| format!("k{i}")))),
+                Arc::new(StringArray::from_iter_values(
+                    (start..end).map(|i| format!("k{i}")),
+                )),
                 Arc::new(vectors),
                 Arc::new(UInt32Array::from_iter_values(
                     (start..end).map(|i| bucket(i as u64)),
@@ -304,8 +405,10 @@ fn ground_truth(args: &Args, data: &Data, queries: &[Vec<f32>]) -> Vec<Vec<HashS
         let handles: Vec<_> = (0..threads)
             .map(|t| {
                 scope.spawn(move || {
-                    let mut heaps =
-                        vec![vec![BinaryHeap::with_capacity(args.k + 1); queries.len()]; args.filters.len()];
+                    let mut heaps = vec![
+                        vec![BinaryHeap::with_capacity(args.k + 1); queries.len()];
+                        args.filters.len()
+                    ];
                     let mut row = Vec::with_capacity(args.dim);
                     for i in (t * chunk)..((t + 1) * chunk).min(args.rows) {
                         data.vector_into(i as u64, &mut row);
@@ -444,7 +547,7 @@ async fn build(
 fn num_sub_vectors(dim: usize, target: usize) -> Option<usize> {
     let target = target.clamp(2, 16) as i64;
     (2..=16usize)
-        .filter(|d| dim % d == 0 && dim / d >= 4)
+        .filter(|d| dim.is_multiple_of(*d) && dim / d >= 4)
         .min_by_key(|d| ((*d as i64 - target).abs(), std::cmp::Reverse(*d)))
         .map(|d| dim / d)
 }
@@ -486,6 +589,9 @@ async fn run(
     let probes = probes_for(partitions);
     let filter = (percent < 100).then(|| format!("bucket < {percent}"));
     let store = dataset.object_store(None).await?;
+    // The engine asks Lance for topK + min(topK, 100) rows (`QueryVectors`)
+    // and returns the first topK; the extra rows also feed the refine.
+    let fetch_k = args.k + args.k.min(100);
     let one = |query: &Vec<f32>| {
         let filter = filter.clone();
         let query = Float32Array::from(query.clone());
@@ -493,14 +599,16 @@ async fn run(
             let mut scan = dataset.scan();
             scan.project(&["key"])?;
             let (fetch, factor) = match (refine, filter.is_some()) {
-                (Refine::None, _) => (args.k, None),
-                (Refine::Design(f), true) => (args.k * f as usize, Some(1)),
-                (Refine::Design(f), false) | (Refine::Lance(f), _) => (args.k, Some(f)),
+                (Refine::None, _) => (fetch_k, None),
+                (Refine::Design(f), true) => (fetch_k * f as usize, Some(1)),
+                (Refine::Design(f), false) | (Refine::Lance(f), _) => (fetch_k, Some(f)),
             };
             scan.nearest("vector", &query, fetch)?;
             if let Some(f) = factor {
                 scan.refine(f);
             }
+            // As the engine does on every query.
+            scan.distance_metric(args.metric.lance());
             scan.minimum_nprobes(probes.min);
             scan.maximum_nprobes(probes.max);
             if let Some(filter) = &filter {
@@ -568,8 +676,10 @@ async fn measure(
                 // Unfiltered, the design already is Lance's refine.
                 continue;
             }
-            let (recall, mut latencies, ops, bytes) =
-                run(args, dataset, partitions, queries, &truth[f], *percent, *refine).await?;
+            let (recall, mut latencies, ops, bytes) = run(
+                args, dataset, partitions, queries, &truth[f], *percent, *refine,
+            )
+            .await?;
             latencies.sort();
             let (name, factor) = match refine {
                 Refine::None => ("none", 0),
@@ -589,8 +699,16 @@ async fn measure(
             };
             println!(
                 "{:<9} refine={:<6} f={} filter={:>3}%  recall@{}={:.3}  p50={:.1}ms p99={:.1}ms  reads/q={:.1} bytes/q={:.0}",
-                m.index_type, m.refine, m.factor, m.filter_percent, args.k, m.recall,
-                m.p50_ms, m.p99_ms, m.read_ops_per_query, m.read_bytes_per_query
+                m.index_type,
+                m.refine,
+                m.factor,
+                m.filter_percent,
+                args.k,
+                m.recall,
+                m.p50_ms,
+                m.p99_ms,
+                m.read_ops_per_query,
+                m.read_bytes_per_query
             );
             out.push(m);
         }
@@ -617,9 +735,17 @@ struct Gate {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let args = Args::parse();
+    let mut args = Args::parse();
+    let data = Arc::new(if args.vectors_file.is_some() {
+        Data::load(&mut args)?
+    } else {
+        Data::new(&args)
+    });
     let Some(sub_vectors) = num_sub_vectors(args.dim, args.sub_vector_dim) else {
-        bail!("dimension {} has no PQ split; the design keeps such a table on IVF_FLAT", args.dim);
+        bail!(
+            "dimension {} has no PQ split; the design keeps such a table on IVF_FLAT",
+            args.dim
+        );
     };
     let partitions = args.partitions.unwrap_or_else(|| partitions_for(args.rows));
     let dir = args
@@ -631,18 +757,21 @@ async fn main() -> Result<()> {
     }
     let uri = dir.to_str().context("table path")?.to_string();
     println!(
-        "{} rows × {} dims, {:?}, {} centres, noise {}; {} partitions, {} sub-vectors; TMPDIR {}",
+        "{} rows × {} dims, {:?}, {} centres, noise {}, latent {}; {} partitions, {} sub-vectors; TMPDIR {}",
         args.rows,
         args.dim,
         args.metric,
         args.centres,
         args.noise,
+        args.latent_dim,
         partitions,
         sub_vectors,
         std::env::temp_dir().display()
     );
 
-    let data = Arc::new(Data::new(&args));
+    if let Some(path) = &args.vectors_file {
+        println!("vectors from {}", path.display());
+    }
     let started = Instant::now();
     let mut dataset = write_table(&args, data.clone(), &uri).await?;
     println!("wrote the table in {:.1}s", started.elapsed().as_secs_f64());
@@ -669,8 +798,17 @@ async fn main() -> Result<()> {
     .await?;
     println!("{flat:?}");
     builds.push(flat);
-    measure(&args, &dataset, partitions, &queries, &truth, "IVF_FLAT", &[Refine::None], &mut searches)
-        .await?;
+    measure(
+        &args,
+        &dataset,
+        partitions,
+        &queries,
+        &truth,
+        "IVF_FLAT",
+        &[Refine::None],
+        &mut searches,
+    )
+    .await?;
 
     let pq = build(
         &mut dataset,
@@ -702,7 +840,17 @@ async fn main() -> Result<()> {
             refines.push(Refine::Lance(*factor));
         }
     }
-    measure(&args, &dataset, partitions, &queries, &truth, "IVF_PQ", &refines, &mut searches).await?;
+    measure(
+        &args,
+        &dataset,
+        partitions,
+        &queries,
+        &truth,
+        "IVF_PQ",
+        &refines,
+        &mut searches,
+    )
+    .await?;
 
     let mut gates = Vec::new();
     let recall = searches
