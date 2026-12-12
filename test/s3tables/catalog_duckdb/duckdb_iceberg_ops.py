@@ -112,7 +112,12 @@ def table_ref(name):
 
 # Outcomes. A lost race may surface as an error, but only as a conflict.
 
-CONFLICT_MARKERS = ("409", "commitfailed", "commit failed", "requirement failed", "conflict")
+# "changed incompatibly" is DuckDB giving up its own retry after a 409. Which
+# status the catalog answered is the recorder's to judge, not this list's.
+CONFLICT_MARKERS = (
+    "409", "commitfailed", "commit failed", "requirement failed", "conflict",
+    "changed incompatibly",
+)
 UNSUPPORTED_MARKERS = ("not implemented", "not supported", "unsupported", "not yet supported")
 
 
@@ -188,6 +193,9 @@ def tally(ledgers, scenario, notes):
             elif entry["kind"] == "error":
                 raise StepFailed(f"{scenario}: a racing statement failed with something other than a conflict: {entry['message']}")
     notes["surfaced_conflicts"] += conflicts
+    sample = next((e["message"] for l in ledgers for e in l if e["kind"] == "conflict"), None)
+    if sample:
+        notes.setdefault("conflict_samples", {})[scenario] = sample
     return conflicts, unsupported
 
 
@@ -221,8 +229,14 @@ def check_lineage(cfg, name, expected_rows):
     # A snapshot the log recorded as current but the current snapshot does not
     # descend from is a commit some later commit built around: a lost update.
     check(not orphaned, f"{name}: snapshots {orphaned} were current once and are no longer in the ancestry")
-    total = chain[0].summary.additional_properties.get("total-records") if chain else "0"
-    check(str(total) == str(expected_rows), f"{name}: the current snapshot says total-records={total}, the table has {expected_rows}")
+    props = chain[0].summary.additional_properties if chain else {}
+    # total-records counts rows in data files; a merge-on-read DELETE or UPDATE
+    # leaves the old rows there and adds position deletes against them.
+    records = int(props.get("total-records", 0))
+    position_deletes = int(props.get("total-position-deletes", 0))
+    if int(props.get("total-equality-deletes", 0)) == 0:
+        live = records - position_deletes
+        check(live == expected_rows, f"{name}: the current snapshot says {records} records less {position_deletes} position deletes = {live}, the table has {expected_rows}")
     scanned = tbl.scan(selected_fields=("id",)).to_arrow().num_rows
     check(scanned == expected_rows, f"{name}: pyiceberg reads {scanned} rows, DuckDB {expected_rows}")
     return len(chain)
@@ -231,13 +245,18 @@ def check_lineage(cfg, name, expected_rows):
 # Writers. Module level so spawned processes can import them.
 
 
-def duck_inserter(cfg, name, writer, rounds, rows, barrier, columns="id, writer, round"):
+def duck_inserter(cfg, name, writer, rounds, rows, barrier, columns="id, writer, round", yield_odd=0.0):
     con = duck(cfg)
     ledger = []
     for r in range(rounds):
         ids = [writer * 1_000_000 + r * 1000 + j for j in range(rows)]
-        values = ", ".join(f"({i}, {writer}, {r})" for i in ids)
+        width = len(columns.split(","))
+        values = ", ".join("(" + ", ".join(str(v) for v in (i, writer, r)[:width]) + ")" for i in ids)
         barrier.wait()
+        if r % 2 and yield_odd:
+            # Lets a slower statement commit first in odd rounds, so a race
+            # is sometimes won by the side that would otherwise always lose.
+            time.sleep(yield_odd)
         outcome = attempt(lambda: con.execute(f"INSERT INTO {table_ref(name)} ({columns}) VALUES {values}"))
         outcome.update(round=r, ids=ids if outcome["ok"] else [])
         ledger.append(outcome)
@@ -448,8 +467,8 @@ def e3_mutations(cfg, notes):
     ledgers = run_parallel(
         [
             (duck_mutator, (cfg, "e3", ops, barrier)),
-            (duck_inserter, (cfg, "e3", 1, rounds, 5, barrier, "id, writer, round")),
-            (duck_inserter, (cfg, "e3", 2, rounds, 5, barrier, "id, writer, round")),
+            (duck_inserter, (cfg, "e3", 1, rounds, 5, barrier, "id, writer, round", 2.0)),
+            (duck_inserter, (cfg, "e3", 2, rounds, 5, barrier, "id, writer, round", 2.0)),
         ]
     )
     conflicts, unsupported = tally(ledgers, "E3", notes)
@@ -480,7 +499,8 @@ def e3_mutations(cfg, notes):
         actual[i] = v
     check(set(actual) == set(expected), f"e3: rows differ: missing {sorted(set(expected) - set(actual))[:5]}, extra {sorted(set(actual) - set(expected))[:5]}")
     wrong = [i for i, v in expected.items() if v is not None and actual[i] != v]
-    check(not wrong, f"e3: {len(wrong)} rows hold the wrong value, e.g. row {wrong[0]}: {actual[wrong[0]]} want {expected[wrong[0]]}" if wrong else "")
+    if wrong:
+        raise StepFailed(f"e3: {len(wrong)} rows hold the wrong value, e.g. row {wrong[0]}: {actual[wrong[0]]} want {expected[wrong[0]]}")
     check_lineage(cfg, "e3", len(actual))
     applied = [label for entry, (label, _) in zip(ledgers[0], ops) if entry["ok"]]
     return f"applied {applied}, {conflicts} conflicts; {len(actual)} rows exactly as the ledgers say"
@@ -537,11 +557,13 @@ def e5_readers(cfg, notes):
     final = len(ids_in(cfg, "e5"))
     distinct = 0
     for n, obs in enumerate(observations):
-        check(not obs["errors"], f"e5: reader {n} failed while writers committed: {obs['errors'][0]}")
+        if obs["errors"]:
+            raise StepFailed(f"e5: reader {n} failed while writers committed: {obs['errors'][0]}")
         seen = obs["seen"]
         check(seen == sorted(seen), f"e5: reader {n} saw the row count go backwards: {seen}")
         torn = [c for c in seen if c % rows]
-        check(not torn, f"e5: reader {n} saw {torn[0]} rows, which no commit of {rows} rows leaves")
+        if torn:
+            raise StepFailed(f"e5: reader {n} saw {torn[0]} rows, which no commit of {rows} rows leaves")
         check(all(c <= final for c in seen), f"e5: reader {n} saw more rows than were ever committed")
         distinct += len(seen)
     return f"2 readers saw {distinct} distinct counts while {sum(e['ok'] for l in ledgers for e in l)} inserts committed; never torn, never backwards"
@@ -605,7 +627,10 @@ def e7_create_race(cfg, notes):
             # Both creators checked, saw no table and asked to create it; the
             # catalog refused the second. Reporting that despite IF NOT EXISTS
             # is DuckDB's choice, so it is noted rather than failed.
-            check("already exists" in o["message"].lower(), f"{name}: CREATE TABLE IF NOT EXISTS failed with {o['message']}")
+            check(
+                "already exists" in o["message"].lower() or o["kind"] == "conflict",
+                f"{name}: CREATE TABLE IF NOT EXISTS failed with {o['message']}",
+            )
             surfaced += 1
     notes["if_not_exists_races_surfaced"] = notes.get("if_not_exists_races_surfaced", 0) + surfaced
 
@@ -617,7 +642,7 @@ def e7_create_race(cfg, notes):
         con.execute(f"INSERT INTO {table_ref(name)} VALUES (1)")
         check(con.execute(f"SELECT count(*) FROM {table_ref(name)}").fetchone()[0] == 1, f"{name} is not writable")
     con.close()
-    lenient_detail = "both IF NOT EXISTS succeed" if not surfaced else f"IF NOT EXISTS lost {surfaced} race(s) with 'already exists' (DuckDB's behavior)"
+    lenient_detail = "both IF NOT EXISTS succeed" if not surfaced else f"IF NOT EXISTS lost {surfaced} race(s) with a conflict (DuckDB's behavior)"
     return f"one winner per plain CREATE, {lenient_detail}; every table listed once and writable"
 
 

@@ -42,7 +42,7 @@ const (
 
 // TestDuckDBIcebergConcurrency runs the E scenarios: DuckDB writers racing on
 // one table, with pyiceberg where a second engine matters. Every commit must be
-// answered 200 or 409 - a lost race is a conflict, never a 400 or a 500 - and
+// answered with success or 409 - a lost race is a conflict, never a 400 or a 500 - and
 // the client checks that every committed row, and only those, is in the table.
 func TestDuckDBIcebergConcurrency(t *testing.T) {
 	if testing.Short() {
@@ -387,7 +387,7 @@ func clientOf(userAgent string) string {
 	return userAgent
 }
 
-// report fails on any catalog write answered with something other than success
+// report fails on any catalog write answered with something other than a 2xx
 // or a conflict, then logs what each client sent and how its races ended.
 func (rec *recorder) report(t *testing.T, clientOutput string) {
 	t.Helper()
@@ -402,7 +402,8 @@ func (rec *recorder) report(t *testing.T, clientOutput string) {
 	}
 	byClient := map[string]*tally{}
 	for _, r := range rec.records {
-		if r.status != http.StatusOK && r.status != http.StatusConflict {
+		// 204 is how a multi-table commit succeeds.
+		if (r.status < 200 || r.status > 299) && r.status != http.StatusConflict {
 			t.Errorf("%s %s by %s was answered %d; a lost race must be a 409 (requirements %v, updates %v)",
 				r.kind, r.path, r.client, r.status, r.requirements, r.updates)
 		}

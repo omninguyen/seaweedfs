@@ -34,12 +34,31 @@ committed, so the final contents of each table are known exactly.
 
 A statement that lost its race may fail: DuckDB does not have to retry. It may
 only fail with a commit conflict and leave nothing behind. The harness fails
-any catalog write answered with something other than 200 or 409, and logs per
-client which requirements it sent and how many of its conflicts it retried
-itself.
+any catalog write answered with something other than a 2xx or 409 (a
+multi-table commit succeeds with 204), and logs per client which requirements
+it sent and how many of its conflicts it retried itself.
 
 A scenario DuckDB refuses on its own side (for example, writing a format-version
 1 table) is reported as unsupported, not failed.
+
+## What DuckDB 2.0.1 does
+
+Recorded by the proxy, so they show up in the log of every run:
+
+- Every write, single-table ones included, goes through
+  `/v1/transactions/commit`, and every commit carries `assert-table-uuid` and
+  `assert-ref-snapshot-id`; those after a schema read add
+  `assert-current-schema-id`. A lost race is therefore always a 409.
+- DuckDB retries most 409s itself: an `INSERT` that loses is rebuilt and
+  committed again.
+- It surfaces three kinds to the user instead: a `DELETE` that lost to a
+  concurrent commit (its default isolation; `write.delete.isolation-level` =
+  `snapshot` lets it re-apply), a commit whose table changed schema
+  ("changed incompatibly while retrying commit"), and a `CREATE TABLE IF NOT
+  EXISTS` that lost the create race. All three are DuckDB's choices; the
+  catalog answered 409 each time.
+- It does not write format-version 1 tables ("Not implemented"), so E1's v1
+  half is reported unsupported.
 
 ## Running it
 
