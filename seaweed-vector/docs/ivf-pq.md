@@ -64,7 +64,7 @@ Bảng Lance (filer + volume server)
 Truy vấn (weed-vector)
   PutVectors ──► ghi fragment mới (tail, chưa có index)
   QueryVectors
-    → mở phiên bản mới nhất, IndexProfile { partitions, pq }
+    → mở phiên bản mới nhất, IndexProfile { partitions, pq } (cache theo UUID segment)
     → dò partition, chấm mã PQ             (file index)
     → refine: đọc k × factor vector gốc    (fragment)
     → gộp với tail quét chính xác
@@ -78,7 +78,7 @@ Khi build: admin đặt chính sách, worker chọn tham số, build IVF_PQ từ
 Năm điều của DEV_PLAN giữ nguyên với IVF_PQ. Thiết kế này thêm điều thứ sáu.
 
 1. **Segments**: mỗi delta IVF_PQ vẫn mang bitmap fragment. Build, thêm delta, gộp, train lại và chuyển đổi đều phải để `coverage_known == true`.
-2. **Names**: build không chia shard giữ tên `vector_idx`. Build chia shard (phase 4) giữ quy tắc của DEV_PLAN: mỗi shard một tên riêng (`<column>-w<worker>-v<version>`). Mọi segment dưới một tên, và mọi tên trong một bộ shard, cùng một loại index: không bao giờ trộn IVF_FLAT và IVF_PQ.
+2. **Names**: build không chia shard giữ tên `vector_idx`. Build chia shard (phase 4) giữ quy tắc của DEV_PLAN: mỗi shard một tên riêng (`<column>-w<worker>-v<version>`), và chuyển đổi loại index giữ nguyên các tên đó. Mọi segment dưới một tên, và mọi tên trong một bộ shard, cùng một loại index: không bao giờ trộn IVF_FLAT và IVF_PQ.
 3. **Tail**: fragment chưa có index vẫn được quét chính xác. Dòng ghi trong lúc chuyển đổi cũng nằm ở đây.
 4. **Bytes**: `resident_bytes` vẫn là kích thước file index, giờ nhỏ hơn khoảng 30 lần. Đúng như DEV_PLAN ghi: *"PQ only makes slots smaller"*.
 5. **Versions**: build, train lại và chuyển đổi đều commit một phiên bản dataset mới qua cùng đường commit. Page lease và cleanup giữ nguyên.
@@ -112,10 +112,11 @@ Vẫn là job `lance_vector_index` trong `weed-worker`. Không có job mới.
 - **Execution kiểm tra lại trên phiên bản vừa mở.** Hiện `skip_reason(is_indexed(..))` trong `jobs/vector_index.rs` báo thành công "already indexed" và dừng trước khi build. Điều kiện này đổi thành: dừng chỉ khi bảng đã có index đúng loại mà `choose_params` chọn; khác loại thì build với `replace = true`; nhiều tên thì dừng và ghi lý do. Nhờ vậy một job chuyển đổi đã lỗi thời (bảng đã đổi loại sau detection) không build lại vô ích.
 - **Chuyển đổi là một lần commit.** Trong lúc build, truy vấn vẫn dùng index cũ. Truy vấn đầu tiên sau commit thấy index mới, vì engine mở phiên bản mới nhất mỗi request. File index cũ được `lance_cleanup_versions` dọn khi phiên bản cũ hết hạn, và vẫn tôn trọng page lease.
 - **Hai job ghi index cùng lúc trên một bảng.** `dedupe_key` là `{JOB_TYPE}:{bảng}`, nên chuyển đổi (`lance_vector_index`) không chung khóa với thêm delta, gộp hay train lại (`lance_optimize_indices`). Hai job này có thể chạy song song khi `max_concurrency` > 1 hoặc có nhiều worker. Cơ chế giữ an toàn là bước kiểm tra xung đột của Lance, không phải dedupe:
-  - Mọi lần ghi index ở đây (build, chuyển đổi, thêm delta, gộp, train lại) là một transaction `CreateIndex` trên tên `vector_idx`. Lance 10 trả `RetryableCommitConflict` cho transaction `CreateIndex` thứ hai cùng tên nếu transaction kia đã commit sau phiên bản nó đọc (`check_create_index_txn` trong `io/commit/conflict_resolver.rs`; test `test_concurrent_replace_index_same_name_returns_retryable_conflict`). Lần thay thế đã lỗi thời sẽ thất bại chứ không commit.
+  - Với bảng không chia shard, mọi lần ghi index (build, chuyển đổi, thêm delta, gộp, train lại) là một transaction `CreateIndex` trên tên `vector_idx`. Lance 10 trả `RetryableCommitConflict` cho transaction `CreateIndex` thứ hai cùng tên nếu transaction kia đã commit sau phiên bản nó đọc (`check_create_index_txn` trong `io/commit/conflict_resolver.rs`; test `test_concurrent_replace_index_same_name_returns_retryable_conflict`). Lần thay thế đã lỗi thời sẽ thất bại chứ không commit.
   - Hai job không build lại khi gặp lỗi này (khác vòng retry rẻ của `text_index.rs`). Job báo lỗi; lần detection sau quyết định lại trên phiên bản mới.
   - `lance_optimize_indices` tính `retrain_due` trên phiên bản nó mở, nên một lần train lại bắt đầu sau chuyển đổi sẽ train lại đúng loại mới.
-  - Không chọn cách khóa loại trừ theo bảng giữa hai loại job: bước kiểm tra của Lance đã có sẵn cho mọi job ghi `vector_idx`, không cần thêm trạng thái chung. Bộ shard mang tên khác nên không được bước này bảo vệ; phase 4 lo phần đó. Phase 0 kiểm lại bằng một test chuyển đổi chạy đua với train lại.
+  - Không chọn cách khóa loại trừ theo bảng giữa hai loại job: bước kiểm tra của Lance đã có sẵn cho mọi job ghi `vector_idx`, không cần thêm trạng thái chung. Lance chỉ so tên giữa các `new_indices` (`check_create_index_txn`), không so `removed_indices`, và bỏ segment theo UUID chứ không theo tên (`Transaction::build_manifest`). Vì vậy bước kiểm tra chỉ bảo vệ hai lần ghi có chung một tên; chuyển đổi bảng chia shard ở phase 4 phải giữ nguyên tên shard vì lý do này. Phase 0 kiểm lại bằng một test chuyển đổi chạy đua với train lại.
+  - `dedupe_key` của admin cũng không phải khóa: nó chỉ lọc đề xuất mới trong cùng một loại job khi đã có job đang chạy (`filterProposalsWithActiveJobs`), và job bị coi là treo thì hết hiệu lực.
 - **Kết quả job**: thêm `index_type`, `num_sub_vectors`, `previous_index_type` và thời gian build vào `output_values`.
 - **Vì sao vẫn là worker**: cùng lý do DEV_PLAN đã nêu. Build PQ còn nặng hơn IVF_FLAT vì phải train thêm bảng mã và mã hóa mọi vector. Plugin job mặc định tắt cho tới khi người vận hành bật, nên đây cũng là công tắc triển khai.
 
@@ -139,7 +140,9 @@ Engine bật refine mỗi khi tìm qua index IVF_PQ. Đây là cách giữ đi�
   - Gateway Enterprise gộp top-k từng phần từ nhiều engine, mỗi engine có thể đọc một delta với bảng mã riêng.
   - Không refine thì cả bốn chỗ trên xếp chung các khoảng cách khác thang đo.
 - **Factor có trần.** `k` là số ứng viên engine đã lấy về (`topK + min(topK, 100)`). Mỗi truy vấn đọc ngẫu nhiên `k × factor` vector gốc, với `factor = max(1, min(F, floor(C / k)))`. Đề xuất `F = 2` và `C = 20.000`, phase 0 chốt. `factor = 1` vẫn tính lại khoảng cách chính xác, chỉ không lấy thêm ứng viên.
-- **Profile của index**: mở rộng `default_probes` thành `IndexProfile { partitions, pq }`, lấy từ index đã mở chứ không từ `index_statistics`. Cache theo (bảng, phiên bản), nên sau khi chuyển đổi thì profile cũ không còn được dùng.
+- **Profile của index**: mở rộng `default_probes` thành `IndexProfile { partitions, pq }`, lấy từ index đã mở chứ không từ `index_statistics`.
+  - Cache theo UUID của segment (`Uuid → SegmentProfile { partitions, index_type }`), không theo (bảng, phiên bản). Một bảng bị xóa rồi tạo lại ở cùng vị trí đánh số phiên bản lại từ 1, như ghi chú của `LeaseKey` trong `maintenance.rs` đã nêu, nên key theo phiên bản có thể trả profile cũ. File dưới `_indices/<uuid>/` là write-once (`read_cache.rs::immutable`), nên profile của một UUID không bao giờ cũ.
+  - Profile của một phiên bản gộp các segment mà manifest của nó liệt kê (`load_indices`, `default_probes` vốn duyệt theo `index.uuid`). Nếu một segment nào là PQ thì bật refine; refine trên segment FLAT chỉ tốn thêm lần đọc, không làm sai kết quả.
 - **Không đổi**:
   - Quét chính xác khi filter khớp ≤ 256 dòng, và quét chính xác dự phòng khi thiếu kết quả: cả hai đi qua `use_index(false)`.
   - Page lease và việc tăng số ứng viên khi các kết quả bằng điểm.
@@ -173,9 +176,12 @@ PQ giảm kích thước index khoảng 30 lần, nhưng không giảm dữ li�
 ### Tương thích phiên bản
 
 - **Engine mới, worker cũ**: không có bảng PQ nào, refine không bao giờ bật. An toàn.
-- **Engine cũ, worker mới đã bật PQ**: engine cũ trả khoảng cách nén, xếp chung với khoảng cách thật của tail. Phải tránh, bằng hai cách:
-  - Phát hành phase 1 (engine) trước phase 2 (worker).
-  - Ghi thứ tự nâng cấp vào mô tả trường `index_type`.
+- **Engine cũ, worker mới đã bật PQ**: engine cũ trả khoảng cách nén, xếp chung với khoảng cách thật của tail. Phải tránh, bằng một kiểm tra chứ không chỉ bằng thứ tự phát hành:
+  - Không dựa được vào `ClusterNode.Version`: engine đăng ký `env!("CARGO_PKG_VERSION")` (`master_client.rs`), mà `seaweed-vector/Cargo.toml` cố định `0.1.0`.
+  - Dùng capability, theo đúng mẫu gateway đã có cho metadata columns và text fields (`checkCapability` / `engineReports` trong `weed/s3api/s3vectors/metadata_keys.go`). Trước mỗi lần build hoặc chuyển đổi sang PQ, worker lấy các node `vector` của filer group từ master (`cluster_nodes` trong `cluster.rs`) và gọi gRPC health với `weed.vector.capability.ivf_pq`, timeout 3 giây mỗi engine.
+  - Không có engine nào, hoặc có engine không báo `SERVING`: không build PQ. Bảng chưa có index thì build IVF_FLAT, bảng đã có index thì giữ nguyên. Job ghi tên các engine thiếu capability vào summary. Lần này không tính vào `pq_attempts`.
+  - Còn hở: một engine cũ đăng ký sau lần kiểm tra (hạ cấp engine). Muốn hạ cấp engine thì phải đặt `index_type = flat` và chờ các bảng chuyển xong trước. Điều này được ghi vào mô tả trường `index_type`.
+- **Nâng cấp cuốn chiếu `weed-worker`**: các trường mới của form đi kèm `descriptor_version: 2` (hiện là 1 trong `VectorIndexHandler::descriptor`). Admin chỉ giữ descriptor đang lưu khi nó có `DescriptorVersion` lớn hơn bản gửi tới (`config_store.go`), nên nếu giữ 1, một worker cũ đăng ký lại sẽ ghi đè và làm mất các trường mới trên Admin UI. Trong lúc nâng cấp, worker cũ có thể vẫn build IVF_FLAT cho bảng mà chính sách chọn PQ; detection trên worker mới sẽ chuyển đổi bảng đó sau.
 - **Worker cũ còn sót, bảng đã PQ**: vẫn thêm delta được, vì Lance dùng lại bảng mã. `retrain_due` cũ trả `false` nên bảng không được train lại cho tới khi nâng cấp xong.
 - **Rollback**: đặt lại `index_type = flat`, bước phát hiện sẽ chuyển từng bảng một tên về IVF_FLAT. Fragment gốc chưa từng bị đổi, nên không cần migration. Bảng chia shard không đi qua bước này; rollback của chúng là chuyển đổi theo shard của phase 4, và build PQ chia shard chỉ được bật khi đường đó đã có.
 
@@ -205,7 +211,7 @@ Lỗi ở engine:
 | Volume server lỗi khi đọc vector gốc để refine | Request lỗi | `direct_read.rs` thử mọi vị trí của volume theo thứ tự (mặc định timeout 10 giây mỗi vị trí, `VOLUME_READ_TIMEOUT`), rồi tra lại vị trí và thử thêm một lượt. Hiện lỗi này thành `INTERNAL` (HTTP 500). Xem Câu hỏi mở. |
 | Cleanup xóa phiên bản đang đọc | Trang sau dùng tiếp tới khi lease hết; request lẻ nhận lỗi "retry" | Page lease giữ phiên bản. Sau chuyển đổi, phiên bản cũ vẫn đọc được (mặc định giữ 168 giờ, ít nhất 5 phiên bản). |
 | Engine khởi động lại | Vài truy vấn đầu chậm hơn | Không có trạng thái cần khôi phục; `IndexProfile` nạp lại từ file index. |
-| Engine cũ gặp bảng PQ | Khoảng cách nén | Phát hành engine trước worker, mặc định `flat`. |
+| Engine cũ gặp bảng PQ | Khoảng cách nén | Worker chỉ build PQ khi mọi engine đã đăng ký báo capability `ivf_pq`; mặc định `flat`. |
 
 **Hạ về IVF_FLAT sau N lần build PQ thất bại.** Nếu không có bước này, một bảng mà build PQ luôn vượt timeout sẽ được đề xuất lại mãi, mỗi lần để lại một bộ file mồ côi.
 
@@ -241,11 +247,13 @@ Các yêu cầu của DEV_PLAN giữ nguyên. Bên dưới là phần PQ chạm 
   - `replace = true` thay index trong một lần commit.
   - Dòng đã xóa vẫn bị loại khi refine.
   - Chuyển đổi chạy đua với train lại: transaction commit sau nhận `RetryableCommitConflict`, bảng giữ đúng loại của transaction commit trước.
+  - Hai `CreateIndex` khác tên thì không xung đột, và `removed_indices` bỏ theo UUID: đây là lý do chuyển đổi bảng chia shard phải giữ tên (phase 4).
 - Exit: recall@10 ≥ 0,9 với factor mặc định; index ≤ 1/8 IVF_FLAT; build 1M × 1024 dưới 3600 giây. Chốt `F`, `C`, `pq_min_vector_mb` bằng số đo, và có câu trả lời bằng văn bản cho từng mục xác nhận.
 
 ### Phase 1 — Đường truy vấn của engine (small)
 
-- `IndexProfile` thay cho đếm partition trong `default_probes`, cache theo phiên bản.
+- `IndexProfile` thay cho đếm partition trong `default_probes`, cache theo UUID segment. Test: bảng bị xóa rồi tạo lại ở cùng vị trí với loại index khác không dùng profile cũ.
+- Engine báo capability `weed.vector.capability.ivf_pq` qua gRPC health, cùng chỗ với `METADATA_COLUMNS_CAPABILITY` và `TEXT_FIELDS_CAPABILITY` (`metrics.rs`, `Metrics::set_connected`).
 - Refine có trần trong `query::scanner` khi `profile.pq`.
 - Metrics `refine_vectors_total` và `index_queries_total{index_type}`.
 - `verify.rs` kiểm tra theo recall với PQ.
@@ -259,13 +267,15 @@ Các yêu cầu của DEV_PLAN giữ nguyên. Bên dưới là phần PQ chạm 
 ### Phase 2 — Job build trong worker (medium)
 
 - `IndexParams`, `choose_params`, `build_with` nhận tham số.
-- Form `lance_vector_index` có `index_type`, `pq_min_vector_mb`, `pq_sub_vector_dim`, `pq_max_attempts`, `pq_retry_after_days`, mặc định `flat`.
+- Form `lance_vector_index` có `index_type`, `pq_min_vector_mb`, `pq_sub_vector_dim`, `pq_max_attempts`, `pq_retry_after_days`, mặc định `flat`, và `descriptor_version: 2`.
+- Kiểm tra capability `ivf_pq` của mọi engine trước khi build hoặc chuyển đổi sang PQ.
 - Detection chuyển đổi hai chiều. `retrain_due` và `optimize(retrain)` cho IVF_PQ. Kết quả job có loại index.
 - Unit test theo mẫu các job khác:
   - `choose_params` với số chiều 384, 100 và 97, và bảng dưới 65.536 dòng.
   - Chuyển FLAT ↔ PQ mà bitmap phạm vi bao phủ vẫn đủ.
   - Train lại PQ giữ `num_sub_vectors`.
   - Execution dừng khi bảng đã đúng loại, chuyển đổi khi khác loại, và dừng với lý do khi có nhiều tên.
+  - Có một engine thiếu capability thì không build PQ, và không tính vào `pq_attempts`.
   - `pq_attempts`: tăng trước build, xóa khi thành công, trả lại khi xung đột; đạt `pq_max_attempts` thì `choose_params` trả `Flat`; hết `pq_retry_after_days` hoặc đổi cấu hình thì thử lại PQ.
 - Exit: một cụm mới với `index_type = pq` tự build IVF_PQ cho bảng 100k vector. Các test bảng nhỏ vẫn chính xác.
 
@@ -279,16 +289,21 @@ Các yêu cầu của DEV_PLAN giữ nguyên. Bên dưới là phần PQ chạm 
 ### Phase 4 — Build PQ chia shard cho Enterprise (medium)
 
 - `build_index_task` nhận `IndexParams`, mỗi shard train bảng mã riêng.
-- Chuyển đổi theo shard, cũng là đường rollback của bảng chia shard: build bộ index thay thế (một tên, hoặc bộ shard mới với tên `-v<phiên bản mới>`) bằng `execute_uncommitted`, rồi commit một transaction `CreateIndex` duy nhất thêm segment mới (`new_indices`) và bỏ mọi segment của các tên cũ (`removed_indices`). Không có lúc nào hai bộ tên cùng phủ một fragment. Một delta thêm vào tên cũ trong lúc build phải làm transaction này thất bại, không bị bỏ sót.
+- Chuyển đổi theo shard, cũng là đường rollback của bảng chia shard. Chỉ đổi loại index, giữ nguyên tên và phân chia fragment của từng shard:
+  - Với mỗi tên shard `X`, build một segment loại mới phủ đúng các fragment mà `X` đang phủ ở phiên bản đọc, dưới chính tên `X`, bằng `execute_uncommitted`.
+  - Commit một transaction `CreateIndex` duy nhất: `new_indices` là các segment mới, `removed_indices` là mọi segment cũ của các tên đó.
+  - Vì `new_indices` chứa mọi tên shard, mọi lần thêm delta, gộp hay build khác dưới bất kỳ tên nào trong số đó, commit trước hay sau, đều gặp `RetryableCommitConflict`. Lance 10 không phát hiện xung đột giữa các tên khác nhau, nên đổi sang bộ tên mới (`-v<phiên bản mới>`) hoặc gộp về `vector_idx` sẽ để sót segment cũ; cách đó không dùng.
+  - Khi chính transaction chuyển đổi gặp xung đột, nó không build lại: đọc phiên bản mới nhất, thêm vào `removed_indices` mọi segment dưới các tên đó mà nó chưa tạo, rồi commit lại, tối đa vài lần. Một delta mới phủ fragment nằm ngoài các segment vừa build, nên bỏ nó chỉ trả các fragment đó về tail; một segment vừa gộp phủ đúng các fragment cũ, nên bỏ nó là đúng.
+  - Đổi cách chia shard (ví dụ gộp về một tên) không thuộc chuyển đổi loại index.
 - Đo bốn engine trên 1M × 384 với PQ: độ trễ, recall sau khi gateway gộp, và thời gian làm nóng sau chuyển đổi.
 - Mono s3vectors legs với PQ, volume server Go và Rust, single và distributed.
-- Exit: chuyển FLAT ↔ PQ trên một bảng chia shard, truy vấn liên tục trong lúc chuyển. Chưa đạt điều này thì không bật build PQ chia shard.
+- Exit: chuyển FLAT ↔ PQ trên một bảng chia shard, truy vấn liên tục trong lúc chuyển, kèm một test thêm delta vào một tên shard trong lúc chuyển: transaction commit sau gặp xung đột, và sau cùng không còn segment loại cũ nào. Chưa đạt điều này thì không bật build PQ chia shard.
 
 ## Rủi ro
 
 - **Refine đọc ngẫu nhiên trên volume server.** Khi cache trượt, độ trễ p99 tăng. Trần `C` giới hạn số vector đọc; phase 0 đo tỉ lệ trúng cache.
 - **Bảng mã lệch theo dữ liệu.** Giữa hai lần train lại, dòng mới được mã hóa bằng bảng mã cũ. Quá khoảng 4,2M dòng thì không còn train lại (giới hạn 2.048 partition). Refine bù một phần recall; train lại theo số dòng đã train để dành cho sau.
-- **Lệch phiên bản.** Engine cũ gặp bảng PQ sẽ trả khoảng cách nén. Phát hành engine trước worker, và mặc định `flat`.
+- **Lệch phiên bản.** Engine cũ gặp bảng PQ sẽ trả khoảng cách nén. Worker kiểm tra capability trước khi build PQ; phần còn hở là hạ cấp engine sau khi bảng đã PQ (xem Tương thích phiên bản).
 - **Thời gian build.** Train bảng mã và mã hóa mọi vector có thể vượt timeout 3600 giây với bảng lớn. Phase 0 đo; nếu cần, nâng timeout riêng cho PQ. Bảng nào vẫn thất bại thì tự hạ về IVF_FLAT (xem Chịu lỗi), nên không lặp mãi.
 - **Dot product.** Lance không train trên phần dư với dot product, nên recall có thể thấp hơn L2 và cosine. Phase 0 có một bộ dữ liệu dot product.
 - **Filter chọn lọc.** Đây là rủi ro của DEV_PLAN và còn nguyên với PQ. Prefilter có thể làm Lance dò thêm partition tới `maximum_nprobes`, và refine nhân thêm số vector gốc phải đọc.
@@ -297,7 +312,6 @@ Các yêu cầu của DEV_PLAN giữ nguyên. Bên dưới là phần PQ chạm 
 
 - Ngưỡng mặc định của `auto`: 1024 MB có hợp lý không, hay nên tính theo phần cache index của engine?
 - `F` và `C` có nên là tham số dòng lệnh của `weed-vector` không? Hiện engine không có cờ nào cho cache; nó tự chia một phần tư bộ nhớ theo tỉ lệ 2:4:1 (`CacheSizes::detect`).
-- Worker có nên kiểm tra phiên bản engine đã đăng ký với master trước khi build PQ không? Thông tin đăng ký hiện có mang phiên bản không?
 - Khi nào cân nhắc đổi mặc định từ `flat` sang `auto`?
 - **Lỗi đọc khi refine.** Refine đọc cùng fragment với quét tail và `return_data`, nên đây không phải loại lỗi mới, chỉ là thêm lần đọc. Tham khảo:
   - SeaweedFS #12917 thêm hedged read cho chunk trong `weed/util/http`: một vị trí im lặng quá 200 ms (header) hoặc 100 ms (body) thì hỏi thêm vị trí kế, tối đa hai lần, với ngân sách khoảng 10% số lần đọc. Client Rust `sw-client` mà engine dùng chưa có cơ chế này; nó thử từng vị trí với timeout 10 giây.
