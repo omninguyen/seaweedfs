@@ -1,0 +1,119 @@
+name: "IVF_PQ Phase 0 Benchmark"
+
+# Plain-Lance measurements behind seaweed-vector/docs/ivf-pq.md, phase 0.
+# A pull request touching the benchmark runs a small smoke configuration;
+# the full suite (1M rows) runs on demand.
+on:
+  pull_request:
+    branches: [ master ]
+    paths:
+      - 'seaweed-vector/crates/core/examples/ivf_pq_bench.rs'
+      - '.github/workflows/ivf-pq-bench.yml'
+  workflow_dispatch:
+    inputs:
+      rows:
+        description: Rows per table
+        default: '1000000'
+      queries:
+        description: Timed queries per configuration
+        default: '200'
+      gate:
+        description: Fail when the phase 0 exit criteria fail
+        type: boolean
+        default: true
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: IVF_PQ ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: cosine-384
+            metric: cosine
+            dim: 384
+          - name: l2-1024
+            metric: l2
+            dim: 1024
+          - name: dot-384
+            metric: dot
+            dim: 384
+    env:
+      ROWS: ${{ github.event_name == 'workflow_dispatch' && inputs.rows || '100000' }}
+      QUERIES: ${{ github.event_name == 'workflow_dispatch' && inputs.queries || '100' }}
+      GATE: ${{ (github.event_name != 'workflow_dispatch' || inputs.gate) && '--gate' || '' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Fingerprint build toolchain
+        id: toolchain
+        run: echo "fingerprint=$(getconf GNU_LIBC_VERSION | tr ' ' '-')-rustc-$(rustc -V | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+
+      - name: Cache cargo registry and target
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            seaweed-vector/target/release
+          key: rust-vector-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('seaweed-vector/Cargo.lock') }}
+          restore-keys: |
+            rust-vector-${{ steps.toolchain.outputs.fingerprint }}-
+
+      - name: Build the benchmark
+        run: cd seaweed-vector && cargo build --release --example ivf_pq_bench
+
+      # The table, its indexes and Lance's build spill go to the runner's
+      # scratch disk; TMPDIR is a directory of its own so its growth is the
+      # build's.
+      - name: Prepare scratch space
+        run: |
+          sudo mkdir -p /mnt/ivf-pq/data /mnt/ivf-pq/tmp
+          sudo chown -R "$USER" /mnt/ivf-pq
+
+      - name: Run
+        env:
+          TMPDIR: /mnt/ivf-pq/tmp
+        run: |
+          set -o pipefail
+          seaweed-vector/target/release/examples/ivf_pq_bench \
+            --rows "$ROWS" --dim ${{ matrix.dim }} --metric ${{ matrix.metric }} \
+            --queries "$QUERIES" --dir /mnt/ivf-pq/data/table \
+            --report "$RUNNER_TEMP/ivf-pq-${{ matrix.name }}.json" $GATE \
+            | tee "$RUNNER_TEMP/ivf-pq-${{ matrix.name }}.txt"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### IVF_PQ ${{ matrix.name }}, $ROWS rows"
+            echo '```'
+            cat "$RUNNER_TEMP/ivf-pq-${{ matrix.name }}.txt" 2>/dev/null || echo "no output"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ivf-pq-${{ matrix.name }}
+          path: |
+            ${{ runner.temp }}/ivf-pq-${{ matrix.name }}.json
+            ${{ runner.temp }}/ivf-pq-${{ matrix.name }}.txt
+          if-no-files-found: ignore
+          retention-days: 30

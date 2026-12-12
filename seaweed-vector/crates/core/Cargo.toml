@@ -45,6 +45,9 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+# Decoding index_details and the cleanup cutoff in the IVF_PQ feasibility tests.
+prost = "0.14"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [lints]
 workspace = true
