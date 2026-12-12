@@ -78,7 +78,7 @@ Khi build: admin đặt chính sách, worker chọn tham số, build IVF_PQ từ
 Năm điều của DEV_PLAN giữ nguyên với IVF_PQ. Thiết kế này thêm điều thứ sáu.
 
 1. **Segments**: mỗi delta IVF_PQ vẫn mang bitmap fragment. Build, thêm delta, gộp, train lại và chuyển đổi đều phải để `coverage_known == true`.
-2. **Names**: index PQ giữ tên `vector_idx`. Không bao giờ có IVF_FLAT và IVF_PQ cùng một tên.
+2. **Names**: build không chia shard giữ tên `vector_idx`. Build chia shard (phase 4) giữ quy tắc của DEV_PLAN: mỗi shard một tên riêng (`<column>-w<worker>-v<version>`). Mọi segment dưới một tên, và mọi tên trong một bộ shard, cùng một loại index: không bao giờ trộn IVF_FLAT và IVF_PQ.
 3. **Tail**: fragment chưa có index vẫn được quét chính xác. Dòng ghi trong lúc chuyển đổi cũng nằm ở đây.
 4. **Bytes**: `resident_bytes` vẫn là kích thước file index, giờ nhỏ hơn khoảng 30 lần. Đúng như DEV_PLAN ghi: *"PQ only makes slots smaller"*.
 5. **Versions**: build, train lại và chuyển đổi đều commit một phiên bản dataset mới qua cùng đường commit. Page lease và cleanup giữ nguyên.
@@ -107,10 +107,15 @@ Năm điều của DEV_PLAN giữ nguyên với IVF_PQ. Thiết kế này thêm 
 
 Vẫn là job `lance_vector_index` trong `weed-worker`. Không có job mới.
 
-- **Detection**: giữ điều kiện hiện có cho bảng chưa có index. Thêm một nhánh cho bảng đã có index: nếu loại index đang có khác với loại mà chính sách chọn cho bảng đó, đề xuất một job chuyển đổi. Hiện bước này bỏ qua mọi bảng có `is_indexed`. Bảng có nhiều tên index (build chia shard) không được đề xuất, giống quy tắc train lại.
+- **Detection**: giữ điều kiện hiện có cho bảng chưa có index. Thêm một nhánh cho bảng đã có index: nếu loại index đang có khác với loại mà chính sách chọn cho bảng đó, đề xuất một job chuyển đổi. Hiện bước này bỏ qua mọi bảng có `is_indexed`. Bảng có nhiều tên index (build chia shard) không được đề xuất ở đây, giống quy tắc train lại; chuyển đổi cho bảng đó thuộc phase 4.
 - **Execution**: `choose_params(rows, dim, policy)` trả `IndexParams::Flat { partitions }` hoặc `IndexParams::Pq { partitions, num_sub_vectors, num_bits }`. `build_with` nhận `IndexParams` và gọi `ivf_flat` hoặc `ivf_pq(partitions, 8, num_sub_vectors, metric, 50)`. Build mới dùng `replace = false`, chuyển đổi dùng `replace = true` với cùng tên `vector_idx`.
+- **Execution kiểm tra lại trên phiên bản vừa mở.** Hiện `skip_reason(is_indexed(..))` trong `jobs/vector_index.rs` báo thành công "already indexed" và dừng trước khi build. Điều kiện này đổi thành: dừng chỉ khi bảng đã có index đúng loại mà `choose_params` chọn; khác loại thì build với `replace = true`; nhiều tên thì dừng và ghi lý do. Nhờ vậy một job chuyển đổi đã lỗi thời (bảng đã đổi loại sau detection) không build lại vô ích.
 - **Chuyển đổi là một lần commit.** Trong lúc build, truy vấn vẫn dùng index cũ. Truy vấn đầu tiên sau commit thấy index mới, vì engine mở phiên bản mới nhất mỗi request. File index cũ được `lance_cleanup_versions` dọn khi phiên bản cũ hết hạn, và vẫn tôn trọng page lease.
-- **Dedupe**: job chuyển đổi dùng chung `dedupe_key` theo bảng với job build, để không có hai job thay index cùng lúc.
+- **Hai job ghi index cùng lúc trên một bảng.** `dedupe_key` là `{JOB_TYPE}:{bảng}`, nên chuyển đổi (`lance_vector_index`) không chung khóa với thêm delta, gộp hay train lại (`lance_optimize_indices`). Hai job này có thể chạy song song khi `max_concurrency` > 1 hoặc có nhiều worker. Cơ chế giữ an toàn là bước kiểm tra xung đột của Lance, không phải dedupe:
+  - Mọi lần ghi index ở đây (build, chuyển đổi, thêm delta, gộp, train lại) là một transaction `CreateIndex` trên tên `vector_idx`. Lance 10 trả `RetryableCommitConflict` cho transaction `CreateIndex` thứ hai cùng tên nếu transaction kia đã commit sau phiên bản nó đọc (`check_create_index_txn` trong `io/commit/conflict_resolver.rs`; test `test_concurrent_replace_index_same_name_returns_retryable_conflict`). Lần thay thế đã lỗi thời sẽ thất bại chứ không commit.
+  - Hai job không build lại khi gặp lỗi này (khác vòng retry rẻ của `text_index.rs`). Job báo lỗi; lần detection sau quyết định lại trên phiên bản mới.
+  - `lance_optimize_indices` tính `retrain_due` trên phiên bản nó mở, nên một lần train lại bắt đầu sau chuyển đổi sẽ train lại đúng loại mới.
+  - Không chọn cách khóa loại trừ theo bảng giữa hai loại job: bước kiểm tra của Lance đã có sẵn cho mọi job ghi `vector_idx`, không cần thêm trạng thái chung. Bộ shard mang tên khác nên không được bước này bảo vệ; phase 4 lo phần đó. Phase 0 kiểm lại bằng một test chuyển đổi chạy đua với train lại.
 - **Kết quả job**: thêm `index_type`, `num_sub_vectors`, `previous_index_type` và thời gian build vào `output_values`.
 - **Vì sao vẫn là worker**: cùng lý do DEV_PLAN đã nêu. Build PQ còn nặng hơn IVF_FLAT vì phải train thêm bảng mã và mã hóa mọi vector. Plugin job mặc định tắt cho tới khi người vận hành bật, nên đây cũng là công tắc triển khai.
 
@@ -172,7 +177,7 @@ PQ giảm kích thước index khoảng 30 lần, nhưng không giảm dữ li�
   - Phát hành phase 1 (engine) trước phase 2 (worker).
   - Ghi thứ tự nâng cấp vào mô tả trường `index_type`.
 - **Worker cũ còn sót, bảng đã PQ**: vẫn thêm delta được, vì Lance dùng lại bảng mã. `retrain_due` cũ trả `false` nên bảng không được train lại cho tới khi nâng cấp xong.
-- **Rollback**: đặt lại `index_type = flat`, bước phát hiện sẽ chuyển từng bảng về IVF_FLAT. Fragment gốc chưa từng bị đổi, nên không cần migration.
+- **Rollback**: đặt lại `index_type = flat`, bước phát hiện sẽ chuyển từng bảng một tên về IVF_FLAT. Fragment gốc chưa từng bị đổi, nên không cần migration. Bảng chia shard không đi qua bước này; rollback của chúng là chuyển đổi theo shard của phase 4, và build PQ chia shard chỉ được bật khi đường đó đã có.
 
 ### API surface
 
@@ -199,6 +204,7 @@ Các yêu cầu của DEV_PLAN giữ nguyên. Bên dưới là phần PQ chạm 
   - `compact_files` giữ bitmap với IVF_PQ.
   - `replace = true` thay index trong một lần commit.
   - Dòng đã xóa vẫn bị loại khi refine.
+  - Chuyển đổi chạy đua với train lại: transaction commit sau nhận `RetryableCommitConflict`, bảng giữ đúng loại của transaction commit trước.
 - Exit: recall@10 ≥ 0,9 với factor mặc định; index ≤ 1/8 IVF_FLAT; build 1M × 1024 dưới 3600 giây. Chốt `F`, `C`, `pq_min_vector_mb` bằng số đo, và có câu trả lời bằng văn bản cho từng mục xác nhận.
 
 ### Phase 1 — Đường truy vấn của engine (small)
@@ -223,6 +229,7 @@ Các yêu cầu của DEV_PLAN giữ nguyên. Bên dưới là phần PQ chạm 
   - `choose_params` với số chiều 384, 100 và 97, và bảng dưới 65.536 dòng.
   - Chuyển FLAT ↔ PQ mà bitmap phạm vi bao phủ vẫn đủ.
   - Train lại PQ giữ `num_sub_vectors`.
+  - Execution dừng khi bảng đã đúng loại, chuyển đổi khi khác loại, và dừng với lý do khi có nhiều tên.
 - Exit: một cụm mới với `index_type = pq` tự build IVF_PQ cho bảng 100k vector. Các test bảng nhỏ vẫn chính xác.
 
 ### Phase 3 — Kiểm thử tích hợp, docs và gates (small)
@@ -235,8 +242,10 @@ Các yêu cầu của DEV_PLAN giữ nguyên. Bên dưới là phần PQ chạm 
 ### Phase 4 — Build PQ chia shard cho Enterprise (medium)
 
 - `build_index_task` nhận `IndexParams`, mỗi shard train bảng mã riêng.
+- Chuyển đổi theo shard, cũng là đường rollback của bảng chia shard: build bộ index thay thế (một tên, hoặc bộ shard mới với tên `-v<phiên bản mới>`) bằng `execute_uncommitted`, rồi commit một transaction `CreateIndex` duy nhất thêm segment mới (`new_indices`) và bỏ mọi segment của các tên cũ (`removed_indices`). Không có lúc nào hai bộ tên cùng phủ một fragment. Một delta thêm vào tên cũ trong lúc build phải làm transaction này thất bại, không bị bỏ sót.
 - Đo bốn engine trên 1M × 384 với PQ: độ trễ, recall sau khi gateway gộp, và thời gian làm nóng sau chuyển đổi.
 - Mono s3vectors legs với PQ, volume server Go và Rust, single và distributed.
+- Exit: chuyển FLAT ↔ PQ trên một bảng chia shard, truy vấn liên tục trong lúc chuyển. Chưa đạt điều này thì không bật build PQ chia shard.
 
 ## Rủi ro
 
