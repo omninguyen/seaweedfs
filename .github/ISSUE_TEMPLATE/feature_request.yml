@@ -1,0 +1,77 @@
+name: Feature request
+description: Propose a new feature or a change to an existing one
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing issues and discussions first. Questions go to
+        https://github.com/seaweedfs/seaweedfs/discussions.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - master
+        - volume
+        - filer
+        - mount
+        - S3 gateway
+        - S3 Tables / Iceberg
+        - S3 Vectors
+        - Lance
+        - admin / worker
+        - shell
+        - other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What can't you do today, and who hits it? Include sizes, rates or errors if you have them.
+      placeholder: "A 10M-vector index takes 60 GB on disk and every query reads ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What should change? Name the API, flag, config or command a user would see.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other approaches, workarounds you use today, and how other systems solve it.
+
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Compatibility
+      description: Does it change stored data, wire protocols or defaults? What happens on upgrade, downgrade and in a mixed-version cluster?
+
+  - type: textarea
+    id: testing
+    attributes:
+      label: How to verify
+      description: Tests or benchmarks that would show it works, with the numbers you expect.
+
+  - type: input
+    id: design
+    attributes:
+      label: Design doc or PR
+      description: Link, if there is one.
+
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution
+      options:
+        - label: I am willing to submit a PR for this.
