@@ -45,14 +45,14 @@ At build time the admin sets the policy, and the worker picks parameters, builds
 
 ### Public contract
 
-DEV_PLAN's five points hold unchanged for IVF_PQ. This design adds a sixth.
+The first five points are rules the engine and worker already follow for IVF_FLAT; they hold unchanged for IVF_PQ. The sixth is new.
 
 1. **Segments**: every IVF_PQ delta still carries a fragment bitmap. Build, delta, merge, retrain and conversion must all leave `coverage_known == true`.
-2. **Names**: the open-source job only writes the name `vector_idx`, and never changes a table with several index names. All segments under one name are one index type: IVF_FLAT and IVF_PQ are never mixed.
+2. **Names**: the worker only writes the name `vector_idx`, and never changes a table with several index names (a sharded build leaves one name per shard). All segments under one name are one index type: IVF_FLAT and IVF_PQ are never mixed.
 3. **Tail**: unindexed fragments are still scanned exactly. Rows written during a conversion land here too.
 4. **Bytes**: `resident_bytes` is still the index file size, now about 30 times smaller.
 5. **Versions**: build, retrain and conversion all commit a new dataset version through the same commit path. Page leases and cleanup are unchanged.
-6. **Distances** (new): every distance that leaves the engine is a true distance in the table's metric, whatever index produced it. Clients, paging, the exact-scan fallback and the partial top-k merge DEV_PLAN describes all rely on this.
+6. **Distances** (new): every distance that leaves the engine is a true distance in the table's metric, whatever index produced it. Clients, paging, the exact-scan fallback and the partial top-k merge across engines all rely on this.
 
 ### Index type and parameters
 
@@ -102,7 +102,7 @@ Still the `lance_vector_index` job in `weed-worker`. No new job.
   - No per-table exclusive lock between the two job types: Lance's check already covers every job that writes `vector_idx`, with no shared state to add. Lance compares names only across `new_indices` (`check_create_index_txn`), not `removed_indices`, and removes segments by UUID, not by name (`Transaction::build_manifest`). So the check only protects two writes of the same name; that is one more reason the design does not touch tables with several index names. Phase 0 re-checks this with a conversion racing a retrain.
   - The admin's `dedupe_key` is not a lock either: it only filters new proposals of the same job type while one is running (`filterProposalsWithActiveJobs`), and stops applying once a job is deemed stuck.
 - **Job result**: add `index_type`, `num_sub_vectors`, `previous_index_type` and build time to `output_values`.
-- **Why still the worker**: for the reasons DEV_PLAN gives. A PQ build is heavier than IVF_FLAT, since it also trains a codebook and encodes every vector. Plugin jobs are off until the operator turns them on, so this is also the rollout switch.
+- **Why still the worker**: building an index is heavy work that stays off the serving path, so the engine never trains. A PQ build is heavier than IVF_FLAT, since it also trains a codebook and encodes every vector. Plugin jobs are off until the operator turns them on, so this is also the rollout switch.
 
 ### Keeping the index covering, and retraining
 
@@ -118,7 +118,7 @@ Still the `lance_vector_index` job in `weed-worker`. No new job.
   - Currently IVF_PQ with 0 < rows < 32,768: go to IVF_FLAT.
   - No rows left: drop the index. `drop_index` commits a `CreateIndex` with no `new_indices`, so Lance's same-name check does not protect it. It removes the segment UUIDs it read, so a segment built concurrently survives; that segment covers real fragments, so it is still correct.
   - When the table grows again, detection moves it back to PQ per the policy. Tables with several index names keep today's purge behaviour: purge does not rebuild through `vector_idx` on them, since that would mix names.
-- **Compaction**: DEV_PLAN confirmed that Lance 10 keeps the bitmap through `compact_files` with IVF_FLAT. Phase 0 re-checks with IVF_PQ.
+- **Compaction**: with IVF_FLAT, Lance 10 keeps the coverage bitmap through `compact_files`. Phase 0 re-checks with IVF_PQ.
 
 ### Query path and refine
 
@@ -128,7 +128,7 @@ The engine refines whenever it searches through an IVF_PQ index. This is how poi
   - The API returns distances to clients.
   - `knn_combined` ranks index results together with the tail's true distances.
   - Paging orders by (distance, key), and compressed distances tie more often.
-  - The partial top-k merge across engines that DEV_PLAN describes, where each engine may read a delta with its own codebook.
+  - The partial top-k merge across engines, where each engine may read a delta with its own codebook.
   - Without refine, all four rank distances on different scales together.
 - **Refine does not depend on `nprobes`.** Today `query::scanner` calls `default_probes` only when `query.nprobes` is `None`; with `Some(n)` it only checks an index name exists and sets `Probes { min: n, max: n }`, without opening the index. And `nprobes` is always set for paged `QueryVectors` (`paged_probes`), paged `QueryTextVectors` (`text_query.rs`), the CLI's `--nprobes` flag, and any other `query` caller that passes `nprobes`. So `scanner` gets the `IndexProfile` on both branches: `nprobes` only decides how many partitions to probe, and whether to refine always follows the profile.
 - **The factor is capped.** `k` is the number of candidates the engine already fetches:
@@ -187,7 +187,7 @@ These estimates count the vectors or PQ codes plus an 8-byte row id per row.
     - `ClusterContext` gains `repeated string vector_grpc_addresses = 7`, filled by the admin in `plugin_api.go` like `s3_grpc_addresses`.
     - `AdminCluster::observe` stores this list. It does not keep the old list when the admin sends an empty one: the old list could miss an old engine that just registered.
     - The worker loads the TLS client with `grpc_client_tls("grpc.client", "grpc.vector")`, the same `[grpc.vector]` section `weed-vector` uses, so it works under mTLS.
-  - An empty list, or an engine that does not report `SERVING`: no PQ build. An unindexed table gets no build yet, and an indexed table stays as it is: a cluster that is not ready is no reason to change the index type the policy chose, and upgrading engines before workers is the order the README already gives. The job lists the engines missing the capability in its summary. This is not recorded in `pq_state`.
+  - An empty list, or an engine that does not report `SERVING`: no PQ build. An unindexed table gets no build yet, and an indexed table stays as it is: a cluster that is not ready is no reason to change the index type the policy chose, and engines before workers is already the documented upgrade order. The job lists the engines missing the capability in its summary. This is not recorded in `pq_state`.
   - Still open: an old engine registering after the check (an engine downgrade). The engine downgrade procedure, written into the `index_type` field description and the README:
     1. Set `index_type = flat` and wait until every table is back on IVF_FLAT.
     2. Wait at least another `2 × queryPageLease` (10 minutes; `queryPageLease` is 5 minutes, `weed/s3api/s3vectors/query.go`) after the last conversion. A conversion does not invalidate page tokens already issued: the next page sends the old version and lease again (`handlers.go`), so the engine that receives it reads the version that still has the PQ index. A lease is not renewed, but it is created when the first page finishes, not when the first page opens the version: a first page that opened the PQ version just before the conversion commit (`read_leased` in `query_within`) can still create its lease after that commit (`take_page_lease`), and the lease expires 5 minutes after creation (`maintenance::take_page_lease`). The first page is bounded by the lease duration from the start of the request (`read_deadline`, `within_deadline`), and a lease created past that bound is deleted at once (`take_page_lease` in `service.rs`). So the latest lease on a PQ version expires at most 5 + 5 minutes after the conversion commit, and after that the engine returns a lease-expired error instead of compressed distances. This bound holds for queries through the S3 Vectors gateway, because the gateway sets `Table.version` only together with a page lease (`handlers.go`); first pages and unpaged queries always read the latest version.
@@ -199,7 +199,7 @@ These estimates count the vectors or PQ codes plus an 8-byte row id per row.
   - The conversion job records the version and time of its commit in `output_values`, so the operator knows when step 2 is done and can compare in step 3.
 - **Rolling upgrade of `weed-worker`**: the new form fields come with `descriptor_version: 2` (currently 1 in `VectorIndexHandler::descriptor`). The admin keeps a stored descriptor only when its `DescriptorVersion` is greater than the incoming one (`config_store.go`), so if it stayed at 1, an old worker re-registering would overwrite it and drop the new fields from the Admin UI. During the upgrade an old worker may still build IVF_FLAT for a table the policy puts on PQ; detection on a new worker converts that table later.
 - **An old worker left over, table already PQ**: it can still add deltas, since Lance reuses the codebook. The old `retrain_due` returns `false`, so the table is not retrained until the upgrade completes.
-- **Rollback**: set `index_type = flat` again and detection converts each single-name table back to IVF_FLAT. The raw fragments were never changed, so no migration is needed. Tables with several index names do not go through this step (see "No conflict with Enterprise").
+- **Rollback**: set `index_type = flat` again and detection converts each single-name table back to IVF_FLAT. The raw fragments were never changed, so no migration is needed. Tables with several index names do not go through this step (see "Code changes").
 
 ### Fault tolerance
 
@@ -255,17 +255,16 @@ Engine failures:
 
 No new parameter in the S3 Vectors API; the AWS API does not name an algorithm either. A possible later item: choose the index type per index, stored in the vector column's metadata at `CreateIndex` like `distance_metric`. That would be a SeaweedFS-specific extension.
 
-### No conflict with Enterprise
+### Code changes
 
-The Enterprise edition is closed source and maintained separately. This design changes only the open-source part, keeps what `DEV_PLAN.md` lists as shared with Enterprise, and claims nothing about Enterprise internals (how W is computed, placement, segment warming, the router).
+New behaviour goes through new functions and types instead of changing existing ones: no signature changes and no new fields on public structs, since callers that build those structs with literals would break.
 
-- **No change to tables with several index names.** Tables created by sharded builds are not modified by any open-source job:
-  - `lance_vector_index` detection, both the build and the conversion branch, skips them.
+- **Tables with several index names are left alone.** A sharded build leaves one index name per shard. No job in this design modifies such a table:
+  - `lance_vector_index` detection, both the build and the conversion branch, skips it.
   - Execution stops and records why if a table has several names.
   - Retraining is still refused as today.
   - Purge keeps today's behaviour and does not change the index type.
   - `pq_state` is written only on the table the job is building.
-- **Shared Rust interfaces stay the same.** New functionality goes through new functions and types; no signature changes and no new fields on public structs, since external crates that build structs with literals would break.
 
 | Interface | This design |
 | --- | --- |
@@ -276,19 +275,18 @@ The Enterprise edition is closed source and maintained separately. This design c
 | `retrain_due`, `optimize` | Same signatures; also accept single-name IVF_PQ tables. |
 | `segments.rs`, `coverage`, `index_names`, `optimize_policy`, `MAX_DELTAS`, `INDEX_NAME`, `partitions_for` | Unchanged. |
 | `sw-client` API | Unchanged. |
-| `weed/pb/vector.proto` | Unchanged. The design does not touch the Enterprise protos. |
+| `weed/pb/vector.proto` | Unchanged. |
 | `weed/pb/plugin.proto` | Adds `ClusterContext.vector_grpc_addresses = 7`, backward compatible. |
 
 - **Behaviour changes in shared code**, to be stated in the PR descriptions of phases 1 and 2:
   - `query::scanner` refines on every table with an IVF_PQ segment, for every caller. Results become more correct, not less, but each query reads more raw vectors.
   - `retrain_due` and `optimize` accept single-name IVF_PQ tables.
-- **Clusters with Enterprise engines are not supported.** The worker checks the capability only on the `vector` nodes the master lists; it does not know whether Enterprise engines register that way. The `index_type` field description says IVF_PQ is for open-source clusters only, and the default is `flat`.
 
 ## Phases
 
 ### Phase 0 — Measure before deciding (small)
 
-- Benchmark on plain Lance, with no SeaweedFS code changes. Use 1M × 384 cosine (the configuration of DEV_PLAN's numbers), 1M × 1024 L2 and a dot product set. Data is drawn around shared centres (`PERF_CLUSTERS`), because IVF needs structured data.
+- Benchmark on plain Lance, with no SeaweedFS code changes. Use 1M × 384 cosine (1.5 GB of raw vectors, the size behind the memory estimate above), 1M × 1024 L2 and a dot product set. Data is drawn around shared centres, as the `test/s3vectors` performance suite draws it (`PERF_CLUSTERS`), because IVF needs structured data.
 - Compare IVF_FLAT, IVF_PQ without refine, and IVF_PQ with refine factors 1, 2 and 4. Measure recall@10, p50 and p99 latency, engine RSS, index size, build time, ranges and bytes read per query. Measure with no filter, a 10% filter and a 1% filter.
 - Measure the worker's peak RAM and temp disk when building IVF_PQ at 1M × 1024 (Lance writes intermediate files when shuffling partitions), to record the worker's resource requirements in the README.
 - Confirm the Lance behaviours the design relies on:
@@ -314,7 +312,7 @@ The Enterprise edition is closed source and maintained separately. This design c
   - Correct ranking when merged with the tail.
   - The pages of a PQ table join into exactly one top-K.
   - Deletes and upserts are correct with PQ.
-- Exit: no behaviour change on IVF_FLAT tables, no change to the interfaces in the table under "No conflict with Enterprise", released before phase 2.
+- Exit: no behaviour change on IVF_FLAT tables, no change to the interfaces in the table under "Code changes", released before phase 2.
 
 ### Phase 2 — Worker build job (medium)
 
@@ -343,7 +341,7 @@ The Enterprise edition is closed source and maintained separately. This design c
   - `pq_state`: bumped before a build, deleted on success, commit conflicts counted, transient I/O errors refunded up to the limit; at `pq_max_attempts` `choose_params` does not go to PQ; waits grow 1, 2, 4, 7 days; a doubled row count (for `untrainable`) or a config change retries. A table already on IVF_PQ ignores and clears `pq_state`; an `IncompatibleTransaction` when writing `pq_state` means no PQ build that run.
   - Blocked by `attempts` or `invalid`: an unindexed table gets no build, an IVF_FLAT table stays, detection reports it; `invalid` retries only on a config change. Missing capability: an unindexed table does not get IVF_FLAT instead.
   - Cleanup with `retain_hours = 0` during a build does not abort the build; `CancelRequest` and a dropped stream stop the build and release the slot; an orphan UUID in `pq_state` is deleted on the next run.
-- Exit: a fresh cluster with `index_type = pq` builds IVF_PQ on its own for a 100k-vector table. Small-table tests stay exact. No change to the interfaces in the table under "No conflict with Enterprise".
+- Exit: a fresh cluster with `index_type = pq` builds IVF_PQ on its own for a 100k-vector table. Small-table tests stay exact. No change to the interfaces in the table under "Code changes".
 
 ### Phase 3 — Integration tests, docs and gates (small)
 
@@ -360,9 +358,9 @@ The Enterprise edition is closed source and maintained separately. This design c
 - **Large unindexed tables while blocked.** Every query on such a table scans all raw vectors exactly (about 30.7 GB for a 10M × 768 table). LanceDB Cloud guards against this with a brute-force limit, refusing queries on large tables instead of running them; the SeaweedFS engine has no such limit yet. This design only reports blocked tables to the admin; an exact-scan limit is a separate change.
 - **Version skew.** An old engine meeting a PQ table returns compressed distances. The worker checks the capability before building PQ; what stays open is an engine downgrade after tables are on PQ (see Version compatibility).
 - **Build time.** Training the codebook and encoding every vector can exceed the 3600-second timeout on large tables. Phase 0 measures; if needed, raise the timeout for PQ only. Tables that still fail are blocked from PQ with growing waits (see Fault tolerance), so they do not loop forever.
-- **Shared code changes behaviour.** Enterprise shares `query`; refine turns on for IVF_PQ tables for every caller. Signatures do not change, and the change is stated in the PR description.
+- **Shared code changes behaviour.** `query` is shared by every caller, so refine turns on for IVF_PQ tables for all of them. Signatures do not change, and the change is stated in the PR description.
 - **Dot product.** Lance does not train on residuals for dot product, so recall may be lower than with L2 and cosine. Phase 0 includes a dot product set.
-- **Selective filters.** This is a DEV_PLAN risk and stays with PQ. A prefilter can make Lance probe more partitions, up to `maximum_nprobes`, and refine multiplies the raw vectors to read. Because the engine asks for `k × factor` candidates, Lance probes even more partitions under a filter than before; phase 0 measures latency with 10% and 1% filters.
+- **Selective filters.** This risk exists today with IVF_FLAT and stays with PQ. A prefilter can make Lance probe more partitions, up to `maximum_nprobes`, and refine multiplies the raw vectors to read. Because the engine asks for `k × factor` candidates, Lance probes even more partitions under a filter than before; phase 0 measures latency with 10% and 1% filters.
 
 ## Open questions
 
