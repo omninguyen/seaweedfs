@@ -27,7 +27,7 @@ PQ is created by the worker when it builds the index, and lives next to the raw 
 ```mermaid
 flowchart LR
     put["PutVectors"] --> rows["Committed Lance rows"]
-    policy["Admin policy: flat, pq or auto"] --> build["Plugin worker trains IVF_PQ"]
+    policy["Admin policy: flat or pq"] --> build["Plugin worker trains IVF_PQ"]
     rows -->|raw vectors| build
     build -->|one commit| pq["IVF_PQ segments"]
     rows -->|uncovered fragments| delta["Optimize job adds a delta with the same codebook"]
@@ -56,10 +56,10 @@ The first five points are rules the engine and worker already follow for IVF_FLA
 
 ### Index type and parameters
 
-- **The operator chooses; the default is IVF_FLAT.** The `lance_vector_index` form gains `index_type`: `flat` (default), `pq`, or `auto`. `auto` picks PQ when rows × dimension × 4 bytes exceeds `pq_min_vector_mb` (proposed 1024, settled in phase 0).
-- **Thresholds with hysteresis, so tables do not flip.** `choose_params` also takes the table's current index type:
-  - Up to PQ when rows ≥ 65,536 and, under `auto`, the vector size ≥ `pq_min_vector_mb`.
-  - Down to IVF_FLAT when the policy is `flat`, or rows < 32,768, or, under `auto`, the vector size < `pq_min_vector_mb / 2`.
+- **The operator chooses; the default is IVF_FLAT.** The `lance_vector_index` form gains `index_type`: `flat` (default) or `pq`.
+- **Row thresholds with hysteresis, so tables do not flip.** `choose_params` also takes the table's current index type:
+  - Up to PQ when the policy is `pq` and rows ≥ 65,536.
+  - Down to IVF_FLAT when the policy is `flat`, or rows < 32,768.
   - Between the two thresholds the current type is kept. A table hovering around one threshold is not rebuilt every detection cycle.
 - **Only one job decides.** `lance_optimize_indices` keeps the type and parameters recorded in the Lance index itself, so the configuration cannot drift between the two forms.
   - The index type and `num_sub_vectors` / `nbits` are read from `IndexMetadata.index_details` in the manifest (`VectorIndexDetails`, as Lance's `derive_vector_index_type` and `vector_params_from_details` do), with no I/O. `index_settings` today reads only `num_partitions`, `index_type` and `metric_type` at the top level of `index_statistics`; for IVF_PQ, `num_sub_vectors` and `nbits` sit in the nested `sub_index` object. The index is opened only when `index_details` is empty. PQ parameters come through a new function and struct (`pq_settings`), not new fields on `IndexSettings`.
@@ -271,7 +271,7 @@ New behaviour goes through new functions and types instead of changing existing 
   - Deleted rows are still excluded by refine.
   - A conversion racing a retrain: the transaction that commits later gets `RetryableCommitConflict`, and the table keeps the type of the one that committed first.
   - Two `CreateIndex`es with different names do not conflict, and `removed_indices` removes by UUID.
-- Exit: recall@10 ≥ 0.9 at the default factor; index ≤ 1/8 of IVF_FLAT; a 1M × 1024 build under 3600 seconds. Settle `F`, `C` and `pq_min_vector_mb` from measurements, with a written answer for each item to confirm.
+- Exit: recall@10 ≥ 0.9 at the default factor; index ≤ 1/8 of IVF_FLAT; a 1M × 1024 build under 3600 seconds. Settle `F` and `C` from measurements, with a written answer for each item to confirm.
 
 ### Phase 1: Engine query path
 
@@ -291,7 +291,7 @@ New behaviour goes through new functions and types instead of changing existing 
 ### Phase 2: Worker build job
 
 - New `IndexParams`, `choose_params`, `build_with_params` and `pq_settings`; `build`, `build_with` and `index_settings` unchanged.
-- The `lance_vector_index` form gets `index_type`, `pq_min_vector_mb`, `pq_sub_vector_dim`, `pq_max_attempts` and `pq_retry_after_days`, default `flat`.
+- The `lance_vector_index` form gets `index_type`, `pq_sub_vector_dim`, `pq_max_attempts` and `pq_retry_after_days`, default `flat`.
 - Prerequisite, done before any other part of this phase: the job cancels its own build near `execution_timeout` and never commits past it; the worker honours `CancelRequest` through `request_id → CancellationToken`, cancels and waits for every execution when the stream to the admin drops, and reports `running_work` correctly in heartbeats.
 - `weed-worker-build-` version lease for `lance_vector_index` and `lance_optimize_indices`; `oldest_leased` and `reap_expired` accept the new prefix.
 - The PQ build's UUID is chosen up front and recorded in `pq_state`; a later run deletes an orphan `_indices/<uuid>/`. A dedicated `TMPDIR` per `worker_id`, wiped on start.
@@ -333,5 +333,4 @@ New behaviour goes through new functions and types instead of changing existing 
 
 ## Open questions
 
-- The default `auto` threshold: is 1024 MB reasonable, or should it follow the engine's index cache share?
 - Should `F` and `C` be `weed-vector` command-line flags? Today the engine has no cache flags; it takes a quarter of memory and splits it 2:4:1 (`CacheSizes::detect`).
