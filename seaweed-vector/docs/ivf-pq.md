@@ -50,7 +50,7 @@ DEV_PLAN's five points hold unchanged for IVF_PQ. This design adds a sixth.
 1. **Segments**: every IVF_PQ delta still carries a fragment bitmap. Build, delta, merge, retrain and conversion must all leave `coverage_known == true`.
 2. **Names**: the open-source job only writes the name `vector_idx`, and never changes a table with several index names. All segments under one name are one index type: IVF_FLAT and IVF_PQ are never mixed.
 3. **Tail**: unindexed fragments are still scanned exactly. Rows written during a conversion land here too.
-4. **Bytes**: `resident_bytes` is still the index file size, now about 30 times smaller. As DEV_PLAN puts it: *"PQ only makes slots smaller"*.
+4. **Bytes**: `resident_bytes` is still the index file size, now about 30 times smaller.
 5. **Versions**: build, retrain and conversion all commit a new dataset version through the same commit path. Page leases and cleanup are unchanged.
 6. **Distances** (new): every distance that leaves the engine is a true distance in the table's metric, whatever index produced it. Clients, paging, the exact-scan fallback and the partial top-k merge DEV_PLAN describes all rely on this.
 
