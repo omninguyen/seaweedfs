@@ -43,7 +43,7 @@ flowchart LR
 
 At build time the admin sets the policy, and the worker picks parameters, builds IVF_PQ from the raw fragments and commits a new Lance version. At serving time the engine writes fragments on `PutVectors`; on a query it scores PQ codes, refines with the raw vectors and merges with the unindexed rows.
 
-### The contract everyone relies on
+### Public contract
 
 DEV_PLAN's five points hold unchanged for IVF_PQ. This design adds a sixth.
 
