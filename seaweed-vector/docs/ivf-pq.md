@@ -284,7 +284,7 @@ New behaviour goes through new functions and types instead of changing existing 
 
 ## Phases
 
-### Phase 0 — Measure before deciding (small)
+### Phase 0: Measure before deciding
 
 - Benchmark on plain Lance, with no SeaweedFS code changes. Use 1M × 384 cosine (1.5 GB of raw vectors, the size behind the memory estimate above), 1M × 1024 L2 and a dot product set. Data is drawn around shared centres, as the `test/s3vectors` performance suite draws it (`PERF_CLUSTERS`), because IVF needs structured data.
 - Compare IVF_FLAT, IVF_PQ without refine, and IVF_PQ with refine factors 1, 2 and 4. Measure recall@10, p50 and p99 latency, engine RSS, index size, build time, ranges and bytes read per query. Measure with no filter, a 10% filter and a 1% filter.
@@ -298,7 +298,7 @@ New behaviour goes through new functions and types instead of changing existing 
   - Two `CreateIndex`es with different names do not conflict, and `removed_indices` removes by UUID.
 - Exit: recall@10 ≥ 0.9 at the default factor; index ≤ 1/8 of IVF_FLAT; a 1M × 1024 build under 3600 seconds. Settle `F`, `C` and `pq_min_vector_mb` from measurements, with a written answer for each item to confirm.
 
-### Phase 1 — Engine query path (small)
+### Phase 1: Engine query path
 
 - New `index_profile`, cached by segment UUID; `default_probes` unchanged. Test: a table dropped and recreated at the same location with a different index type does not use the old profile.
 - The engine reports the `weed.vector.capability.ivf_pq` capability through gRPC health, next to `METADATA_COLUMNS_CAPABILITY` and `TEXT_FIELDS_CAPABILITY` (`metrics.rs`, `Metrics::set_connected`).
@@ -314,7 +314,7 @@ New behaviour goes through new functions and types instead of changing existing 
   - Deletes and upserts are correct with PQ.
 - Exit: no behaviour change on IVF_FLAT tables, no change to the interfaces in the table under "Code changes", released before phase 2.
 
-### Phase 2 — Worker build job (medium)
+### Phase 2: Worker build job
 
 - New `IndexParams`, `choose_params`, `build_with_params` and `pq_settings`; `build`, `build_with` and `index_settings` unchanged.
 - The `lance_vector_index` form gets `index_type`, `pq_min_vector_mb`, `pq_sub_vector_dim`, `pq_max_attempts` and `pq_retry_after_days`, default `flat`, and `descriptor_version: 2`.
@@ -343,7 +343,7 @@ New behaviour goes through new functions and types instead of changing existing 
   - Cleanup with `retain_hours = 0` during a build does not abort the build; `CancelRequest` and a dropped stream stop the build and release the slot; an orphan UUID in `pq_state` is deleted on the next run.
 - Exit: a fresh cluster with `index_type = pq` builds IVF_PQ on its own for a 100k-vector table. Small-table tests stay exact. No change to the interfaces in the table under "Code changes".
 
-### Phase 3 — Integration tests, docs and gates (small)
+### Phase 3: Integration tests, docs and gates
 
 - `test/s3vectors` runs with a worker on `index_type = pq`, on Go and Rust volume servers. The performance suite adds a PQ configuration and keeps recall@10 ≥ 0.9.
 - Conversion scenario: continuous writes and queries while a table converts FLAT to PQ and back to FLAT. No request fails, no new row goes missing, and page tokens issued before the conversion still work.
