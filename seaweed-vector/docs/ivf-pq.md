@@ -43,7 +43,7 @@ flowchart LR
 
 At build time the admin sets the policy, and the worker picks parameters, builds IVF_PQ from the raw fragments and commits a new Lance version. At serving time the engine writes fragments on `PutVectors`; on a query it scores PQ codes, refines with the raw vectors and merges with the unindexed rows.
 
-### Public contract
+### Invariants
 
 The first five points are rules the engine and worker already follow for IVF_FLAT; they hold unchanged for IVF_PQ. The sixth is new.
 
@@ -122,7 +122,7 @@ Still the `lance_vector_index` job in `weed-worker`. No new job.
 
 ### Query path and refine
 
-The engine refines whenever it searches through an IVF_PQ index. This is how point 6 of the contract holds.
+The engine refines whenever it searches through an IVF_PQ index. This is how invariant 6 holds.
 
 - **Why it is mandatory.**
   - The API returns distances to clients.
@@ -208,7 +208,7 @@ Four principles make every failure end in "slower", "retry" or "error", never in
 1. **Raw vectors are the source of truth; the index is derived.** No step modifies raw fragments, so no data is lost and the index can always be rebuilt. But queries do not fall back to an exact scan on their own: if an index file the manifest references is missing or corrupt, `segment_partitions`, `default_probes` and `ann_with_scope` return an error to `service.rs`, and the request gets HTTP 500 until the index is dropped or rebuilt. IVF_FLAT behaves the same today; this design does not change that.
 2. **Every index change is one atomic Lance commit.** Before the commit nobody sees the new index; after it every new request does. The engine never reads a half-built index.
 3. **The tail is always scanned exactly**, so recall does not drop to 0 when the index is stale or missing.
-4. **Refine always returns true distances** (point 6 of the contract). Quality failures only lower recall.
+4. **Refine always returns true distances** (invariant 6). Quality failures only lower recall.
 
 Worker failures:
 
