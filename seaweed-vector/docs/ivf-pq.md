@@ -24,28 +24,21 @@ Add IVF_PQ as an opt-in second index type for S3 Vectors, for indexes whose raw 
 
 PQ is created by the worker when it builds the index, and lives next to the raw data in the Lance table. The engine only reads that index and refines with the raw vectors.
 
-```
-Build (weed-worker)
-  admin picks index_type: flat | pq | auto
-    → detect: table has no index, or its index type differs from the policy
-    → choose_params(rows, dim, policy)
-    → build_with_params: ivf_pq(partitions, 8, num_sub_vectors, metric, 50)
-        read raw fragments ──► write IVF_PQ index files next to the fragments
-    → commit a new Lance version
-  then lance_optimize_indices: add delta / merge / retrain
-
-Lance table (filer + volume servers)
-  data fragments (raw vectors)
-  + vector_idx index files (IVF_PQ: centroids, codebook, PQ codes)
-
-Query (weed-vector)
-  PutVectors ──► write new fragments (tail, not yet indexed)
-  QueryVectors
-    → open the latest version, IndexProfile { partitions, pq } (cached by segment UUID)
-    → probe partitions, score PQ codes         (index files)
-    → refine: read k × factor raw vectors      (fragments)
-    → merge with the exactly scanned tail
-    → top-k with true distances
+```mermaid
+flowchart LR
+    put["PutVectors"] --> rows["Committed Lance rows"]
+    policy["Admin policy: flat, pq or auto"] --> build["Plugin worker trains IVF_PQ"]
+    rows -->|raw vectors| build
+    build -->|one commit| pq["IVF_PQ segments"]
+    rows -->|uncovered fragments| delta["Optimize job adds a delta with the same codebook"]
+    delta --> pq
+    pq -->|probe, score PQ codes| cand["k × factor candidates"]
+    cand --> refine["Refine with raw vectors"]
+    rows -->|raw vectors| refine
+    rows -->|exact scan of uncovered rows| tail["Tail distances"]
+    refine --> merge["Merge"]
+    tail --> merge
+    merge --> hits["Top K, true distances"]
 ```
 
 At build time the admin sets the policy, and the worker picks parameters, builds IVF_PQ from the raw fragments and commits a new Lance version. At serving time the engine writes fragments on `PutVectors`; on a query it scores PQ codes, refines with the raw vectors and merges with the unindexed rows.
