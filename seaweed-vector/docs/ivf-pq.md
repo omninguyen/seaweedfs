@@ -6,8 +6,6 @@ Add IVF_PQ as an opt-in second index type for S3 Vectors, for indexes whose raw 
 
 ## Current state (2026-12-12)
 
-What exists today, and the file that holds it:
-
 - **The worker builds only IVF_FLAT.** `build_with` in `seaweed-worker/crates/lance/src/vector_index.rs` hard-codes `VectorIndexParams::ivf_flat(partitions, metric)`. The `lance_vector_index` job (`jobs/vector_index.rs`) builds once a table has `min_rows` rows (default 50,000) and skips every table that already has an index (`is_indexed`). The partition count is `clamp(round(sqrt(rows)), 1, 4096)`.
 - **Keeping the index covering is done.** `lance_optimize_indices` (`jobs/indices.rs`) adds a delta when the unindexed rows exceed `min(max_unindexed_rows, 10% of indexed rows)` (`effective_budget`, absolute default 100,000). It merges at `MAX_DELTAS = 8`. It retrains when `partitions_for(rows) ≥ 2 × partitions` (`needs_retrain`).
 - **Retraining is IVF_FLAT only.** `retrain_due` returns `false` for any other type, and `optimize(retrain = true)` fails with *"only an IVF_FLAT index is retrained here"*. IVF_PQ appears only in one test that checks exactly this (`seaweed-vector/crates/core/src/index.rs`, test `retrain_is_due_for_one_ivf_flat_name_only`).
@@ -18,7 +16,6 @@ What exists today, and the file that holds it:
   - `Scanner::refine(factor)` takes `k × factor` candidates by PQ distance, reads their raw vectors and recomputes exact distances (`take` then `flat_knn` in `scanner.rs`). Only then does it merge with the tail through `knn_combined`.
   - Adding a delta reuses the whole model of the latest segment, centroids and codebook included (`index/append.rs`). Only `retrain` builds a new segment from scratch.
 - **The gateway does not know the index type.** `weed/s3api/s3vectors` accepts dimensions 1 to 4096. `CreateIndexRequest` has no field for the algorithm, like the AWS API.
-- **The memory risk is already recorded.** DEV_PLAN: *"1M × 384 × 4 bytes is 1.5 GB per copy… the single open-source engine needs that much RAM or PQ."*
 - **Tests assume exact results only on very small tables.** The performance suite in `test/s3vectors` checks recall@10 ≥ 0.9. `crates/core/src/verify.rs` requires engine results to match one Lance `scan().nearest()`.
 
 ## Design
