@@ -1,4 +1,4 @@
-# S3 Vectors IVF_PQ — Dev Plan
+# Proposal: IVF-PQ Index for S3 Vectors
 
 ## Goal
 
