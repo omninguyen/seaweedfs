@@ -2,7 +2,7 @@
 
 ## Goal
 
-Add IVF_PQ as an opt-in second index type for S3 Vectors, for indexes whose raw vector size is the limit, as `DEV_PLAN.md` anticipates (*"IVF_PQ becomes an operator option later"*). It should keep recall@10 ≥ 0.9, the bar of the existing performance suite, with an index at least 8 times smaller than IVF_FLAT, while every returned distance stays a true distance. IVF_FLAT remains the default, and the write path, the S3 Vectors API and the interfaces and behaviour the Enterprise edition relies on (see "No conflict with Enterprise") do not change.
+Add IVF_PQ as an opt-in second index type for S3 Vectors, for indexes whose raw vector size is the limit. It should keep recall@10 ≥ 0.9, the bar of the existing performance suite, with an index at least 8 times smaller than IVF_FLAT, while every returned distance stays a true distance. IVF_FLAT remains the default, and the write path and the S3 Vectors API do not change.
 
 ## Current state (2026-12-12)
 
