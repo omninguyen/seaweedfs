@@ -74,6 +74,7 @@ The first five points are rules the engine and worker already follow for IVF_FLA
 - **Minimum table size**: 65,536 rows, the sample size Lance uses to train the codebook. A table below 65,536 rows does not go to PQ even under policy `pq` (see the hysteresis above).
   - Lance needs at least 2^8 = 256 trainable vectors, or it fails with "Not enough rows to train PQ" (`pq/builder.rs`). Under cosine, zero vectors become NaN and are dropped before training (`vector/builder.rs` calls `filter_finite_training_data`), and the gateway does not reject zero vectors. So the row count alone cannot tell. A PQ build that hits exactly this error records reason `untrainable` with the row count in `pq_state`, then builds IVF_FLAT in the same run (see "Per-table PQ state" under Fault tolerance). This is not enough data to train, like a table below 65,536 rows, not an infrastructure failure. Detection does not propose PQ for that table again until its row count doubles, so there is no endless rebuild loop.
 - **Probes**: keep `probes_for` until phase 0 shows otherwise. Each probe is cheaper, so `min` could go up.
+- **Rollback**: set `index_type = flat` and detection converts each single-name table back to IVF_FLAT. Raw fragments are never changed, so no migration is needed. Tables with several index names do not go through this step (see "Code changes").
 
 | Dimension | `d` | `num_sub_vectors` (bytes per vector) | Compression |
 | --- | --- | --- | --- |
@@ -177,30 +178,6 @@ These estimates count the vectors or PQ codes plus an 8-byte row id per row.
 - **Refine goes through the file-read part** (about 1.14 GB in the example above), but `ReadCache` can hardly help. Its key is the exact `(store, path, range)` (`read_cache.rs`), and refine reads scattered rows by row id: two different queries rarely read the same range. The pages of one query, on the other hand, reread the same rows, so they may hit if Lance coalesces ranges the same way. Refine can also evict ranges the tail scan needs. Plain Lance has no `ReadCache`, so phase 0 only measures ranges and bytes per query; the hit rate, and whether refine should bypass the cache, are measured in phase 3 with the real engine (`cache_requests_total{result}`).
 - **New metrics**: `SeaweedFS_vector_refine_vectors_total` and `SeaweedFS_vector_index_queries_total{index_type}`. Refine's byte cost already shows in `storage_read_bytes_total` and `storage_read_seconds`.
 
-### Version compatibility
-
-- **New engine, old worker**: there are no PQ tables, so refine never turns on. Safe.
-- **Old engine, new worker with PQ on**: the old engine returns compressed distances ranked together with the tail's true distances. This must be prevented by a check, not just by release order:
-  - `ClusterNode.Version` cannot be relied on: the engine registers `env!("CARGO_PKG_VERSION")` (`master_client.rs`), and `seaweed-vector/Cargo.toml` pins `0.1.0`.
-  - Use a capability, following the pattern the gateway already uses for metadata columns and text fields (`checkCapability` / `engineReports` in `weed/s3api/s3vectors/metadata_keys.go`). Before each build of or conversion to PQ, the worker calls gRPC health with `weed.vector.capability.ivf_pq` on every engine, with a 3-second timeout per engine.
-  - **The engine list comes from the admin, not the master.** The worker has no `--masters` or `--filer-group`: `main.rs` passes `String::new()` as the filer group, and `AdminCluster` ignores `master_grpc_addresses`. The master filters `ListClusterNodes` by `FilerGroup`, so a call with `""` on a cluster with a non-empty filer group sees no engines. The admin already lists `vector` nodes by its filer group (`vector_status.go`, `listClusterNodesRequest(cluster.VectorType)`). So:
-    - `ClusterContext` gains `repeated string vector_grpc_addresses = 7`, filled by the admin in `plugin_api.go` like `s3_grpc_addresses`.
-    - `AdminCluster::observe` stores this list. It does not keep the old list when the admin sends an empty one: the old list could miss an old engine that just registered.
-    - The worker loads the TLS client with `grpc_client_tls("grpc.client", "grpc.vector")`, the same `[grpc.vector]` section `weed-vector` uses, so it works under mTLS.
-  - An empty list, or an engine that does not report `SERVING`: no PQ build. An unindexed table gets no build yet, and an indexed table stays as it is: a cluster that is not ready is no reason to change the index type the policy chose, and engines before workers is already the documented upgrade order. The job lists the engines missing the capability in its summary. This is not recorded in `pq_state`.
-  - Still open: an old engine registering after the check (an engine downgrade). The engine downgrade procedure, written into the `index_type` field description and the README:
-    1. Set `index_type = flat` and wait until every table is back on IVF_FLAT.
-    2. Wait at least another `2 × queryPageLease` (10 minutes; `queryPageLease` is 5 minutes, `weed/s3api/s3vectors/query.go`) after the last conversion. A conversion does not invalidate page tokens already issued: the next page sends the old version and lease again (`handlers.go`), so the engine that receives it reads the version that still has the PQ index. A lease is not renewed, but it is created when the first page finishes, not when the first page opens the version: a first page that opened the PQ version just before the conversion commit (`read_leased` in `query_within`) can still create its lease after that commit (`take_page_lease`), and the lease expires 5 minutes after creation (`maintenance::take_page_lease`). The first page is bounded by the lease duration from the start of the request (`read_deadline`, `within_deadline`), and a lease created past that bound is deleted at once (`take_page_lease` in `service.rs`). So the latest lease on a PQ version expires at most 5 + 5 minutes after the conversion commit, and after that the engine returns a lease-expired error instead of compressed distances. This bound holds for queries through the S3 Vectors gateway, because the gateway sets `Table.version` only together with a page lease (`handlers.go`); first pages and unpaged queries always read the latest version.
-    3. On clusters with clients that call the engine's gRPC directly, step 2 is not enough. Such a client can ask for a lease up to `MAX_PAGE_LEASE` (1 hour), and can set `Table.version` to an old version without a lease: `open_in` checks out that version, and `read_leased` checks the lease only when the request has one. Old PQ versions are kept for up to 168 hours, so an old engine can still read them after step 2. Blocking this in the new engine does not help, because after the downgrade only old engines serve. So on such clusters, delete the PQ versions outright: once every lease on them has expired (twice the longest lease the clients use, at most 2 hours), run `lance_cleanup_versions` on the converted tables with a retention shorter than the time since the conversion and `min_versions` 1, then check that no version older than the conversion commit remains.
-       - A live lease does not make the job fail: `retention_policy` lowers the cutoff to the oldest leased version and silently keeps it. So phase 2 adds `oldest_version` (the oldest version kept) to the `output_values` of `lance_cleanup_versions`, to compare with the conversion commit version the conversion job recorded.
-       - Waiting twice the lease from the conversion is not enough for every lease to expire: a direct client can still open a first page on a PQ version kept after the conversion and create a new lease. So the condition to move to step 4 is `oldest_version` of every converted table ≥ that table's conversion commit version, not time waited. If it does not hold, wait for the remaining leases to expire and run cleanup again.
-       - From the start of step 3 until the downgrade is done, direct clients must stop setting a `Table.version` older than the conversion commit; otherwise new leases can keep appearing and step 3 never ends.
-    4. Only then downgrade the engines.
-  - The conversion job records the version and time of its commit in `output_values`, so the operator knows when step 2 is done and can compare in step 3.
-- **Rolling upgrade of `weed-worker`**: the new form fields come with `descriptor_version: 2` (currently 1 in `VectorIndexHandler::descriptor`). The admin keeps a stored descriptor only when its `DescriptorVersion` is greater than the incoming one (`config_store.go`), so if it stayed at 1, an old worker re-registering would overwrite it and drop the new fields from the Admin UI. During the upgrade an old worker may still build IVF_FLAT for a table the policy puts on PQ; detection on a new worker converts that table later.
-- **An old worker left over, table already PQ**: it can still add deltas, since Lance reuses the codebook. The old `retrain_due` returns `false`, so the table is not retrained until the upgrade completes.
-- **Rollback**: set `index_type = flat` again and detection converts each single-name table back to IVF_FLAT. The raw fragments were never changed, so no migration is needed. Tables with several index names do not go through this step (see "Code changes").
-
 ### Fault tolerance
 
 Four principles make every failure end in "slower", "retry" or "error", never in "wrong":
@@ -231,14 +208,13 @@ Engine failures:
 | An index file is missing or corrupt | The request fails (HTTP 500) until the index is dropped or rebuilt | Same as IVF_FLAT today (principle 1). `index_profile` does not cache errors. |
 | Cleanup deletes a version being read | Later pages keep working until the lease expires; a single request gets a "retry" error if the version is gone before it is pinned | Page leases and query leases hold versions. After a conversion the old version is still readable (kept 168 hours by default, at least 5 versions). An existing exception: an engine with a read-only identity runs `try_pin` without a lease (`Ok(None)`), cleanup can delete a version mid-query, and the `NotFound` error becomes HTTP 500. Refine makes queries read slightly longer, so this window is wider; the design does not change this behaviour. |
 | The engine restarts | The first few queries are slower | No state to recover; `IndexProfile` reloads from the index files. |
-| An old engine meets a PQ table | Compressed distances | The worker builds PQ only when every registered engine reports the `ivf_pq` capability; the default is `flat`. |
 
 **Per-table PQ state.** Without recording failures, a table whose PQ build always times out, always conflicts, or cannot train would be proposed forever, leaving a set of orphan files each time.
 
 - **One key.** `seaweedfs.vector_index.pq_state` in the Lance table config (`update_config`, like the sort job's `seaweedfs.sort.text_fields_checked`) holds: the attempt count, the consecutive transient failure count, the last attempt time, the UUID of the build being attempted, the attempt's config fingerprint (`pq_sub_vector_dim`, timeout), the block reason (`attempts`, `invalid` or `untrainable`) with the row count when blocked, and how many times the table has been blocked.
 - **Count attempts, not failures.** A worker past its deadline may not get to write anything, so before each PQ build the job bumps the attempt count and writes the build's UUID in one commit. A successful PQ commit deletes the key.
 - **Transient failures are refunded, with a limit.** A job that ends on its own with a read or write error from the filer or a volume server (an `object_store` I/O error, not a conflict, deadline or OOM) decrements the attempt count before reporting the error, and bumps the consecutive transient failure count. Past `pq_max_attempts` in a row there is no more refund, so a volume that stays broken does not make the table rebuild forever. An evicted or killed worker cannot refund, so that attempt still counts.
-- **Conflicts count too.** `RetryableCommitConflict` caused by `lance_optimize_indices` or `lance_compact` cutting in repeats every time on a table under constant writes; not counting it would let that table hold the `max_execution_concurrency: 1` slot forever. Only two cases do not count: the job stops because the table already has the right type, and an engine lacks the capability (the job does not build PQ then).
+- **Conflicts count too.** `RetryableCommitConflict` caused by `lance_optimize_indices` or `lance_compact` cutting in repeats every time on a table under constant writes; not counting it would let that table hold the `max_execution_concurrency: 1` slot forever. Only one case does not count: the job stops because the table already has the right type.
 - **Untrainable: block at once and use IVF_FLAT.** "Not enough rows to train PQ" records reason `untrainable` with the current row count, and the job builds IVF_FLAT in the same run. This is the only case where the job picks IVF_FLAT on its own under a PQ policy, because it is a property of the data, not a failure.
 - **Permanent failures block until the config changes.** If Lance rejects the parameters (`InvalidInput`, for example PQ parameters invalid for the table), record reason `invalid`. Retrying over time does not help, so retry only when the config fingerprint changes. Milvus does the same: an error that cannot clear on its own marks the index `Failed` and stops reassigning it.
 - **Only going to PQ is blocked.** `pq_state` is consulted only when the table has no index or is IVF_FLAT. A table already on IVF_PQ ignores `pq_state` and clears it. So if a worker dies between a successful `CreateIndex` commit and the commit that deletes the key, the next cycle does not tear down the IVF_PQ index it just built.
@@ -276,7 +252,6 @@ New behaviour goes through new functions and types instead of changing existing 
 | `segments.rs`, `coverage`, `index_names`, `optimize_policy`, `MAX_DELTAS`, `INDEX_NAME`, `partitions_for` | Unchanged. |
 | `sw-client` API | Unchanged. |
 | `weed/pb/vector.proto` | Unchanged. |
-| `weed/pb/plugin.proto` | Adds `ClusterContext.vector_grpc_addresses = 7`, backward compatible. |
 
 - **Behaviour changes in shared code**, to be stated in the PR descriptions of phases 1 and 2:
   - `query::scanner` refines on every table with an IVF_PQ segment, for every caller. Results become more correct, not less, but each query reads more raw vectors.
@@ -301,7 +276,6 @@ New behaviour goes through new functions and types instead of changing existing 
 ### Phase 1: Engine query path
 
 - New `index_profile`, cached by segment UUID; `default_probes` unchanged. Test: a table dropped and recreated at the same location with a different index type does not use the old profile.
-- The engine reports the `weed.vector.capability.ivf_pq` capability through gRPC health, next to `METADATA_COLUMNS_CAPABILITY` and `TEXT_FIELDS_CAPABILITY` (`metrics.rs`, `Metrics::set_connected`).
 - Capped refine in `query::scanner` when `profile.pq`, on both the `nprobes = Some(n)` and `None` branches: `nearest(k × factor)` + `refine(1)` under a prefilter, `nearest(k)` + `refine(factor)` with no filter or a post-filter. Truncate to `query.k` in `ann_with_scope`. Cap `C` in bytes and `refine_max_bytes` per request.
 - Test: a post-filter on a PQ table filters only within the top `k`; `refine_max_bytes` returns `INVALID_ARGUMENT` when exceeded.
 - Test: paged `QueryVectors`, paged `QueryTextVectors` and queries with explicit `nprobes` on a PQ table all return distances equal to an exact scan; a 1% filter on a PQ table still returns a full `topK` with recall at the gate.
@@ -317,29 +291,25 @@ New behaviour goes through new functions and types instead of changing existing 
 ### Phase 2: Worker build job
 
 - New `IndexParams`, `choose_params`, `build_with_params` and `pq_settings`; `build`, `build_with` and `index_settings` unchanged.
-- The `lance_vector_index` form gets `index_type`, `pq_min_vector_mb`, `pq_sub_vector_dim`, `pq_max_attempts` and `pq_retry_after_days`, default `flat`, and `descriptor_version: 2`.
-- Check the `ivf_pq` capability of every engine before building or converting to PQ, using the `vector_grpc_addresses` list from the admin (a new `ClusterContext` field, filled by the admin, stored by `AdminCluster`) and `[grpc.vector]` TLS.
+- The `lance_vector_index` form gets `index_type`, `pq_min_vector_mb`, `pq_sub_vector_dim`, `pq_max_attempts` and `pq_retry_after_days`, default `flat`.
 - Prerequisite, done before any other part of this phase: the job cancels its own build near `execution_timeout` and never commits past it; the worker honours `CancelRequest` through `request_id → CancellationToken`, cancels and waits for every execution when the stream to the admin drops, and reports `running_work` correctly in heartbeats.
 - `weed-worker-build-` version lease for `lance_vector_index` and `lance_optimize_indices`; `oldest_leased` and `reap_expired` accept the new prefix.
 - The PQ build's UUID is chosen up front and recorded in `pq_state`; a later run deletes an orphan `_indices/<uuid>/`. A dedicated `TMPDIR` per `worker_id`, wiped on start.
 - Wire Lance's build progress (`IndexBuildProgress`) into `send_progress`, so the admin sees how far a long build has gone.
-- `lance_cleanup_versions` records `oldest_version` in `output_values`; the conversion job records its commit version and time (used by the engine downgrade procedure).
 - Purge reads the index type from the existing index, following the four cases under "Keeping the index covering, and retraining".
 - Two-way conversion in detection. `retrain_due` and `optimize(retrain)` for IVF_PQ. The job result includes the index type.
 - Unit tests following the other jobs:
   - `choose_params` with dimensions 384, 100, 97, 388 and 1028, `pq_sub_vector_dim` at its floor and ceiling, and a table below 65,536 rows.
   - A PQ build hitting "Not enough rows to train PQ" (a cosine table with many zero vectors) records `untrainable` in `pq_state`, builds IVF_FLAT, and the next detection cycle does not propose PQ again.
   - Hysteresis: a table between the upper and lower thresholds keeps its current type.
-  - Clusters with a non-empty filer group and mTLS clusters: the capability check sees the right engines.
   - Purge on a PQ table with fewer than 256 live rows moves the table to IVF_FLAT instead of failing.
   - `pq_settings` reads an IVF_PQ index's `num_sub_vectors`.
   - Execution, retrain and purge do not change a table with two index names.
   - FLAT ↔ PQ conversion keeps the coverage bitmap complete.
   - Retraining PQ keeps `num_sub_vectors`.
   - Execution stops when the table already has the right type, converts when the type differs, and stops with a reason when there are several names.
-  - An engine missing the capability means no PQ build, and nothing written to `pq_state`.
   - `pq_state`: bumped before a build, deleted on success, commit conflicts counted, transient I/O errors refunded up to the limit; at `pq_max_attempts` `choose_params` does not go to PQ; waits grow 1, 2, 4, 7 days; a doubled row count (for `untrainable`) or a config change retries. A table already on IVF_PQ ignores and clears `pq_state`; an `IncompatibleTransaction` when writing `pq_state` means no PQ build that run.
-  - Blocked by `attempts` or `invalid`: an unindexed table gets no build, an IVF_FLAT table stays, detection reports it; `invalid` retries only on a config change. Missing capability: an unindexed table does not get IVF_FLAT instead.
+  - Blocked by `attempts` or `invalid`: an unindexed table gets no build, an IVF_FLAT table stays, detection reports it; `invalid` retries only on a config change.
   - Cleanup with `retain_hours = 0` during a build does not abort the build; `CancelRequest` and a dropped stream stop the build and release the slot; an orphan UUID in `pq_state` is deleted on the next run.
 - Exit: a fresh cluster with `index_type = pq` builds IVF_PQ on its own for a 100k-vector table. Small-table tests stay exact. No change to the interfaces in the table under "Code changes".
 
@@ -347,7 +317,7 @@ New behaviour goes through new functions and types instead of changing existing 
 
 - `test/s3vectors` runs with a worker on `index_type = pq`, on Go and Rust volume servers. The performance suite adds a PQ configuration and keeps recall@10 ≥ 0.9.
 - Conversion scenario: continuous writes and queries while a table converts FLAT to PQ and back to FLAT. No request fails, no new row goes missing, and page tokens issued before the conversion still work.
-- READMEs of `seaweed-vector` and `seaweed-worker`: the new configuration, and the engine-before-worker upgrade order. The performance page adds an IVF_PQ column.
+- READMEs of `seaweed-vector` and `seaweed-worker`: the new configuration. The performance page adds an IVF_PQ column.
 - CI: a `test/s3vectors` leg with PQ, gated on recall.
 
 ## Risks
@@ -356,7 +326,6 @@ New behaviour goes through new functions and types instead of changing existing 
 - **Tables under constant writes struggle to reach PQ.** SeaweedFS compaction does not use Lance's deferred index remap, so a `compact_files` that rewrites fragments a PQ build covers makes the PQ commit fail (`Rewrite` against `CreateIndex` in `conflict_resolver.rs`); `lance_optimize_indices` does too. Because conflicts count toward `pq_state`, such a table is blocked from PQ after N attempts, keeps its current type, and retries after the wait, instead of holding the `max_execution_concurrency: 1` slot forever.
 - **The codebook drifts with the data.** Between retrains, new rows are encoded with the old codebook. Past about 4.2M rows there is no more retraining (the 2,048-partition limit). Refine recovers part of the recall; retraining by trained row count is left for later.
 - **Large unindexed tables while blocked.** Every query on such a table scans all raw vectors exactly (about 30.7 GB for a 10M × 768 table). LanceDB Cloud guards against this with a brute-force limit, refusing queries on large tables instead of running them; the SeaweedFS engine has no such limit yet. This design only reports blocked tables to the admin; an exact-scan limit is a separate change.
-- **Version skew.** An old engine meeting a PQ table returns compressed distances. The worker checks the capability before building PQ; what stays open is an engine downgrade after tables are on PQ (see Version compatibility).
 - **Build time.** Training the codebook and encoding every vector can exceed the 3600-second timeout on large tables. Phase 0 measures; if needed, raise the timeout for PQ only. Tables that still fail are blocked from PQ with growing waits (see Fault tolerance), so they do not loop forever.
 - **Shared code changes behaviour.** `query` is shared by every caller, so refine turns on for IVF_PQ tables for all of them. Signatures do not change, and the change is stated in the PR description.
 - **Dot product.** Lance does not train on residuals for dot product, so recall may be lower than with L2 and cosine. Phase 0 includes a dot product set.
