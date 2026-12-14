@@ -6,13 +6,13 @@ Rust worker (`seaweed-worker`) sẽ thực sự dừng một job khi admin gửi
 
 Các quyết định chính:
 
-- **Huỷ ở tầng core, áp dụng cho mọi job type.** Mỗi execution có một `CancellationToken`, tra theo `request_id` và `job_id`. Khi có `CancelRequest`, core huỷ token, trả `WorkerAcknowledge`, rồi bỏ (drop) future của handler ở điểm `await` kế tiếp.
-- **Handler có thể dừng có kiểm soát.** Token được đưa vào handler qua `ExecutionSender`, có cài đặt mặc định nên các handler hiện có không phải sửa.
+- **Huỷ ở tầng core, áp dụng cho mọi job type.** Mỗi execution có một `CancellationToken`, tra theo `request_id` và `job_id`. Khi có `CancelRequest`, core huỷ token và trả `WorkerAcknowledge`. Ở chế độ mặc định (Drop), core bỏ (drop) future của handler ở điểm `await` kế tiếp. Worker không để execution nằm chờ chỗ: khi hết chỗ, nó từ chối ngay, giống Go worker.
+- **Handler cần báo đúng kết quả commit thì dừng theo kiểu hợp tác.** Handler chọn chế độ Cooperative qua `JobHandler::cancel_mode()`. Ở chế độ này core không drop future mà chỉ huỷ token, rồi báo theo kết quả thật mà handler trả về. Token đến được handler qua `ExecutionSender`. Phương thức mới có cài đặt mặc định, nên các handler hiện có không phải sửa.
 - **Heartbeat liệt kê `running_work`** với `work_id = job_id`, như Go worker làm. Admin nhờ đó biết worker đang chạy job nào, và gửi lại được lệnh cancel chưa tới nơi.
-- **`lance_vector_index` dùng `IndexBuildProgress` của Lance 10.** Nó vừa báo tiến độ theo từng stage, vừa trả lỗi để dừng build khi token đã bị huỷ.
+- **`lance_vector_index` dùng `IndexBuildProgress` của Lance 10, ở chế độ Cooperative.** Nó vừa báo tiến độ theo từng stage, vừa trả lỗi để dừng build khi token đã bị huỷ. Một index đã commit luôn được báo thành công.
 - **Admin không phải sửa ở phase 1.** Phase 2 (tuỳ chọn) giữ `dedupe_key` của job chừng nào worker còn liệt kê job đó, để không có hai lần build cùng chạy.
 
-Phạm vi code: `seaweed-worker/crates/core` (stream, senders, registry) và `seaweed-worker/crates/lance` (`jobs/vector_index.rs`, `vector_index.rs`). Mọi tham chiếu dựa trên `origin/master` ở commit `8fbf389c`.
+Phạm vi code: `seaweed-worker/crates/core` (stream, senders, registry) và `seaweed-worker/crates/lance` (`jobs/vector_index.rs`, `vector_index.rs`, `direct_read.rs`). Mọi tham chiếu dựa trên `origin/master` ở commit `8fbf389c`.
 
 Mỗi quyết định ở các mục dưới có một đoạn **Tham chiếu trên master**, gồm permalink tới commit [`8fbf389c`](https://github.com/omninguyen/seaweedfs/commit/8fbf389cb6ea3d925399d29adc22391dc69c2a83) của `master`, để người review đối chiếu. Lance không nằm trong repo: với các điểm về Lance, phần tham chiếu dẫn tới chỗ `Cargo.lock` ghim phiên bản 10.0.0 và mã nguồn của crate đó trên docs.rs.
 
@@ -50,11 +50,12 @@ Go worker đã có sẵn phần mà Rust worker còn thiếu (`weed/plugin/worke
 
 Mục tiêu:
 
-1. Một `CancelRequest` cho execution đang chạy hoặc đang chờ chỗ trong semaphore sẽ dừng nó. Sau đó worker trả chỗ và gửi `WorkerAcknowledge`.
+1. Một `CancelRequest` cho execution đang chạy sẽ dừng nó. Sau đó worker trả chỗ và gửi `WorkerAcknowledge`. Worker không để execution nằm chờ chỗ: khi hết chỗ, nó từ chối ngay, như Go worker.
 2. Huỷ không bao giờ để lại index dở dang. Nếu bị huỷ trước khi commit, bảng giữ nguyên version cũ. Nếu bị huỷ đúng lúc commit, bảng ở một trong hai version hợp lệ.
-3. Heartbeat liệt kê mọi execution đang chạy, theo đúng định dạng mà admin đang đọc từ Go worker.
-4. `lance_vector_index` báo tiến độ theo từng stage của Lance, và dừng được ở ranh giới giữa các stage.
-5. Không đổi proto `weed/pb/plugin.proto`. Phase 1 không đổi admin.
+3. Kết quả báo về khớp với trạng thái thật của bảng: index đã commit không bao giờ bị báo `canceled`.
+4. Heartbeat liệt kê mọi execution đang chạy, theo đúng định dạng mà admin đang đọc từ Go worker.
+5. `lance_vector_index` báo tiến độ theo từng stage của Lance, và dừng được ở ranh giới giữa các stage.
+6. Không đổi proto `weed/pb/plugin.proto`. Phase 1 không đổi admin.
 
 Ngoài phạm vi:
 
@@ -66,7 +67,7 @@ Ngoài phạm vi:
 
 ## Thiết kế core: huỷ theo từng execution
 
-Core giữ một registry các execution đang chạy. Mỗi execution có một `CancellationToken` (crate `tokio-util`, thêm làm dependency trực tiếp của `seaweed-worker-core`). Việc huỷ diễn ra ở `spawn_execution`, nên mọi job type đều được hưởng mà không phải sửa handler.
+Core giữ một registry các execution đang chạy. Mỗi execution có một `CancellationToken` (crate `tokio-util`, thêm làm dependency trực tiếp của `seaweed-worker-core`). Việc huỷ diễn ra ở `spawn_execution`, nên mọi job type đều dừng được mà không phải sửa handler. Cách dừng tuỳ theo chế độ huỷ của handler, xem mục Hai chế độ huỷ.
 
 **Tham chiếu trên master:**
 
@@ -110,38 +111,43 @@ Token có ba cấp: token gốc của process, token của mỗi stream (mỗi l
 
 ### Luồng của một execution
 
-1. **Đăng ký** `Running` với `listed = false` ngay khi nhận `ExecuteJobRequest`, trước khi xin chỗ. Nhờ vậy một execution đang chờ cũng huỷ được.
-2. **Xin chỗ trong khi canh token**: `select! { permit = slots.execution.acquire() => …, _ = token.cancelled() => … }`. Nếu bị huỷ ở bước này, gửi `JobCompleted { success: false, error_message: "canceled before start: <lý do>" }` rồi huỷ đăng ký.
-3. **Giữ chỗ** xong thì đặt `listed = true` và gửi heartbeat ngay, không chờ chu kỳ (xem mục heartbeat).
-4. **Chạy**: `select! { biased; _ = token.cancelled() => Outcome::Canceled, r = handler.execute(&request, &scoped) => r.into() }`. Nhánh huỷ bỏ (drop) future của handler.
-5. **Kết thúc**:
-   - Nếu bị huỷ: gửi `JobCompleted { success: false, error_message: "canceled: <lý do>" }`. Admin sẽ bỏ qua tin này vì lần chạy đã đóng, nhưng worker vẫn gửi để luồng nhất quán với Go. Metric `job_finished` dùng thêm nhãn `result="canceled"`.
+1. **Giữ chỗ hoặc từ chối.** Core gọi `slots.execution.try_acquire()`. Nếu hết chỗ, worker gửi ngay `JobCompleted { success: false, error_message: "executor is at capacity" }`, giống Go worker. Admin nhận ra thông điệp này: nó đưa job trở lại hàng đợi rồi thử lại sau, và không tính đó là một lần thất bại. Nhờ vậy không có execution nào nằm chờ chỗ mà heartbeat không liệt kê. Một execution như vậy sẽ làm mất lệnh cancel mà admin đang giữ để gửi lại.
+2. **Đăng ký** `Running` ngay sau khi giữ chỗ, rồi gửi heartbeat ngay, không chờ chu kỳ (xem mục heartbeat).
+3. **Chạy**, tuỳ theo chế độ huỷ của handler:
+   - Drop (mặc định): `select! { biased; _ = token.cancelled() => Outcome::Canceled, r = handler.execute(&request, &scoped) => r.into() }`. Nhánh huỷ bỏ (drop) future của handler.
+   - Cooperative: `handler.execute(&request, &scoped).await`. Core không drop future. Token đã huỷ chỉ là tín hiệu để handler dừng ở điểm an toàn của nó.
+4. **Kết thúc**:
+   - Báo kết quả theo mục Quy tắc báo kết quả. Nếu bị huỷ: `JobCompleted { success: false, error_message: "canceled: <lý do>" }`. Admin sẽ bỏ qua tin này vì lần chạy đã đóng, nhưng worker vẫn gửi để luồng nhất quán với Go. Metric `job_finished` dùng thêm nhãn `result="canceled"`.
    - Sau đó huỷ đăng ký, trả chỗ, rồi gửi heartbeat.
 
 ```mermaid
 sequenceDiagram
     participant A as Admin
     participant C as Core (stream.rs)
-    participant H as Handler (lance_vector_index)
+    participant H as Handler (lance_vector_index, Cooperative)
     A->>C: ExecuteJobRequest(request_id, job_id)
-    C->>C: đăng ký Running, chờ chỗ (canh token)
+    C->>C: try_acquire: giữ chỗ (hết chỗ thì trả "executor is at capacity"), đăng ký Running
     C->>H: execute(request, ScopedSender)
     C-->>A: WorkerHeartbeat(running_work: job_id)
     A->>C: CancelRequest(target_id)
     C->>C: tra registry, token.cancel()
     C-->>A: WorkerAcknowledge(accepted)
-    H-->>C: JobProgress trả lỗi ở ranh giới stage
-    C->>H: drop future ở điểm await kế tiếp
+    H-->>C: JobProgress trả lỗi ở ranh giới stage, handler trả Err (core không drop future)
     C-->>A: JobCompleted(success=false, "canceled: <lý do>")
     C->>C: huỷ đăng ký, trả chỗ
     C-->>A: WorkerHeartbeat (không còn job)
 ```
 
-Hai đường cùng dừng build: core drop future ở điểm `await` kế tiếp, còn `JobProgress` trả lỗi ở ranh giới stage kế tiếp. Nếu lệnh huỷ đến trước bước commit thì bảng giữ nguyên version cũ.
+Với `lance_vector_index` (Cooperative), build dừng khi `JobProgress` trả lỗi ở ranh giới stage kế tiếp, hoặc khi handler tự kiểm token. Nếu lệnh huỷ đến trước bước commit, bảng giữ nguyên version cũ. Nếu commit đã xong, job được báo thành công.
+
+Detection vẫn chờ chỗ như hiện nay, và được đăng ký ngay khi nhận nên huỷ được cả lúc đang chờ. Admin không giữ lại cancel của detection để gửi lại, nên lý do của bước 1 không áp dụng cho detection.
 
 **Tham chiếu trên master:**
 
-- [`seaweed-worker/crates/core/src/stream.rs:420`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L420): Rust worker chờ semaphore, nên phải huỷ được cả lúc đang chờ. Go worker thì từ chối ngay với "executor is at capacity" ([`worker.go:548`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L548)).
+- [`seaweed-worker/crates/core/src/stream.rs:420`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L420): hiện Rust worker chờ semaphore. Go worker thì từ chối ngay với "executor is at capacity" ([`worker.go:548`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L548)).
+- [`weed/admin/plugin/plugin_scheduler.go:1589`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_scheduler.go#L1589) và [dòng 1017](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_scheduler.go#L1017): gặp "executor is at capacity", admin đưa job trở lại hàng đợi rồi thử lại sau backoff.
+- [`weed/admin/plugin/plugin_monitor.go:329`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L329): `resendUndeliveredCancels` chỉ gửi lại cancel cho job có trong `running_work`, và bỏ những cancel còn lại. Một execution nằm chờ ngoài heartbeat vì vậy sẽ mất lệnh cancel.
+- [`seaweed-worker/crates/core/src/stream.rs:379`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L379): detection chờ chỗ. Admin gửi cancel của detection mà không giữ lại để gửi lại ([`plugin.go:675`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin.go#L675)).
 - [`seaweed-worker/crates/lance/src/main.rs:29`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/main.rs#L29): `--max-concurrency` mặc định là 1.
 - [`weed/plugin/worker/worker.go:561`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L561), [dòng 572](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L572) và [dòng 590](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L590): Go worker gửi heartbeat ngay khi giữ chỗ, khi bắt đầu chạy và khi kết thúc.
 - [`weed/plugin/worker/worker.go:602`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L602): khi `Execute` trả lỗi (kể cả vì context bị huỷ), Go worker vẫn gửi `JobCompleted { success: false }`.
@@ -184,12 +190,36 @@ Core bọc `MeteredSender` trong một `ScopedSender`. `ScopedSender` trả về
 - [`seaweed-worker/crates/core/src/senders.rs:20`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/senders.rs#L20): trait `ExecutionSender` hiện tại. `MeteredSender` ở [dòng 85](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/senders.rs#L85).
 - [`weed/plugin/worker/worker.go:599`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L599): sender của Go worker cập nhật running work mỗi lần báo tiến độ (`updateRunningExecution`). `ScopedSender` làm đúng việc này.
 
+### Hai chế độ huỷ
+
+Drop ở điểm `await` dừng được mọi handler mà không phải sửa code. Nhưng khi drop, core không biết handler đã commit hay chưa. Vì vậy `JobHandler` có thêm một phương thức, cũng có cài đặt mặc định:
+
+```rust
+pub enum CancelMode { Drop, Cooperative }
+
+pub trait JobHandler: Send + Sync {
+    // …các phương thức hiện có…
+    /// Mặc định: core drop future khi token bị huỷ.
+    fn cancel_mode(&self) -> CancelMode { CancelMode::Drop }
+}
+```
+
+| Chế độ | Core làm gì khi huỷ | Kết quả báo về | Dùng cho |
+| --- | --- | --- | --- |
+| Drop (mặc định) | Huỷ token, rồi drop future ở điểm `await` kế tiếp | `canceled: <lý do>`. Nếu drop rơi đúng sau bước commit của handler, việc đã ghi vẫn có hiệu lực dù bị báo `canceled`. Detection lần sau sẽ đối soát lại | Các job type Lance còn lại, ở phase 1 |
+| Cooperative | Chỉ huỷ token, rồi chờ handler tự trả về | Kết quả thật của handler, theo mục Quy tắc báo kết quả | `lance_vector_index` |
+
+Handler Cooperative phải tự dừng ở những điểm an toàn: trong callback tiến độ, và trước những bước dài. Phase 1 vẫn bỏ qua trường `force`, nên không có cách ép một handler Cooperative dừng ngay. Khi stream đóng, token vẫn bị huỷ, nhưng kết quả không còn đường về admin. Khi rà soát các job type khác ở bước 1a, job nào cần báo đúng kết quả commit thì chuyển sang Cooperative.
+
+**Tham chiếu trên master:** [`seaweed-worker/crates/core/src/registry.rs:15`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/registry.rs#L15) (trait `JobHandler`) và [`stream.rs:437`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L437) (chỗ core chờ `handler.execute`).
+
 ### Vì sao drop là an toàn
 
-Drop một future ở điểm `await` tương đương với process bị crash tại đúng chỗ đó. Mọi handler đều phải chịu được crash, vì worker có thể bị OOM hoặc pod bị khởi động lại. Drop còn sạch hơn crash, vì các `Drop` impl được chạy:
+Ở chế độ Drop, drop một future ở điểm `await` tương đương với process bị crash tại đúng chỗ đó. Mọi handler đều phải chịu được crash, vì worker có thể bị OOM hoặc pod bị khởi động lại. Drop còn sạch hơn crash, vì các `Drop` impl được chạy. Riêng việc ghi file thì cần sửa một chỗ. Chỗ này cũng áp dụng cho chế độ Cooperative, vì khi một callback trả lỗi, Lance tự drop các future ghi file đang dở:
 
-- Một `Upload` chưa hoàn tất sẽ bỏ các chunk đã ghi lên volume server (`direct_read.rs:1621`).
-- Một `Upload` đang ở bước tạo entry (`done = true`, kết quả chưa chắc chắn) thì được giữ nguyên.
+- Một `Upload` chưa gọi `finish` sẽ bỏ các chunk đã ghi lên volume server ([`direct_read.rs:1621`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1621)).
+- **`Upload::finish` phải chạy hết, kể cả khi bị drop.** `finish` lấy danh sách chunk ra khỏi `Upload` (`done = true`) rồi mới chờ filer tạo entry ([`direct_read.rs:1431`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1431), [dòng 1465](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1465)). Nếu `finish` bị drop trong lúc chờ, `Drop for Upload` không còn chunk nào để bỏ, và đoạn bỏ chunk khi filer từ chối ([dòng 1500](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1500)) cũng không chạy. Khi đó, nếu filer không tạo entry, các chunk không thuộc entry nào, nên cleanup của bảng cũng không tìm thấy chúng. Cách sửa: phần sau `std::mem::take` (tạo entry, rồi bỏ chunk nếu filer từ chối) chạy trong một task tách rời (`tokio::spawn`) với các giá trị đã clone, còn `finish` chỉ chờ `JoinHandle`. Drop `finish` khi đó chỉ bỏ việc chờ. Task vẫn chạy xong, nên chunk hoặc thuộc về entry, hoặc bị bỏ, đúng như khi không huỷ.
+- Chunk chỉ còn bị bỏ lại trong hai trường hợp, đều giống hiện trạng: kết quả tạo entry không chắc chắn (`outcome_uncertain`, nơi code giữ chunk có chủ đích), và process chết giữa `finish`.
 
 Còn lại hai giới hạn:
 
@@ -277,12 +307,12 @@ Trước khi gọi build, handler kiểm tra token sau bước mở bảng và �
 
 | Stage | Dừng nhờ | Độ trễ tối đa sau khi huỷ |
 | --- | --- | --- |
-| Mở bảng, đếm dòng | Core drop tại điểm `await`, hoặc handler tự kiểm token | Gần như ngay |
+| Mở bảng, đếm dòng | Handler tự kiểm token khi xong bước này | Thời gian mở bảng và đếm dòng |
 | `train_ivf` | Chỉ ở `stage_start` và `stage_complete`. Lỗi trong `stage_progress` bị Lance bỏ qua (`index/vector/ivf.rs:3009`), và `train_kmeans` chạy đồng bộ bằng rayon | Cả thời gian train k-means: mẫu khoảng 256 × số partition vector, tối đa 50 vòng lặp (mặc định của `IvfBuildParams`) |
 | `train_quantizer` | `stage_start`, `stage_complete` | Một stage |
 | `shuffle` | `stage_progress` sau mỗi batch (`v3/shuffler.rs:533`) | Một batch |
 | `merge_partitions` | `stage_progress` sau mỗi partition (`index/vector/builder.rs:1170`) | Một partition |
-| Commit manifest | Core drop tại điểm `await` | Một lần ghi manifest |
+| Commit manifest | Không dừng. Sau callback cuối cùng, build chạy tới hết và commit | Không áp dụng: job chạy xong và được báo thành công |
 
 **Tham chiếu (Lance 10.0.0, phiên bản ghim trong `Cargo.lock` của master):**
 
@@ -303,11 +333,13 @@ Trước khi gọi build, handler kiểm tra token sau bước mở bảng và �
 
 ### Quy tắc báo kết quả
 
-Core quyết định dựa trên kết quả thật của handler, không chỉ dựa vào token:
+Core quyết định dựa trên kết quả thật của handler, không chỉ dựa vào token. Ở chế độ Cooperative, future của handler không bao giờ bị drop vì huỷ, nên các quy tắc dưới đây luôn áp dụng được:
 
-- Handler trả `Ok` (index đã commit) → báo thành công, kể cả khi token đã bị huỷ trong lúc commit.
-- Handler trả lỗi, hoặc future bị drop, trong khi token đã bị huỷ → báo `canceled: <lý do>`.
+- Handler trả `Ok` → báo thành công, kể cả khi token đã bị huỷ.
+- Handler trả lỗi trong khi token đã bị huỷ → báo `canceled: <lý do>`.
 - Handler trả lỗi trong khi token chưa bị huỷ → báo lỗi như hiện nay.
+- **Đối soát trước khi báo lỗi.** `CreateIndexBuilder::execute` vẫn còn một bước `await` có thể lỗi sau khi đã commit: `load_indices` (Lance `src/index/create.rs`, dòng 555, sau `apply_commit` ở dòng 550). `build_cancellable` cũng còn `checkout_latest` sau commit. Vì vậy khi build trả lỗi, `lance_vector_index` mở lại bảng và kiểm tra tên index bằng `index_names` ([`vector_index.rs:43`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/vector_index.rs#L43)). Nếu index có trong bảng, handler trả `Ok`. Nếu chính bước kiểm tra cũng lỗi, handler báo lỗi "kết quả commit chưa rõ" chứ không báo `canceled`, và detection lần sau sẽ đối soát lại nhờ `skip_reason`.
+- Ở chế độ Drop, future bị drop → báo `canceled: <lý do>`. Xem giới hạn của chế độ này ở mục Hai chế độ huỷ.
 
 **Tham chiếu trên master:**
 
@@ -385,6 +417,7 @@ Hai thay đổi hành vi cần ghi trong release note:
    - Hiện nay job vẫn chạy tiếp sau khi stream đóng, nhưng `JobCompleted` của nó đi vào channel của stream cũ và bị mất. Vì vậy admin chẳng mất gì đang nhận được.
    - Riêng trường hợp build index: lần build đó vốn có thể commit xong, giờ thì phải chạy lại.
 2. **`itemizesAll` của admin chuyển thành true.** Sau khi worker kết nối lại, những execution của stream cũ mà worker không còn liệt kê sẽ bị admin đóng sau 2 heartbeat (`orphanedExecutionMisses`). Điều này khớp với hành vi ở điểm 1.
+3. **Worker từ chối execution khi hết chỗ, thay vì để nó chờ.** Admin đã xử lý "executor is at capacity" của Go worker: đưa job trở lại hàng đợi và thử lại sau backoff, không tính là thất bại. Khác biệt duy nhất là job chờ ở hàng đợi của admin thay vì trên worker.
 
 **Tham chiếu trên master:**
 
@@ -393,8 +426,9 @@ Hai thay đổi hành vi cần ghi trong release note:
 
 | Bước | Nội dung | Phụ thuộc |
 | --- | --- | --- |
-| 1a | Core: registry, phân cấp token, `CancelRequest` và `WorkerAcknowledge`, huỷ khi đang chờ chỗ, `running_work`, gửi heartbeat ngay, nhãn metric `canceled` | Không |
-| 1b | `lance_vector_index`: `create_index_builder` với `JobProgress` (huỷ có kiểm soát và báo tiến độ) | 1a, để có token |
+| 1a | Core: registry, phân cấp token, `CancelRequest` và `WorkerAcknowledge`, từ chối ngay khi hết chỗ, `CancelMode` (Drop, Cooperative), `running_work`, gửi heartbeat ngay, nhãn metric `canceled` | 1c nên vào trước hoặc cùng lúc |
+| 1b | `lance_vector_index`: Cooperative, `create_index_builder` với `JobProgress` (huỷ có kiểm soát và báo tiến độ), đối soát trước khi báo lỗi | 1a, để có token |
+| 1c | `Upload::finish` tạo entry trong một task tách rời | Không |
 | 2 | Admin: giữ `dedupe_key` của job chừng nào còn trong `running_work` | 1a, để có `running_work` |
 | 2 (tuỳ chọn) | Xoá file index dở khi huỷ, xem câu hỏi mở | 1b |
 
@@ -406,18 +440,23 @@ Unit test viết theo kiểu `#[tokio::test]` đang có trong `stream.rs`. Integ
 
 | # | Tầng | Kịch bản | Kết quả mong đợi |
 | --- | --- | --- | --- |
-| 1 | Core | Huỷ theo `request_id` một handler có future không bao giờ xong | `WorkerAcknowledge` với `accepted = true`, `JobCompleted` với `canceled: <lý do>`, `execution_used() == 0` |
+| 1 | Core | Huỷ theo `request_id` một handler Drop có future không bao giờ xong | `WorkerAcknowledge` với `accepted = true`, `JobCompleted` với `canceled: <lý do>`, `execution_used() == 0` |
 | 2 | Core | Huỷ theo `job_id` | Như test 1 |
 | 3 | Core | Huỷ một `target_id` không tồn tại | `accepted = false`, kèm `"cancel target not found"` |
-| 4 | Core | Giới hạn 1 chỗ, job thứ hai đang chờ thì bị huỷ | Handler của job thứ hai không bao giờ chạy. Nó nhận `canceled before start` |
+| 4 | Core | Giới hạn 1 chỗ, gửi job thứ hai khi job đầu đang chạy | Job thứ hai nhận ngay `JobCompleted` với `"executor is at capacity"`, handler của nó không chạy, `running_work` chỉ có job đầu |
 | 5 | Core | Gọi `send_progress` rồi đọc heartbeat | `running_work` có `work_id = job_id` cùng tiến độ và stage. Số mục liệt kê không vượt `execution_slots_used` ở bất kỳ thời điểm nào |
 | 6 | Core | Stream đóng khi execution đang chạy | Token của execution bị huỷ. Chỗ được trả |
-| 7 | Core | Handler trả `Ok` sau khi token đã bị huỷ | Báo thành công, không báo `canceled` |
-| 8 | Lance | `build_cancellable` trên bảng nhỏ, token bị huỷ ở `stage_start("shuffle")` | Lỗi `canceled`. Version của bảng không đổi, `index_names` rỗng |
-| 9 | Lance | Ánh xạ stage sang phần trăm | Không giảm theo thời gian, nằm trong khoảng 0–100. `train_ivf` bị chặn trên khi số vòng cộng dồn vượt `max_iters` |
-| 10 | E2E | Bảng khoảng 200.000 vector, `execution_timeout_seconds` đặt thấp (ví dụ 30 giây) | Admin hiện `canceled`. Worker ghi log huỷ và trả chỗ. Bảng không có index. Detection sau đó build lại thành công |
-| 11 | E2E | `POST /api/plugin/jobs/{jobId}/expire` trong lúc đang `shuffle` | Như test 10, độ trễ huỷ không quá một batch |
-| 12 | E2E | Hai worker, expire một job đang build (sau phase 2) | Không có đề xuất mới cho cùng bảng chừng nào worker cũ còn liệt kê job |
+| 7 | Core | Handler Cooperative chờ một `await` dài, huỷ token, rồi handler trả `Ok` | Future không bị drop. Báo thành công, không báo `canceled` |
+| 8 | Core | Handler Cooperative trả lỗi sau khi token đã bị huỷ | Báo `canceled: <lý do>` |
+| 9 | Lance | `build_cancellable` trên bảng nhỏ, token bị huỷ ở `stage_start("shuffle")` | Lỗi `canceled`. Version của bảng không đổi, `index_names` rỗng |
+| 10 | Lance | Token bị huỷ sau callback `merge_partitions` cuối cùng | Build commit xong, job báo thành công, `index_names` có index |
+| 11 | Lance | Build trả lỗi sau khi đã commit (giả lập), token đã bị huỷ | Handler đối soát, thấy index trong bảng và báo thành công |
+| 12 | Lance | Drop `Upload::finish` khi `create` còn chờ, rồi filer từ chối | Task tách rời vẫn chạy và bỏ các chunk, không còn chunk mồ côi |
+| 13 | Lance | Như test 12, nhưng filer tạo entry | Entry tồn tại, các chunk được giữ |
+| 14 | Lance | Ánh xạ stage sang phần trăm | Không giảm theo thời gian, nằm trong khoảng 0–100. `train_ivf` bị chặn trên khi số vòng cộng dồn vượt `max_iters` |
+| 15 | E2E | Bảng khoảng 200.000 vector, `execution_timeout_seconds` đặt thấp (ví dụ 30 giây) | Admin hiện `canceled`. Worker ghi log huỷ và trả chỗ. Bảng không có index. Detection sau đó build lại thành công |
+| 16 | E2E | `POST /api/plugin/jobs/{jobId}/expire` trong lúc đang `shuffle` | Như test 15, độ trễ huỷ không quá một batch |
+| 17 | E2E | Hai worker, expire một job đang build (sau phase 2) | Không có đề xuất mới cho cùng bảng chừng nào worker cũ còn liệt kê job |
 
 Nên đo thêm thời gian của từng stage trên bảng 50.000 và 1.000.000 dòng. Số liệu này dùng để chỉnh các dải phần trăm, và để biết độ trễ huỷ thực tế khi đang ở bước `train_ivf`.
 
@@ -427,8 +466,9 @@ Rủi ro:
 
 - **Bước k-means không huỷ được.** Với 4096 partition, mẫu train khoảng 1 triệu vector × tối đa 50 vòng, nên độ trễ huỷ có thể lên tới vài phút. Muốn khắc phục thì cần sửa upstream Lance: hoặc kiểm một cờ huỷ trong vòng lặp k-means, hoặc chuyển tiếp lỗi của `stage_progress("train_ivf")` ra ngoài.
 - **k-means chạy đồng bộ trên một thread của tokio.** Worker dùng `#[tokio::main]` (multi-thread, số thread bằng số CPU). Một pod giới hạn 1 CPU có thể chỉ có một thread. Khi đó heartbeat, stream và cả việc nhận `CancelRequest` đều bị chặn suốt thời gian train. Cần kiểm tra điều này, và cân nhắc đặt số thread tối thiểu là 2.
-- **Task do Lance tự sinh vẫn chạy sau khi drop.** Chúng tiếp tục dùng CPU và IO một lúc, và có thể ghi thêm file thừa.
-- **Drop lộ ra các đường phục hồi ít được thử.** Các job Lance khác có những chuỗi nhiều bước, ví dụ `metadata_index` với cột được thêm nhưng chưa đối soát (`recovery_floor`). Cần rà soát ở bước 1a.
+- **Task do Lance tự sinh vẫn chạy sau khi dừng.** Chúng tiếp tục dùng CPU và IO một lúc, và có thể ghi thêm file thừa.
+- **Drop lộ ra các đường phục hồi ít được thử.** Các job Lance khác có những chuỗi nhiều bước, ví dụ `metadata_index` với cột được thêm nhưng chưa đối soát (`recovery_floor`). Cần rà soát ở bước 1a, và chuyển sang Cooperative những job không chịu được drop.
+- **Chunk mồ côi vẫn có thể còn**, khi kết quả tạo entry không chắc chắn hoặc khi process chết giữa `Upload::finish`. Đây là hiện trạng, không phải hệ quả của việc huỷ. Các chunk này không thuộc entry nào nên cleanup của bảng không thấy được.
 
 Câu hỏi mở:
 
