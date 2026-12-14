@@ -14,6 +14,8 @@ Các quyết định chính:
 
 Phạm vi code: `seaweed-worker/crates/core` (stream, senders, registry) và `seaweed-worker/crates/lance` (`jobs/vector_index.rs`, `vector_index.rs`). Mọi tham chiếu dựa trên `origin/master` ở commit `8fbf389c`.
 
+Mỗi quyết định ở các mục dưới có một đoạn **Tham chiếu trên master**, gồm permalink tới commit [`8fbf389c`](https://github.com/omninguyen/seaweedfs/commit/8fbf389cb6ea3d925399d29adc22391dc69c2a83) của `master`, để người review đối chiếu. Lance không nằm trong repo: với các điểm về Lance, phần tham chiếu dẫn tới chỗ `Cargo.lock` ghim phiên bản 10.0.0 và mã nguồn của crate đó trên docs.rs.
+
 ## Hiện trạng
 
 Admin coi lần chạy đã kết thúc, trong khi worker vẫn chạy tiếp đến hết. Luồng hiện tại khi một lần chạy `lance_vector_index` bị huỷ:
@@ -66,6 +68,13 @@ Ngoài phạm vi:
 
 Core giữ một registry các execution đang chạy. Mỗi execution có một `CancellationToken` (crate `tokio-util`, thêm làm dependency trực tiếp của `seaweed-worker-core`). Việc huỷ diễn ra ở `spawn_execution`, nên mọi job type đều được hưởng mà không phải sửa handler.
 
+**Tham chiếu trên master:**
+
+- [`weed/plugin/worker/worker.go:584`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L584): Go worker gắn hàm huỷ của mỗi execution theo cả `request_id` lẫn `job_id` (`setWorkCancel`, [dòng 863](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L863)).
+- [`weed/plugin/worker/worker.go:890`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L890): `cancelWork` huỷ theo bất kỳ id nào trong hai id đó.
+- [`weed/admin/plugin/plugin_monitor.go:270`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L270): admin nhắm `request_id`, và dùng `job_id` khi không có `request_id`.
+- [`seaweed-worker/crates/core/src/stream.rs:412`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L412): `spawn_execution` của Rust worker, nơi đặt việc huỷ.
+
 ### Registry và phân cấp token
 
 ```rust
@@ -91,6 +100,13 @@ struct Inner {
 ```
 
 Token có ba cấp: token gốc của process, token của mỗi stream (mỗi lần gọi `serve_once`), và token con của từng execution. Khi `serve_once` kết thúc (stream đóng, hoặc admin gửi `Shutdown`), token của stream bị huỷ, kéo theo mọi execution của stream đó. Đây đúng là cách Go worker làm: job dẫn xuất context từ `connCtx`. Admin cũng giả định như vậy: "A worker drops the jobs of an admin stream that closed" (`orphaned_execution.go`).
+
+**Tham chiếu trên master:**
+
+- [`weed/plugin/worker/worker.go:207`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L207): mỗi kết nối tới admin có một `connCtx` riêng.
+- [`weed/plugin/worker/worker.go:299`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L299) và [dòng 583](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L583): tin của admin được xử lý với `connCtx`, và context của job dẫn xuất từ đó. Vì vậy stream đóng thì job bị huỷ.
+- [`weed/admin/plugin/orphaned_execution.go:128`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/orphaned_execution.go#L128): admin giả định "A worker drops the jobs of an admin stream that closed".
+- [`seaweed-worker/crates/core/src/stream.rs:153`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L153) (`serve_once`) và [dòng 267](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L267) (`Shutdown`): nơi token của stream được tạo và bị huỷ.
 
 ### Luồng của một execution
 
@@ -123,6 +139,14 @@ sequenceDiagram
 
 Hai đường cùng dừng build: core drop future ở điểm `await` kế tiếp, còn `JobProgress` trả lỗi ở ranh giới stage kế tiếp. Nếu lệnh huỷ đến trước bước commit thì bảng giữ nguyên version cũ.
 
+**Tham chiếu trên master:**
+
+- [`seaweed-worker/crates/core/src/stream.rs:420`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L420): Rust worker chờ semaphore, nên phải huỷ được cả lúc đang chờ. Go worker thì từ chối ngay với "executor is at capacity" ([`worker.go:548`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L548)).
+- [`seaweed-worker/crates/lance/src/main.rs:29`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/main.rs#L29): `--max-concurrency` mặc định là 1.
+- [`weed/plugin/worker/worker.go:561`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L561), [dòng 572](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L572) và [dòng 590](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L590): Go worker gửi heartbeat ngay khi giữ chỗ, khi bắt đầu chạy và khi kết thúc.
+- [`weed/plugin/worker/worker.go:602`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L602): khi `Execute` trả lỗi (kể cả vì context bị huỷ), Go worker vẫn gửi `JobCompleted { success: false }`.
+- [`weed/admin/plugin/plugin.go:1502`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin.go#L1502) và [`plugin_monitor.go:391`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L391) (`attemptEnded`): admin bỏ qua `JobCompleted` của một lần chạy đã đóng.
+
 ### Xử lý `CancelRequest`
 
 Thay đoạn log ở `stream.rs:259` bằng các bước sau:
@@ -132,6 +156,13 @@ Thay đoạn log ở `stream.rs:259` bằng các bước sau:
 3. Gửi `WorkerAcknowledge { request_id: <request_id của message cancel>, accepted, message }`, với `message` là `"cancel request accepted"` hoặc `"cancel target not found"`, giống Go worker.
 
 Trường `force` được bỏ qua ở phase 1, vì drop đã là cách dừng mạnh nhất có thể trong một task async. Detection cũng đi qua cùng registry và cùng cách huỷ, vì admin có gửi `CancelRequest` cho detection (`plugin.go:675`, `plugin.go:714`).
+
+**Tham chiếu trên master:**
+
+- [`weed/plugin/worker/worker.go:334`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L334): cách Go worker xử lý `CancelRequest`, và nội dung `WorkerAcknowledge` ("cancel request accepted", "cancel target not found").
+- [`weed/admin/plugin/plugin_monitor.go:270`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L270): `target_id` là `request_id`, hoặc `job_id` khi không có `request_id`.
+- [`weed/admin/plugin/plugin.go:675`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin.go#L675) và [dòng 714](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin.go#L714): admin gửi cancel cho cả detection. Go worker huỷ được detection ([`worker.go:460`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L460)).
+- [`seaweed-worker/crates/core/src/stream.rs:259`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L259): đoạn hiện chỉ ghi log.
 
 ### Đưa token vào handler mà không phải sửa trait
 
@@ -148,6 +179,11 @@ pub trait ExecutionSender: Send + Sync {
 
 Core bọc `MeteredSender` trong một `ScopedSender`. `ScopedSender` trả về token thật của execution, và mỗi lần `send_progress` thì cập nhật `progress`/`stage` của `Running` để heartbeat phản ánh đúng. Handler nào muốn dừng ở điểm an toàn của riêng mình thì đọc token này.
 
+**Tham chiếu trên master:**
+
+- [`seaweed-worker/crates/core/src/senders.rs:20`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/senders.rs#L20): trait `ExecutionSender` hiện tại. `MeteredSender` ở [dòng 85](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/senders.rs#L85).
+- [`weed/plugin/worker/worker.go:599`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L599): sender của Go worker cập nhật running work mỗi lần báo tiến độ (`updateRunningExecution`). `ScopedSender` làm đúng việc này.
+
 ### Vì sao drop là an toàn
 
 Drop một future ở điểm `await` tương đương với process bị crash tại đúng chỗ đó. Mọi handler đều phải chịu được crash, vì worker có thể bị OOM hoặc pod bị khởi động lại. Drop còn sạch hơn crash, vì các `Drop` impl được chạy:
@@ -161,6 +197,11 @@ Còn lại hai giới hạn:
 - Các task mà Lance tự `tokio::spawn` vẫn chạy nốt; file chúng ghi ra trở thành file thừa.
 
 Việc trả chỗ trong semaphore chỉ diễn ra sau khi drop xong, nên `execution_slots_used` luôn khớp với công việc thực sự đang chiếm chỗ.
+
+**Tham chiếu trên master:**
+
+- [`seaweed-worker/crates/lance/src/direct_read.rs:1618`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1618): `impl Drop for Upload`, kèm chú thích "An upload dropped before it was completed or aborted, as when the request writing it was cancelled, discards what it uploaded".
+- [`seaweed-worker/crates/lance/src/direct_read.rs:1114`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1114): object store của worker ghi độc quyền khi gặp `PutMode::Create`.
 
 ## Heartbeat liệt kê `running_work`
 
@@ -183,6 +224,16 @@ Thay đổi này khiến ba đường xử lý của admin, vốn không chạy 
 - **`resendUndeliveredCancels`** gửi lại một cancel chưa tới nơi, chừng nào heartbeat còn liệt kê job đó.
 - **`failExecutionsMissingFromHeartbeat`** và **`failRestoredJobsMissingFromHeartbeat`** đóng những job mà worker không còn chạy, sau khi worker kết nối lại hoặc admin khởi động lại. Hiện nay các đường này bị bỏ qua, vì `itemizesAll` luôn là false.
 - **`executorLoadLocked`** gọi đúng tên `lance_vector_index` cho chỗ đang bị chiếm, thay vì "unitemized work".
+
+**Tham chiếu trên master:**
+
+- [`weed/plugin/worker/worker.go:564`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L564): Go worker liệt kê execution với `WorkId = job_id`. Detection dùng `request_id` ([dòng 449](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L449)).
+- [`seaweed-worker/crates/core/src/stream.rs:351`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L351): Rust worker luôn gửi `running_work` rỗng. Ticker của heartbeat ở [dòng 334](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L334).
+- [`weed/admin/plugin/orphaned_execution.go:37`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/orphaned_execution.go#L37): "a worker counts a job before it lists it". Go worker giữ chỗ ở [`worker.go:548`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L548), rồi mới liệt kê ở dòng 564.
+- [`weed/plugin/worker/worker.go:686`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L686): `sendHeartbeat`, được Go worker gọi ngay khi trạng thái execution đổi.
+- [`weed/admin/plugin/plugin_monitor.go:311`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L311): `resendUndeliveredCancels` chỉ gửi lại khi heartbeat còn liệt kê job.
+- [`weed/admin/plugin/orphaned_execution.go:52`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/orphaned_execution.go#L52) và [dòng 146](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/orphaned_execution.go#L146): điều kiện `itemizesAll`.
+- [`weed/admin/plugin/plugin_scheduler.go:1342`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_scheduler.go#L1342): `executorLoadLocked` tính chỗ đang bị chiếm theo `running_work`.
 
 ## Huỷ an toàn trong `lance_vector_index`
 
@@ -215,6 +266,13 @@ pub async fn build_cancellable(
 
 Trước khi gọi build, handler kiểm tra token sau bước mở bảng và đếm dòng, để một lệnh huỷ đến sớm không phải đợi tới stage đầu tiên.
 
+**Tham chiếu trên master:**
+
+- [`seaweed-worker/crates/lance/src/vector_index.rs:203`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/vector_index.rs#L203): build hiện gọi `create_index`, không có progress.
+- [`seaweed-worker/crates/lance/src/jobs/vector_index.rs:285`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/vector_index.rs#L285): handler báo tiến độ 10% đúng một lần.
+- [`seaweed-worker/Cargo.lock:3305`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/Cargo.lock#L3305): `lance` được ghim ở 10.0.0.
+- Lance 10.0.0: [`CreateIndexBuilder::progress`](https://docs.rs/crate/lance/10.0.0/source/src/index/create.rs) (`src/index/create.rs:122`) và trait [`IndexBuildProgress`](https://docs.rs/crate/lance-index/10.0.0/source/src/progress.rs) (`src/progress.rs:21`).
+
 ### Điểm dừng theo từng stage (Lance 10.0.0, đường IVF_FLAT)
 
 | Stage | Dừng nhờ | Độ trễ tối đa sau khi huỷ |
@@ -226,10 +284,22 @@ Trước khi gọi build, handler kiểm tra token sau bước mở bảng và �
 | `merge_partitions` | `stage_progress` sau mỗi partition (`index/vector/builder.rs:1170`) | Một partition |
 | Commit manifest | Core drop tại điểm `await` | Một lần ghi manifest |
 
+**Tham chiếu (Lance 10.0.0, phiên bản ghim trong `Cargo.lock` của master):**
+
+- [`lance/src/index/vector/ivf.rs`](https://docs.rs/crate/lance/10.0.0/source/src/index/vector/ivf.rs), dòng 3009: lỗi của `stage_progress("train_ivf")` chỉ được ghi log.
+- [`lance-index/src/vector/v3/shuffler.rs`](https://docs.rs/crate/lance-index/10.0.0/source/src/vector/v3/shuffler.rs), dòng 533: lỗi của `stage_progress("shuffle")` được trả ra ngoài.
+- [`lance/src/index/vector/builder.rs`](https://docs.rs/crate/lance/10.0.0/source/src/index/vector/builder.rs), dòng 1170: lỗi của `stage_progress("merge_partitions")` được trả ra ngoài.
+
 ### Trạng thái bảng sau khi huỷ
 
 - **Huỷ trước khi commit:** bảng giữ nguyên version cũ và không có index. File index đã ghi xong (dưới `_indices/<uuid>/`) trở thành file thừa. Upload đang dở được bỏ ngay nhờ `Drop for Upload`. `lance_cleanup_versions` xóa file thừa khi nó cũ hơn 7 ngày (`UNVERIFIED_THRESHOLD_DAYS`, `dataset/cleanup.rs:319`), và chỉ trong những lần cleanup thực sự chạy.
 - **Huỷ đúng lúc commit:** manifest được tạo độc quyền (`PutMode::Create`). Bảng vì vậy ở version cũ hoặc version mới có index, cả hai đều hợp lệ. Lần chạy sau tự cân bằng lại nhờ kiểm tra `skip_reason` (`"already indexed"`).
+
+**Tham chiếu trên master:**
+
+- [`seaweed-worker/crates/lance/src/direct_read.rs:1618`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1618) (`Drop for Upload`) và [dòng 1114](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1114) (`PutMode::Create` độc quyền).
+- [`seaweed-worker/crates/lance/src/jobs/cleanup.rs:103`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/cleanup.rs#L103): `lance_cleanup_versions` chạy với `delete_unverified: false`. Ngưỡng 7 ngày nằm ở [`lance/src/dataset/cleanup.rs`](https://docs.rs/crate/lance/10.0.0/source/src/dataset/cleanup.rs), dòng 319.
+- [`seaweed-worker/crates/lance/src/jobs/vector_index.rs:82`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/vector_index.rs#L82): `skip_reason` trả `"already indexed"`. Handler kiểm tra điều kiện này ở [dòng 269](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/vector_index.rs#L269).
 
 ### Quy tắc báo kết quả
 
@@ -239,11 +309,18 @@ Core quyết định dựa trên kết quả thật của handler, không chỉ 
 - Handler trả lỗi, hoặc future bị drop, trong khi token đã bị huỷ → báo `canceled: <lý do>`.
 - Handler trả lỗi trong khi token chưa bị huỷ → báo lỗi như hiện nay.
 
+**Tham chiếu trên master:**
+
+- [`seaweed-worker/crates/core/src/stream.rs:437`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L437): chỗ core nhận kết quả của handler và chọn `success`.
+- [`weed/admin/plugin/plugin_monitor.go:391`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L391): `attemptEnded`. Kết quả của một lần chạy đã đóng chỉ được ghi log, nên phía worker phải báo đúng kết quả thật.
+
 ### Phương án thay thế: tách build và commit
 
 Lance 10 cho build mà không commit (`CreateIndexBuilder::execute_uncommitted`), rồi commit bằng `CommitBuilder` với một `Transaction` `CreateIndex` kèm `transaction_properties`. Phương án này cho phép kiểm token ngay trước khi commit, và ghi `job_id` vào transaction.
 
 Phase 1 **chưa dùng** phương án này, vì nó chép lại logic commit nội bộ của `CreateIndexBuilder::execute` (`index/create.rs:517`). Khoảng thời gian mà nó thu hẹp chỉ là một lần ghi manifest.
+
+**Tham chiếu (Lance 10.0.0):** [`lance/src/index/create.rs`](https://docs.rs/crate/lance/10.0.0/source/src/index/create.rs): `index_uuid` ở dòng 109, `execute_uncommitted` ở dòng 138, `execute` (logic commit sẽ phải chép lại) ở dòng 517.
 
 ## Báo tiến độ trong lúc build
 
@@ -267,6 +344,12 @@ Các dải trên chỉ là ước lượng ban đầu. Chúng nên được ch�
 
 **Giới hạn tần suất gửi.** Worker gửi một `JobProgressUpdate` khi stage đổi, hoặc khi đã qua ít nhất 5 giây kể từ lần gửi trước. Nội dung `stage` có dạng `"shuffle 1200000/5000000 rows"`. Mỗi lần gửi cũng cập nhật `UpdatedAt` của job bên admin, nên bộ quét job treo (24 giờ không có cập nhật) không nhầm một lần build dài là job đã chết.
 
+**Tham chiếu trên master:**
+
+- [`weed/admin/plugin/plugin_monitor.go:896`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L896): `handleJobProgressUpdate` cập nhật `UpdatedAt` của job.
+- [`weed/admin/plugin/plugin_monitor.go:25`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L25): job treo bị quét sau 24 giờ không cập nhật, hoặc sau 15 phút nếu mất worker.
+- [`seaweed-worker/crates/lance/src/jobs/vector_index.rs:289`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/vector_index.rs#L289): mốc 10% hiện có.
+
 ## Chống hai lần build song song trên cùng bảng
 
 Hai lần build song song không làm hỏng bảng, chỉ lãng phí tài nguyên. Vì vậy phase 1 chỉ thu hẹp khoảng thời gian có thể xảy ra chuyện này, còn việc chặn hẳn để sang phase 2.
@@ -286,6 +369,12 @@ Hai lần build song song không làm hỏng bảng, chỉ lãng phí tài nguy�
 
 **Không chọn: khoá cấp bảng phía worker** (một file lease có TTL trong thư mục bảng). Cách này phải gia hạn lease và xử lý lease mồ côi khi worker chết, trong khi Lance đã bảo đảm tính đúng.
 
+**Tham chiếu trên master:**
+
+- [`weed/admin/plugin/plugin_scheduler.go:1864`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_scheduler.go#L1864): `filterProposalsWithActiveJobs`, chỉ xét trạng thái của job ([`isActiveTrackedJobState`, dòng 1929](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_scheduler.go#L1929)).
+- [`seaweed-worker/crates/lance/src/jobs/vector_index.rs:269`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/vector_index.rs#L269): lần build mới kiểm tra `skip_reason` trước khi làm gì.
+- Lance 10.0.0, [`lance/src/io/commit/conflict_resolver.rs`](https://docs.rs/crate/lance/10.0.0/source/src/io/commit/conflict_resolver.rs), dòng 606–621: hai `CreateIndex` cùng tên xung đột nhau, và lần commit sau nhận `retryable_conflict_err`.
+
 ## Tương thích và rollout
 
 Không đổi proto, và phase 1 không đổi admin. Admin hiện tại đã đọc `WorkerAcknowledge` (chỉ ghi log khi `accepted = false`) và `running_work` từ Go worker. Worker không lưu trạng thái, nên rollback chỉ là triển khai lại image cũ.
@@ -296,6 +385,11 @@ Hai thay đổi hành vi cần ghi trong release note:
    - Hiện nay job vẫn chạy tiếp sau khi stream đóng, nhưng `JobCompleted` của nó đi vào channel của stream cũ và bị mất. Vì vậy admin chẳng mất gì đang nhận được.
    - Riêng trường hợp build index: lần build đó vốn có thể commit xong, giờ thì phải chạy lại.
 2. **`itemizesAll` của admin chuyển thành true.** Sau khi worker kết nối lại, những execution của stream cũ mà worker không còn liệt kê sẽ bị admin đóng sau 2 heartbeat (`orphanedExecutionMisses`). Điều này khớp với hành vi ở điểm 1.
+
+**Tham chiếu trên master:**
+
+- [`weed/plugin/worker/worker.go:583`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L583): job của Go worker chết theo stream, nên điểm 1 đưa Rust worker về cùng hành vi.
+- [`weed/admin/plugin/orphaned_execution.go:16`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/orphaned_execution.go#L16) (`orphanedExecutionMisses = 2`) và [dòng 52](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/orphaned_execution.go#L52) (`itemizesAll`).
 
 | Bước | Nội dung | Phụ thuộc |
 | --- | --- | --- |
