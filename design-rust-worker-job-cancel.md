@@ -333,13 +333,19 @@ Trước khi gọi build, handler kiểm tra token sau bước mở bảng và �
 
 ### Quy tắc báo kết quả
 
-Core quyết định dựa trên kết quả thật của handler, không chỉ dựa vào token. Ở chế độ Cooperative, future của handler không bao giờ bị drop vì huỷ, nên các quy tắc dưới đây luôn áp dụng được:
+Core quyết định dựa trên kết quả thật của handler, không chỉ dựa vào token. Ở chế độ Cooperative, future của handler không bao giờ bị drop vì huỷ, nên các quy tắc dưới đây luôn áp dụng được. Core xét các quy tắc theo thứ tự từ trên xuống, và quy tắc đầu tiên khớp sẽ quyết định:
 
-- Handler trả `Ok` → báo thành công, kể cả khi token đã bị huỷ.
-- Handler trả lỗi trong khi token đã bị huỷ → báo `canceled: <lý do>`.
-- Handler trả lỗi trong khi token chưa bị huỷ → báo lỗi như hiện nay.
-- **Đối soát trước khi báo lỗi.** `CreateIndexBuilder::execute` vẫn còn một bước `await` có thể lỗi sau khi đã commit: `load_indices` (Lance `src/index/create.rs`, dòng 555, sau `apply_commit` ở dòng 550). `build_cancellable` cũng còn `checkout_latest` sau commit. Vì vậy khi build trả lỗi, `lance_vector_index` mở lại bảng và kiểm tra tên index bằng `index_names` ([`vector_index.rs:43`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/vector_index.rs#L43)). Nếu index có trong bảng, handler trả `Ok`. Nếu chính bước kiểm tra cũng lỗi, handler báo lỗi "kết quả commit chưa rõ" chứ không báo `canceled`, và detection lần sau sẽ đối soát lại nhờ `skip_reason`.
-- Ở chế độ Drop, future bị drop → báo `canceled: <lý do>`. Xem giới hạn của chế độ này ở mục Hai chế độ huỷ.
+1. Handler trả `Ok` → báo thành công, kể cả khi token đã bị huỷ.
+2. Handler trả lỗi mang dấu `OutcomeUnknown` → báo lỗi `commit outcome unknown: <chi tiết>`. Kết quả này **không bao giờ** bị đổi thành `canceled`, kể cả khi token đã bị huỷ. `OutcomeUnknown` là một kiểu lỗi mới trong `seaweed-worker-core`. Handler gắn nó vào chuỗi lỗi bằng `anyhow::Error::context`, và core nhận ra nó bằng `err.downcast_ref::<OutcomeUnknown>()`. Metric `job_finished` dùng nhãn `result="unknown"`.
+3. Handler trả lỗi khác trong khi token đã bị huỷ → báo `canceled: <lý do>`.
+4. Handler trả lỗi trong khi token chưa bị huỷ → báo lỗi như hiện nay.
+5. Ở chế độ Drop, future bị drop → báo `canceled: <lý do>`. Xem giới hạn của chế độ này ở mục Hai chế độ huỷ.
+
+**Đối soát trước khi báo lỗi.** `CreateIndexBuilder::execute` vẫn còn một bước `await` có thể lỗi sau khi đã commit: `load_indices` (Lance `src/index/create.rs`, dòng 555, sau `apply_commit` ở dòng 550). `build_cancellable` cũng còn `checkout_latest` sau commit. Vì vậy khi build trả lỗi, `lance_vector_index` mở lại bảng và kiểm tra tên index bằng `index_names` ([`vector_index.rs:43`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/vector_index.rs#L43)):
+
+- Có index trong bảng → handler trả `Ok` (quy tắc 1).
+- Bước kiểm tra cũng lỗi → handler trả lỗi gắn `OutcomeUnknown` (quy tắc 2). Job vì vậy không bị báo `canceled` dù token đã bị huỷ. Detection lần sau sẽ đối soát lại nhờ `skip_reason`.
+- Kiểm tra thành công và không có index → handler trả lỗi gốc. Quy tắc 3 hoặc 4 quyết định kết quả.
 
 **Tham chiếu trên master:**
 
@@ -448,15 +454,17 @@ Unit test viết theo kiểu `#[tokio::test]` đang có trong `stream.rs`. Integ
 | 6 | Core | Stream đóng khi execution đang chạy | Token của execution bị huỷ. Chỗ được trả |
 | 7 | Core | Handler Cooperative chờ một `await` dài, huỷ token, rồi handler trả `Ok` | Future không bị drop. Báo thành công, không báo `canceled` |
 | 8 | Core | Handler Cooperative trả lỗi sau khi token đã bị huỷ | Báo `canceled: <lý do>` |
-| 9 | Lance | `build_cancellable` trên bảng nhỏ, token bị huỷ ở `stage_start("shuffle")` | Lỗi `canceled`. Version của bảng không đổi, `index_names` rỗng |
-| 10 | Lance | Token bị huỷ sau callback `merge_partitions` cuối cùng | Build commit xong, job báo thành công, `index_names` có index |
-| 11 | Lance | Build trả lỗi sau khi đã commit (giả lập), token đã bị huỷ | Handler đối soát, thấy index trong bảng và báo thành công |
-| 12 | Lance | Drop `Upload::finish` khi `create` còn chờ, rồi filer từ chối | Task tách rời vẫn chạy và bỏ các chunk, không còn chunk mồ côi |
-| 13 | Lance | Như test 12, nhưng filer tạo entry | Entry tồn tại, các chunk được giữ |
-| 14 | Lance | Ánh xạ stage sang phần trăm | Không giảm theo thời gian, nằm trong khoảng 0–100. `train_ivf` bị chặn trên khi số vòng cộng dồn vượt `max_iters` |
-| 15 | E2E | Bảng khoảng 200.000 vector, `execution_timeout_seconds` đặt thấp (ví dụ 30 giây) | Admin hiện `canceled`. Worker ghi log huỷ và trả chỗ. Bảng không có index. Detection sau đó build lại thành công |
-| 16 | E2E | `POST /api/plugin/jobs/{jobId}/expire` trong lúc đang `shuffle` | Như test 15, độ trễ huỷ không quá một batch |
-| 17 | E2E | Hai worker, expire một job đang build (sau phase 2) | Không có đề xuất mới cho cùng bảng chừng nào worker cũ còn liệt kê job |
+| 9 | Core | Handler Cooperative trả lỗi gắn `OutcomeUnknown` sau khi token đã bị huỷ | Báo `commit outcome unknown`, không báo `canceled`. Metric có `result="unknown"` |
+| 10 | Lance | `build_cancellable` trên bảng nhỏ, token bị huỷ ở `stage_start("shuffle")` | Lỗi `canceled`. Version của bảng không đổi, `index_names` rỗng |
+| 11 | Lance | Token bị huỷ sau callback `merge_partitions` cuối cùng | Build commit xong, job báo thành công, `index_names` có index |
+| 12 | Lance | Build trả lỗi sau khi đã commit (giả lập), token đã bị huỷ | Handler đối soát, thấy index trong bảng và báo thành công |
+| 13 | Lance | Như test 12, nhưng bước kiểm tra `index_names` cũng lỗi (giả lập) | Handler trả lỗi gắn `OutcomeUnknown`. Job báo `commit outcome unknown`, không báo `canceled` |
+| 14 | Lance | Drop `Upload::finish` khi `create` còn chờ, rồi filer từ chối | Task tách rời vẫn chạy và bỏ các chunk, không còn chunk mồ côi |
+| 15 | Lance | Như test 14, nhưng filer tạo entry | Entry tồn tại, các chunk được giữ |
+| 16 | Lance | Ánh xạ stage sang phần trăm | Không giảm theo thời gian, nằm trong khoảng 0–100. `train_ivf` bị chặn trên khi số vòng cộng dồn vượt `max_iters` |
+| 17 | E2E | Bảng khoảng 200.000 vector, `execution_timeout_seconds` đặt thấp (ví dụ 30 giây) | Admin hiện `canceled`. Worker ghi log huỷ và trả chỗ. Bảng không có index. Detection sau đó build lại thành công |
+| 18 | E2E | `POST /api/plugin/jobs/{jobId}/expire` trong lúc đang `shuffle` | Như test 17, độ trễ huỷ không quá một batch |
+| 19 | E2E | Hai worker, expire một job đang build (sau phase 2) | Không có đề xuất mới cho cùng bảng chừng nào worker cũ còn liệt kê job |
 
 Nên đo thêm thời gian của từng stage trên bảng 50.000 và 1.000.000 dòng. Số liệu này dùng để chỉnh các dải phần trăm, và để biết độ trễ huỷ thực tế khi đang ở bước `train_ivf`.
 
