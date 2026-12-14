@@ -1,137 +1,137 @@
-# Thiết kế: huỷ job thực thi trên Rust worker (`lance_vector_index`)
+# Design: cancelling execution jobs on the Rust worker (`lance_vector_index`)
 
-## Tóm tắt
+## Summary
 
-Rust worker (`seaweed-worker`) sẽ thực sự dừng một job khi admin gửi `CancelRequest`, giống Go worker đã làm. Hiện nay nó chỉ ghi log rồi chạy tiếp, nên một lần build index bị admin huỷ vẫn chạy đến hết. Admin lại bỏ qua kết quả đến muộn của lần chạy đó.
+The Rust worker (`seaweed-worker`) will actually stop a job when the admin sends a `CancelRequest`, as the Go worker already does. Today it only logs the request and keeps going, so an index build the admin cancelled still runs to the end. The admin then ignores the late result of that run.
 
-Các quyết định chính:
+Key decisions:
 
-- **Huỷ ở tầng core, áp dụng cho mọi job type.** Mỗi execution có một `CancellationToken`, tra theo `request_id` và `job_id`. Execution được đăng ký ngay trên vòng nhận tin của stream, trước khi sinh task, nên một `CancelRequest` đến liền sau vẫn tìm thấy nó. Khi có `CancelRequest`, core huỷ token và trả `WorkerAcknowledge`. Ở chế độ mặc định (Drop), core bỏ (drop) future của handler ở điểm `await` kế tiếp. Worker không để execution nằm chờ chỗ: khi hết chỗ, nó từ chối ngay, giống Go worker. Mỗi execution chỉ gửi đúng một `JobCompleted`.
-- **Handler cần báo đúng kết quả commit thì dừng theo kiểu hợp tác.** Handler chọn chế độ Cooperative qua `JobHandler::cancel_mode()`. Ở chế độ này core không drop future mà chỉ huỷ token, rồi báo theo kết quả thật mà handler trả về. Token đến được handler qua `ExecutionSender`. Phương thức mới có cài đặt mặc định, nên các handler hiện có không phải sửa.
-- **Heartbeat liệt kê `running_work`** với `work_id = job_id`, như Go worker làm. Admin nhờ đó biết worker đang chạy job nào, và gửi lại được lệnh cancel chưa tới nơi.
-- **`lance_vector_index` dùng `IndexBuildProgress` của Lance 10, ở chế độ Cooperative.** Nó vừa báo tiến độ theo từng stage, vừa trả lỗi để dừng build khi token đã bị huỷ. Build tách khỏi commit (`execute_uncommitted` rồi `CommitBuilder`), nên token được kiểm lần cuối ngay trước commit. Build chạy trên một thread blocking, để k-means không chặn stream và tiến độ `train_ivf` vẫn ra được ngoài. Một index đã commit luôn được báo thành công.
-- **Admin không phải sửa ở phase 1.** Phase 2 (tuỳ chọn) giữ `dedupe_key` của job chừng nào worker còn liệt kê job đó, để không có hai lần build cùng chạy.
+- **Cancellation lives in core and applies to every job type.** Each execution has a `CancellationToken`, looked up by `request_id` and `job_id`. The execution is registered on the stream's receive loop, before the task is spawned, so a `CancelRequest` that arrives right after still finds it. On a `CancelRequest`, core cancels the token and returns `WorkerAcknowledge`. In the default mode (Drop), core drops the handler's future at its next `await`. The worker never leaves an execution waiting for a slot: when it is at capacity it refuses at once, as the Go worker does. Each execution sends exactly one `JobCompleted`.
+- **A handler that must report its commit result correctly stops cooperatively.** The handler picks Cooperative mode via `JobHandler::cancel_mode()`. In this mode core does not drop the future; it only cancels the token, then reports the real result the handler returns. The token reaches the handler through `ExecutionSender`. The new method has a default implementation, so existing handlers need no change.
+- **The heartbeat lists `running_work`** with `work_id = job_id`, as the Go worker does. This lets the admin know which jobs the worker is running, and resend cancels that did not arrive.
+- **`lance_vector_index` uses Lance 10's `IndexBuildProgress`, in Cooperative mode.** It reports progress per stage, and returns an error to stop the build once the token is cancelled. The build is split from the commit (`execute_uncommitted`, then `CommitBuilder`), so the token is checked one last time right before the commit. The build runs on a blocking thread, so k-means does not block the stream and `train_ivf` progress still gets out. An index that was committed is always reported as a success.
+- **The admin needs no change in phase 1.** Phase 2 (optional) holds a job's `dedupe_key` for as long as a worker still lists that job, so that two builds never run at once.
 
-Phạm vi code: `seaweed-worker/crates/core` (stream, senders, registry) và `seaweed-worker/crates/lance` (`main.rs`, `jobs/vector_index.rs`, `jobs/indices.rs`, `jobs/cleanup.rs`, `vector_index.rs`, `direct_read.rs`). Mọi tham chiếu dựa trên `origin/master` ở commit `8fbf389c`.
+Code scope: `seaweed-worker/crates/core` (stream, senders, registry) and `seaweed-worker/crates/lance` (`main.rs`, `jobs/vector_index.rs`, `jobs/indices.rs`, `jobs/cleanup.rs`, `vector_index.rs`, `direct_read.rs`). All references are to `origin/master` at commit `8fbf389c`.
 
-Mỗi quyết định ở các mục dưới có một đoạn **Tham chiếu trên master**, gồm permalink tới commit [`8fbf389c`](https://github.com/omninguyen/seaweedfs/commit/8fbf389cb6ea3d925399d29adc22391dc69c2a83) của `master`, để người review đối chiếu. Lance không nằm trong repo: với các điểm về Lance, phần tham chiếu dẫn tới chỗ `Cargo.lock` ghim phiên bản 10.0.0 và mã nguồn của crate đó trên docs.rs.
+Each decision in the sections below has a **References on master** paragraph with permalinks to commit [`8fbf389c`](https://github.com/omninguyen/seaweedfs/commit/8fbf389cb6ea3d925399d29adc22391dc69c2a83) of `master`, so reviewers can check it. Lance is not in the repo: for points about Lance, the references point to where `Cargo.lock` pins version 10.0.0 and to that crate's source on docs.rs.
 
-## Hiện trạng
+## Current state
 
-Admin coi lần chạy đã kết thúc, trong khi worker vẫn chạy tiếp đến hết. Luồng hiện tại khi một lần chạy `lance_vector_index` bị huỷ:
+The admin treats the run as finished while the worker keeps running it to the end. The current flow when a `lance_vector_index` run is cancelled:
 
-1. Admin gửi `ExecuteJobRequest` có `request_id` riêng, rồi chờ `JobCompleted` hoặc đến hạn 3600 giây (`weed/admin/plugin/plugin.go:894`, `plugin_scheduler.go:1583`).
-2. Worker sinh một task tokio, xin một chỗ trong semaphore rồi gọi `handler.execute()` (`seaweed-worker/crates/core/src/stream.rs:437`). Handler báo tiến độ 10% đúng một lần, rồi gọi `create_index`.
-3. Lần chạy bị huỷ theo một trong ba cách:
-   - Hết hạn: admin đánh dấu job `canceled` (`plugin_scheduler.go:1026`).
-   - Bấm expire bằng tay qua `POST /api/plugin/jobs/{jobId}/expire`: admin đánh dấu `failed`.
-   - Bộ quét job treo (24 giờ, hoặc 15 phút nếu mất worker): cũng đánh dấu `failed`.
+1. The admin sends an `ExecuteJobRequest` with its own `request_id`, then waits for `JobCompleted` or for its 3600-second deadline (`weed/admin/plugin/plugin.go:894`, `plugin_scheduler.go:1583`).
+2. The worker spawns a tokio task, acquires a semaphore slot, then calls `handler.execute()` (`seaweed-worker/crates/core/src/stream.rs:437`). The handler reports 10% progress exactly once, then calls `create_index`.
+3. The run is cancelled in one of three ways:
+   - Deadline: the admin marks the job `canceled` (`plugin_scheduler.go:1026`).
+   - Manual expire via `POST /api/plugin/jobs/{jobId}/expire`: the admin marks it `failed`.
+   - The stuck-job sweeper (24 hours, or 15 minutes if the worker is gone): also marks it `failed`.
 
-   Cả ba cách đều gửi `CancelRequest` với `target_id = request_id`.
-4. Worker ghi `cancel requested … but is not implemented` (`stream.rs:259`) và chạy tiếp. Task vẫn giữ chỗ trong semaphore. Heartbeat báo `execution_slots_used = 1` nhưng `running_work` luôn rỗng (`stream.rs:351`).
-5. Build xong (thành công hoặc lỗi), worker gửi `JobCompleted`. Admin bỏ qua vì lần chạy đó đã đóng (`attemptEnded`, `plugin.go:1502`).
-6. Ở lần detection kế tiếp, `dedupe_key` đã được giải phóng. Bảng có thể được đề xuất lại trong khi build cũ vẫn đang chạy.
+   All three send a `CancelRequest` with `target_id = request_id`.
+4. The worker logs `cancel requested … but is not implemented` (`stream.rs:259`) and keeps going. The task still holds its semaphore slot. The heartbeat reports `execution_slots_used = 1` but `running_work` is always empty (`stream.rs:351`).
+5. When the build finishes (success or error), the worker sends `JobCompleted`. The admin ignores it because that run is already closed (`attemptEnded`, `plugin.go:1502`).
+6. At the next detection, the `dedupe_key` has been released. The table can be proposed again while the old build is still running.
 
-| Hiện tượng | Hệ quả |
+| Symptom | Consequence |
 | --- | --- |
-| `CancelRequest` không có tác dụng | Tốn tới 1 giờ CPU và IO. Worker không nhận việc khác trong thời gian đó, vì mặc định `--max-concurrency 1` |
-| Kết quả đến muộn bị bỏ qua | Admin hiện `canceled`/`failed` trong khi index có thể đã được commit |
-| `running_work` rỗng | Admin không biết worker đang chạy job nào. Cancel bị giữ lại (`resendUndeliveredCancels`) không bao giờ được gửi lại |
-| Chỉ báo tiến độ một lần | Giao diện admin đứng ở 10% suốt quá trình build |
-| `dedupe_key` được giải phóng sớm | Nếu có worker thứ hai, hai lần build có thể cùng chạy trên một bảng. Lance từ chối lần commit sau vì xung đột tên index, nên công sức của lần đó bị bỏ phí |
+| `CancelRequest` has no effect | Up to 1 hour of CPU and IO wasted. The worker takes no other work meanwhile, since the default is `--max-concurrency 1` |
+| Late result is ignored | The admin shows `canceled`/`failed` while the index may already be committed |
+| `running_work` is empty | The admin does not know which job the worker is running. A held-back cancel (`resendUndeliveredCancels`) is never resent |
+| Progress is reported only once | The admin UI sits at 10% for the whole build |
+| `dedupe_key` is released early | With a second worker, two builds can run on the same table. Lance rejects the later commit because of the index-name conflict, so that build's work is wasted |
 
-Go worker đã có sẵn phần mà Rust worker còn thiếu (`weed/plugin/worker/worker.go`):
+The Go worker already has what the Rust worker lacks (`weed/plugin/worker/worker.go`):
 
-- `setWorkCancel` theo `request_id` và `job_id`.
-- `cancelWork` khi nhận `CancelRequest`, rồi gửi `WorkerAcknowledge`.
-- `running_work` trong heartbeat, với `WorkId = job_id`.
+- `setWorkCancel` keyed by `request_id` and `job_id`.
+- `cancelWork` on `CancelRequest`, followed by `WorkerAcknowledge`.
+- `running_work` in the heartbeat, with `WorkId = job_id`.
 
-## Mục tiêu và ngoài phạm vi
+## Goals and non-goals
 
-Mục tiêu:
+Goals:
 
-1. Một `CancelRequest` cho execution đang chạy sẽ dừng nó. Sau đó worker trả chỗ và gửi `WorkerAcknowledge`. Worker không để execution nằm chờ chỗ: khi hết chỗ, nó từ chối ngay, như Go worker.
-2. Huỷ không bao giờ để lại index dở dang. Nếu bị huỷ trước khi commit, bảng giữ nguyên version cũ. Nếu bị huỷ đúng lúc commit, bảng ở một trong hai version hợp lệ.
-3. Kết quả báo về khớp với trạng thái thật của bảng: index đã commit không bao giờ bị báo `canceled`.
-4. Heartbeat liệt kê mọi execution đang chạy, theo đúng định dạng mà admin đang đọc từ Go worker.
-5. `lance_vector_index` báo tiến độ theo từng stage của Lance, và dừng được ở ranh giới giữa các stage.
-6. Không đổi proto `weed/pb/plugin.proto`. Phase 1 không đổi admin.
+1. A `CancelRequest` for a running execution stops it. The worker then frees the slot and sends `WorkerAcknowledge`. The worker never leaves an execution waiting for a slot: when at capacity it refuses at once, as the Go worker does.
+2. Cancelling never leaves a half-built index. If cancelled before the commit, the table stays at its old version. If cancelled during the commit, the table is at one of the two valid versions.
+3. The reported result matches the real state of the table: a committed index is never reported as `canceled`.
+4. The heartbeat lists every running execution, in exactly the format the admin already reads from the Go worker.
+5. `lance_vector_index` reports progress per Lance stage, and can stop at the boundaries between stages.
+6. No change to the `weed/pb/plugin.proto` proto. Phase 1 does not change the admin.
 
-Ngoài phạm vi:
+Non-goals:
 
-- **Ngắt giữa chừng bước train k-means.** Lance 10 chạy `train_kmeans` đồng bộ bằng rayon bên trong một hàm async, và bỏ qua lỗi do progress callback trả về trong stage `train_ivf`. Vì vậy huỷ chỉ có tác dụng khi bước này xong.
-- **Làm tiếp từ chỗ đã dừng.** Một lần build bị huỷ sẽ chạy lại từ đầu.
-- **Dọn file index thừa ngay khi huỷ.** Việc này vẫn để cho `lance_cleanup_versions`, với `delete_unverified: false`.
-- **Giữ job sống qua một lần mất kết nối với admin.** Xem mục Thiết kế core và các câu hỏi đã chốt.
-- **Tiến độ chi tiết cho các job type khác ngoài `lance_vector_index`.** Chúng được huỷ ở tầng core, ở chế độ Drop, trừ `lance_optimize_indices` và `lance_cleanup_versions`, hai job có điểm dừng riêng (xem mục Rà soát các job type khác). Tiến độ theo stage chỉ có ở `lance_vector_index` và đường retrain của `lance_optimize_indices`, vì hai đường này dùng chung `build_cancellable`.
+- **Interrupting k-means training midway.** Lance 10 runs `train_kmeans` synchronously with rayon inside an async function, and ignores errors returned by the progress callback during the `train_ivf` stage. So cancellation takes effect only after this step finishes.
+- **Resuming from where it stopped.** A cancelled build starts over from scratch.
+- **Removing leftover index files immediately on cancel.** That is still left to `lance_cleanup_versions`, with `delete_unverified: false`.
+- **Keeping a job alive across a lost connection to the admin.** See the Core design section and the settled questions.
+- **Detailed progress for job types other than `lance_vector_index`.** They are cancelled in core, in Drop mode, except `lance_optimize_indices` and `lance_cleanup_versions`, which have their own stop points (see Review of the other job types). Per-stage progress exists only in `lance_vector_index` and the retrain path of `lance_optimize_indices`, because both paths share `build_cancellable`.
 
-## Thiết kế core: huỷ theo từng execution
+## Core design: per-execution cancellation
 
-Core giữ một registry các execution đang chạy. Mỗi execution có một `CancellationToken` (crate `tokio-util`, thêm làm dependency trực tiếp của `seaweed-worker-core`). Việc huỷ diễn ra ở `spawn_execution`, nên mọi job type đều dừng được mà không phải sửa handler. Cách dừng tuỳ theo chế độ huỷ của handler, xem mục Hai chế độ huỷ.
+Core keeps a registry of running executions. Each execution has a `CancellationToken` (crate `tokio-util`, added as a direct dependency of `seaweed-worker-core`). Cancellation happens in `spawn_execution`, so every job type can be stopped without changing its handler. How it stops depends on the handler's cancel mode; see Two cancel modes.
 
-**Tham chiếu trên master:**
+**References on master:**
 
-- [`weed/plugin/worker/worker.go:584`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L584): Go worker gắn hàm huỷ của mỗi execution theo cả `request_id` lẫn `job_id` (`setWorkCancel`, [dòng 863](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L863)).
-- [`weed/plugin/worker/worker.go:890`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L890): `cancelWork` huỷ theo bất kỳ id nào trong hai id đó.
-- [`weed/admin/plugin/plugin_monitor.go:270`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L270): admin nhắm `request_id`, và dùng `job_id` khi không có `request_id`.
-- [`seaweed-worker/crates/core/src/stream.rs:412`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L412): `spawn_execution` của Rust worker, nơi đặt việc huỷ.
+- [`weed/plugin/worker/worker.go:584`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L584): the Go worker attaches each execution's cancel function under both `request_id` and `job_id` (`setWorkCancel`, [line 863](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L863)).
+- [`weed/plugin/worker/worker.go:890`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L890): `cancelWork` cancels by either of the two ids.
+- [`weed/admin/plugin/plugin_monitor.go:270`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L270): the admin targets `request_id`, and uses `job_id` when there is no `request_id`.
+- [`seaweed-worker/crates/core/src/stream.rs:412`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L412): the Rust worker's `spawn_execution`, where cancellation goes.
 
-### Registry và phân cấp token
+### Registry and token hierarchy
 
 ```rust
-// seaweed-worker/crates/core/src/executions.rs (mới)
+// seaweed-worker/crates/core/src/executions.rs (new)
 pub struct Running {
     pub request_id: String,
     pub job_id: String,
     pub job_type: String,
-    pub kind: WorkKind,              // EXECUTION, hoặc DETECTION
+    pub kind: WorkKind,              // EXECUTION or DETECTION
     pub token: CancellationToken,
-    pub listed: bool,                // true khi đã giữ chỗ: từ đó mới có trong running_work
+    pub listed: bool,                // true once a slot is held: only then is it in running_work
     pub progress: f64,
     pub stage: String,
     pub cancel_reason: Option<String>,
 }
 
 #[derive(Clone, Default)]
-pub struct Executions(Arc<Mutex<HashMap<String, Running>>>); // khoá: request_id
+pub struct Executions(Arc<Mutex<HashMap<String, Running>>>); // key: request_id
 ```
 
-Registry chỉ có một map, khoá theo `request_id`. Không có map phụ `job_id -> request_id`, vì hai lý do:
+The registry has a single map, keyed by `request_id`. There is no secondary `job_id -> request_id` map, for two reasons:
 
-- Detection không có `job_id` (chuỗi rỗng). Nhiều detection chạy cùng lúc sẽ đè lên nhau ở khoá `""`, và một `CancelRequest` có `target_id` rỗng có thể huỷ nhầm. Go worker bỏ qua khoá rỗng ở cả hai chiều: khi đăng ký và khi huỷ.
-- Admin thử lại một job với cùng `job_id` và `request_id` mới. Nếu attempt cũ còn kẹt trong `train_kmeans`, attempt mới ghi đè ánh xạ của `job_id`, rồi khi attempt cũ thoát và xoá ánh xạ đó thì attempt mới mất luôn ánh xạ của nó.
+- Detections have no `job_id` (empty string). Several detections running at once would overwrite each other under the key `""`, and a `CancelRequest` with an empty `target_id` could cancel the wrong one. The Go worker skips empty keys in both directions: on registration and on cancel.
+- The admin retries a job with the same `job_id` and a new `request_id`. If the old attempt is still stuck in `train_kmeans`, the new attempt overwrites the `job_id` mapping, and when the old attempt exits and removes that mapping, the new attempt loses its mapping too.
 
-Huỷ theo `job_id` vì vậy duyệt toàn bộ map (xem mục Xử lý `CancelRequest`). Mỗi worker chỉ có vài execution cùng lúc, nên duyệt hết không tốn gì.
+Cancelling by `job_id` therefore scans the whole map (see Handling `CancelRequest`). A worker has only a few executions at a time, so the full scan costs nothing.
 
-**Vòng đời qua reconnect.** `Executions` và `heartbeat_notify: Arc<Notify>` được tạo một lần trong `run_with_metrics`, cùng chỗ với `Slots`, rồi truyền vào mỗi lần gọi `serve_once`. Chúng sống lâu hơn một stream vì `Slots` cũng vậy. Nếu `Executions` được tạo lại cho mỗi stream, thì sau khi worker kết nối lại trong lúc một build còn kẹt trong `train_kmeans`, heartbeat sẽ báo `execution_slots_used = 1` nhưng `running_work` rỗng. Khi đó `itemizesAll` của admin lại thành false.
+**Lifetime across reconnects.** `Executions` and `heartbeat_notify: Arc<Notify>` are created once in `run_with_metrics`, in the same place as `Slots`, then passed to each `serve_once` call. They outlive a stream because `Slots` does too. If `Executions` were recreated for each stream, then after the worker reconnects while a build is still stuck in `train_kmeans`, the heartbeat would report `execution_slots_used = 1` with an empty `running_work`. The admin's `itemizesAll` would then be false again.
 
-Execution của stream cũ vẫn được liệt kê trên stream mới cho tới khi nó dừng hẳn, vì nó vẫn giữ chỗ. Token của nó đã bị huỷ cùng token của stream cũ. `JobCompleted` của nó đi vào channel của stream cũ và bị mất. Admin đóng job đó khi nó biến khỏi heartbeat (`orphanedExecutionMisses`).
+An execution from the old stream is still listed on the new stream until it fully stops, because it still holds its slot. Its token was cancelled along with the old stream's token. Its `JobCompleted` goes into the old stream's channel and is lost. The admin closes that job when it disappears from the heartbeat (`orphanedExecutionMisses`).
 
-Token có ba cấp: token gốc của process, token của mỗi stream (mỗi lần gọi `serve_once`), và token con của từng execution. Khi `serve_once` kết thúc (stream đóng, hoặc admin gửi `Shutdown`), token của stream bị huỷ, kéo theo mọi execution của stream đó. Đây đúng là cách Go worker làm: job dẫn xuất context từ `connCtx`. Admin cũng giả định như vậy: "A worker drops the jobs of an admin stream that closed" (`orphaned_execution.go`).
+Tokens have three levels: the process root token, one token per stream (each `serve_once` call), and a child token per execution. When `serve_once` ends (the stream closes, or the admin sends `Shutdown`), the stream's token is cancelled, taking every execution of that stream with it. This is exactly what the Go worker does: jobs derive their context from `connCtx`. The admin assumes the same: "A worker drops the jobs of an admin stream that closed" (`orphaned_execution.go`).
 
-**Tham chiếu trên master:**
+**References on master:**
 
-- [`weed/plugin/worker/worker.go:207`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L207): mỗi kết nối tới admin có một `connCtx` riêng.
-- [`weed/plugin/worker/worker.go:299`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L299) và [dòng 583](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L583): tin của admin được xử lý với `connCtx`, và context của job dẫn xuất từ đó. Vì vậy stream đóng thì job bị huỷ.
-- [`weed/admin/plugin/orphaned_execution.go:128`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/orphaned_execution.go#L128): admin giả định "A worker drops the jobs of an admin stream that closed".
-- [`seaweed-worker/crates/core/src/stream.rs:153`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L153) (`serve_once`) và [dòng 267](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L267) (`Shutdown`): nơi token của stream được tạo và bị huỷ.
-- [`seaweed-worker/crates/core/src/stream.rs:50`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L50): `Slots` được tạo một lần trong `run_with_metrics`, bên ngoài vòng `serve_once`. `Executions` đặt cùng chỗ.
-- [`weed/plugin/worker/worker.go:863`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L863) (`setWorkCancel`) và [dòng 890](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L890) (`cancelWork`): Go worker bỏ qua khoá rỗng.
+- [`weed/plugin/worker/worker.go:207`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L207): each connection to the admin has its own `connCtx`.
+- [`weed/plugin/worker/worker.go:299`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L299) and [line 583](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L583): admin messages are handled with `connCtx`, and the job's context derives from it. So when the stream closes, the job is cancelled.
+- [`weed/admin/plugin/orphaned_execution.go:128`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/orphaned_execution.go#L128): the admin assumes "A worker drops the jobs of an admin stream that closed".
+- [`seaweed-worker/crates/core/src/stream.rs:153`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L153) (`serve_once`) and [line 267](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L267) (`Shutdown`): where the stream's token is created and cancelled.
+- [`seaweed-worker/crates/core/src/stream.rs:50`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L50): `Slots` is created once in `run_with_metrics`, outside the `serve_once` loop. `Executions` goes in the same place.
+- [`weed/plugin/worker/worker.go:863`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L863) (`setWorkCancel`) and [line 890](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L890) (`cancelWork`): the Go worker skips empty keys.
 - [`weed/admin/plugin/plugin_monitor.go:270`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L270): "A retry reuses the job id, so the request id is what names this attempt".
 
-### Luồng của một execution
+### Flow of one execution
 
-Bước 1 và 2 chạy đồng bộ ngay trên vòng nhận tin của `serve_once`, trước `tokio::spawn`. Hiện nay `spawn_execution` sinh task ngay khi nhận `ExecuteJobRequest`, rồi mới làm mọi việc bên trong task. Nếu việc đăng ký nằm trong task, một `CancelRequest` đến liền sau trên cùng stream có thể được xử lý trước khi task kịp chạy, và nhận về `"cancel target not found"`. Go worker cũng đăng ký hàm huỷ của detection trước khi chạy `go func()`.
+Steps 1 and 2 run synchronously on `serve_once`'s receive loop, before `tokio::spawn`. Today `spawn_execution` spawns the task as soon as it receives the `ExecuteJobRequest`, and does everything else inside the task. If registration happened inside the task, a `CancelRequest` arriving right after on the same stream could be handled before the task runs, and get back `"cancel target not found"`. The Go worker likewise registers a detection's cancel function before running `go func()`.
 
-1. **Giữ chỗ hoặc từ chối.** Core gọi `Arc::clone(&slots.execution).try_acquire_owned()`, rồi chuyển `OwnedSemaphorePermit` vào task. Nếu hết chỗ, worker gửi ngay `JobCompleted { success: false, error_message: "executor is at capacity" }`, giống Go worker. Admin nhận ra thông điệp này: nó đưa job trở lại hàng đợi rồi thử lại sau, và không tính đó là một lần thất bại. Nhờ vậy không có execution nào nằm chờ chỗ mà heartbeat không liệt kê. Một execution như vậy sẽ làm mất lệnh cancel mà admin đang giữ để gửi lại.
-2. **Đăng ký** `Running` ngay sau khi giữ chỗ, rồi mới `tokio::spawn`. Sau đó gửi heartbeat ngay, không chờ chu kỳ (xem mục heartbeat).
-3. **Chạy** trong task, tuỳ theo chế độ huỷ của handler:
-   - Drop (mặc định): `select! { biased; r = handler.execute(&request, &scoped) => r.into(), _ = token.cancelled() => Outcome::Canceled }`. Nhánh của handler đứng trước, nên một handler đã xong sẽ thắng khi cả hai cùng sẵn sàng. Nhánh huỷ bỏ (drop) future của handler.
-   - Cooperative: `handler.execute(&request, &scoped).await`. Core không drop future. Token đã huỷ chỉ là tín hiệu để handler dừng ở điểm an toàn của nó.
-4. **Kết thúc**:
-   - Báo kết quả theo mục Quy tắc báo kết quả. Nếu bị huỷ: `JobCompleted { success: false, error_message: "canceled: <lý do>" }`. Admin sẽ bỏ qua tin này vì lần chạy đã đóng, nhưng worker vẫn gửi để luồng nhất quán với Go. Metric `job_finished` dùng thêm nhãn `result="canceled"`.
-   - **Mỗi execution chỉ gửi một `JobCompleted`.** Handler tự gửi `JobCompleted { success: true }` trước khi trả `Ok`, còn core chỉ gửi khi handler lỗi. Ở chế độ Drop, handler có thể đã gửi thành công rồi mới bị drop ở một `await` phía sau, và nhánh huỷ sẽ gửi thêm một tin `canceled` thứ hai. Vì vậy `ScopedSender` ghi lại việc handler đã gửi `JobCompleted` hay chưa, và core không gửi tin của mình khi handler đã gửi. Metric khi đó lấy theo `success` của tin handler đã gửi.
-   - Sau đó huỷ đăng ký, trả chỗ, rồi gửi heartbeat.
+1. **Hold a slot or refuse.** Core calls `Arc::clone(&slots.execution).try_acquire_owned()`, then moves the `OwnedSemaphorePermit` into the task. When there is no free slot, the worker immediately sends `JobCompleted { success: false, error_message: "executor is at capacity" }`, as the Go worker does. The admin recognizes this message: it puts the job back in the queue to retry later, and does not count it as a failure. So no execution ever waits for a slot without being listed in the heartbeat. Such an execution would lose a cancel the admin is holding to resend.
+2. **Register** `Running` right after holding the slot, and only then `tokio::spawn`. Then send a heartbeat immediately, without waiting for the tick (see the heartbeat section).
+3. **Run** inside the task, according to the handler's cancel mode:
+   - Drop (default): `select! { biased; r = handler.execute(&request, &scoped) => r.into(), _ = token.cancelled() => Outcome::Canceled }`. The handler's branch comes first, so a handler that has finished wins when both are ready. The cancel branch drops the handler's future.
+   - Cooperative: `handler.execute(&request, &scoped).await`. Core does not drop the future. The cancelled token is only a signal for the handler to stop at its own safe point.
+4. **Finish**:
+   - Report the result per Result reporting rules. If cancelled: `JobCompleted { success: false, error_message: "canceled: <reason>" }`. The admin will ignore this message because the run is already closed, but the worker still sends it so the flow matches Go. The `job_finished` metric gains the label `result="canceled"`.
+   - **Each execution sends only one `JobCompleted`.** The handler sends `JobCompleted { success: true }` itself before returning `Ok`, and core sends only when the handler fails. In Drop mode, the handler may already have sent success and then be dropped at a later `await`, and the cancel branch would send a second, `canceled` message. So `ScopedSender` records whether the handler has sent `JobCompleted`, and core does not send its own when the handler already has. The metric then follows the `success` of the message the handler sent.
+   - Then unregister, free the slot, and send a heartbeat.
 
 ```mermaid
 sequenceDiagram
@@ -139,214 +139,214 @@ sequenceDiagram
     participant C as Core (stream.rs)
     participant H as Handler (lance_vector_index, Cooperative)
     A->>C: ExecuteJobRequest(request_id, job_id)
-    C->>C: try_acquire: giữ chỗ (hết chỗ thì trả "executor is at capacity"), đăng ký Running
+    C->>C: try_acquire: hold a slot (at capacity: reply "executor is at capacity"), register Running
     C->>H: execute(request, ScopedSender)
     C-->>A: WorkerHeartbeat(running_work: job_id)
     A->>C: CancelRequest(target_id)
-    C->>C: tra registry, token.cancel()
+    C->>C: look up registry, token.cancel()
     C-->>A: WorkerAcknowledge(accepted)
-    H-->>C: JobProgress trả lỗi ở ranh giới stage, handler trả Err (core không drop future)
-    C-->>A: JobCompleted(success=false, "canceled: <lý do>")
-    C->>C: huỷ đăng ký, trả chỗ
-    C-->>A: WorkerHeartbeat (không còn job)
+    H-->>C: JobProgress returns an error at a stage boundary, handler returns Err (core does not drop the future)
+    C-->>A: JobCompleted(success=false, "canceled: <reason>")
+    C->>C: unregister, free the slot
+    C-->>A: WorkerHeartbeat (no jobs left)
 ```
 
-Với `lance_vector_index` (Cooperative), build dừng khi `JobProgress` trả lỗi ở ranh giới stage kế tiếp, hoặc khi handler tự kiểm token. Nếu lệnh huỷ đến trước bước commit, bảng giữ nguyên version cũ. Nếu commit đã xong, job được báo thành công.
+For `lance_vector_index` (Cooperative), the build stops when `JobProgress` returns an error at the next stage boundary, or when the handler checks the token itself. If the cancel arrives before the commit step, the table stays at its old version. If the commit has finished, the job is reported as a success.
 
-Detection vẫn chờ chỗ như hiện nay. Nó được đăng ký đồng bộ ngay khi nhận, trước `tokio::spawn`, rồi mới chờ chỗ bên trong task, nên huỷ được cả lúc đang chờ. Khi bị huỷ, worker gửi `DetectionComplete { success: false }`, trả chỗ của detection, và metric `detection_finished` dùng nhãn `result="canceled"`. Detection theo cùng quy tắc chỉ một tin kết thúc như execution. Handler tự gửi `DetectionComplete` trước khi trả `Ok`, còn core gửi khi handler lỗi. Vì vậy sender của detection cũng ghi lại việc handler đã gửi `DetectionComplete`, core không gửi tin thứ hai, và `select!` cũng đặt nhánh của handler trước nhánh huỷ. Admin không giữ lại cancel của detection để gửi lại, nên lý do của bước 1 không áp dụng cho detection.
+Detections still wait for a slot as they do today. A detection is registered synchronously on receipt, before `tokio::spawn`, and then waits for its slot inside the task, so it can be cancelled while waiting too. When cancelled, the worker sends `DetectionComplete { success: false }`, frees the detection slot, and the `detection_finished` metric uses the label `result="canceled"`. Detections follow the same one-final-message rule as executions. The handler sends `DetectionComplete` itself before returning `Ok`, and core sends when the handler fails. So the detection sender also records whether the handler has sent `DetectionComplete`, core does not send a second message, and `select!` also puts the handler's branch before the cancel branch. The admin does not hold detection cancels to resend, so the reason for step 1 does not apply to detections.
 
-**Tham chiếu trên master:**
+**References on master:**
 
-- [`seaweed-worker/crates/core/src/stream.rs:420`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L420): hiện Rust worker chờ semaphore. Go worker thì từ chối ngay với "executor is at capacity" ([`worker.go:548`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L548)).
-- [`weed/admin/plugin/plugin_scheduler.go:1589`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_scheduler.go#L1589) và [dòng 1017](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_scheduler.go#L1017): gặp "executor is at capacity", admin đưa job trở lại hàng đợi rồi thử lại sau backoff.
-- [`seaweed-worker/crates/core/src/stream.rs:412`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L412-L420): `spawn_execution` gọi `tokio::spawn` trước mọi việc khác. Go worker đăng ký hàm huỷ của detection trước `go func()` ([`worker.go:459`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L459-L460)).
-- [`seaweed-worker/crates/core/src/stream.rs:437`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L437-L454): core chỉ gửi `JobCompleted` khi handler trả lỗi. Handler tự gửi khi thành công ([`vector_index.rs:306`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/vector_index.rs#L306-L318)). `MeteredSender` hiện chỉ ghi nhận lỗi, chưa ghi nhận việc đã gửi ([`senders.rs:85`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/senders.rs#L85-L153)).
-- [`weed/admin/plugin/plugin_monitor.go:329`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L329): `resendUndeliveredCancels` chỉ gửi lại cancel cho job có trong `running_work`, và bỏ những cancel còn lại. Một execution nằm chờ ngoài heartbeat vì vậy sẽ mất lệnh cancel.
-- [`seaweed-worker/crates/core/src/stream.rs:379`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L379): detection chờ chỗ. Admin gửi cancel của detection mà không giữ lại để gửi lại ([`plugin.go:675`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin.go#L675)).
-- [`seaweed-worker/crates/lance/src/main.rs:29`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/main.rs#L29): `--max-concurrency` mặc định là 1.
-- [`weed/plugin/worker/worker.go:561`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L561), [dòng 572](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L572) và [dòng 590](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L590): Go worker gửi heartbeat ngay khi giữ chỗ, khi bắt đầu chạy và khi kết thúc.
-- [`weed/plugin/worker/worker.go:602`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L602): khi `Execute` trả lỗi (kể cả vì context bị huỷ), Go worker vẫn gửi `JobCompleted { success: false }`.
-- [`weed/admin/plugin/plugin.go:1502`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin.go#L1502) và [`plugin_monitor.go:391`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L391) (`attemptEnded`): admin bỏ qua `JobCompleted` của một lần chạy đã đóng.
+- [`seaweed-worker/crates/core/src/stream.rs:420`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L420): the Rust worker currently waits on the semaphore. The Go worker refuses immediately with "executor is at capacity" ([`worker.go:548`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L548)).
+- [`weed/admin/plugin/plugin_scheduler.go:1589`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_scheduler.go#L1589) and [line 1017](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_scheduler.go#L1017): on "executor is at capacity", the admin puts the job back in the queue and retries after a backoff.
+- [`seaweed-worker/crates/core/src/stream.rs:412`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L412-L420): `spawn_execution` calls `tokio::spawn` before anything else. The Go worker registers a detection's cancel function before `go func()` ([`worker.go:459`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L459-L460)).
+- [`seaweed-worker/crates/core/src/stream.rs:437`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L437-L454): core sends `JobCompleted` only when the handler returns an error. The handler sends it itself on success ([`vector_index.rs:306`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/vector_index.rs#L306-L318)). `MeteredSender` currently records only errors, not whether a message was sent ([`senders.rs:85`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/senders.rs#L85-L153)).
+- [`weed/admin/plugin/plugin_monitor.go:329`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L329): `resendUndeliveredCancels` resends cancels only for jobs listed in `running_work`, and drops the rest. An execution waiting outside the heartbeat would therefore lose its cancel.
+- [`seaweed-worker/crates/core/src/stream.rs:379`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L379): detections wait for a slot. The admin sends detection cancels without holding them to resend ([`plugin.go:675`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin.go#L675)).
+- [`seaweed-worker/crates/lance/src/main.rs:29`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/main.rs#L29): `--max-concurrency` defaults to 1.
+- [`weed/plugin/worker/worker.go:561`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L561), [line 572](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L572) and [line 590](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L590): the Go worker sends a heartbeat as soon as it holds a slot, when it starts running, and when it finishes.
+- [`weed/plugin/worker/worker.go:602`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L602): when `Execute` returns an error (including because its context was cancelled), the Go worker still sends `JobCompleted { success: false }`.
+- [`weed/admin/plugin/plugin.go:1502`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin.go#L1502) and [`plugin_monitor.go:391`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L391) (`attemptEnded`): the admin ignores `JobCompleted` for a run that is already closed.
 
-### Xử lý `CancelRequest`
+### Handling `CancelRequest`
 
-Thay đoạn log ở `stream.rs:259` bằng các bước sau:
+Replace the log line at `stream.rs:259` with these steps:
 
-1. Cắt khoảng trắng của `target_id`. Nếu nó rỗng, trả `accepted = false` với `"cancel target is required"`, như Go worker, và không huỷ gì.
-2. Tìm mục có khoá `request_id` bằng `target_id`. Nếu không có, duyệt registry tìm các mục có `job_id` không rỗng và bằng `target_id`. Admin gửi `request_id`, nhưng có trường hợp gửi `job_id` (`expireActiveJob`). Khi `target_kind` khác `WORK_KIND_UNSPECIFIED`, chỉ nhận các mục có cùng `kind`.
-3. Với mọi mục tìm được (khi admin thử lại cùng `job_id`, có thể có hai attempt), ghi `cancel_reason` rồi gọi `token.cancel()`.
-4. Gửi `WorkerAcknowledge { request_id: <request_id của message cancel>, accepted, message }`, với `message` là `"cancel request accepted"` hoặc `"cancel target not found"`, giống Go worker.
+1. Trim whitespace from `target_id`. If it is empty, return `accepted = false` with `"cancel target is required"`, as the Go worker does, and cancel nothing.
+2. Look up the entry whose `request_id` key equals `target_id`. If there is none, scan the registry for entries with a non-empty `job_id` equal to `target_id`. The admin sends `request_id`, but in some cases sends `job_id` (`expireActiveJob`). When `target_kind` is not `WORK_KIND_UNSPECIFIED`, only accept entries of the same `kind`.
+3. For every entry found (when the admin retries the same `job_id`, there may be two attempts), record `cancel_reason` and call `token.cancel()`.
+4. Send `WorkerAcknowledge { request_id: <request_id of the cancel message>, accepted, message }`, with `message` set to `"cancel request accepted"` or `"cancel target not found"`, as the Go worker does.
 
-Trường `force` được bỏ qua ở phase 1, vì drop đã là cách dừng mạnh nhất có thể trong một task async. Detection cũng đi qua cùng registry và cùng cách huỷ, vì admin có gửi `CancelRequest` cho detection (`plugin.go:675`, `plugin.go:714`).
+The `force` field is ignored in phase 1, because dropping is already the strongest way to stop an async task. Detections go through the same registry and the same cancellation, since the admin does send `CancelRequest` for detections (`plugin.go:675`, `plugin.go:714`).
 
-**Tham chiếu trên master:**
+**References on master:**
 
-- [`weed/plugin/worker/worker.go:334`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L334): cách Go worker xử lý `CancelRequest`, và nội dung `WorkerAcknowledge` ("cancel request accepted", "cancel target not found").
-- [`weed/admin/plugin/plugin_monitor.go:270`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L270): `target_id` là `request_id`, hoặc `job_id` khi không có `request_id`.
-- [`weed/admin/plugin/plugin.go:675`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin.go#L675) và [dòng 714](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin.go#L714): admin gửi cancel cho cả detection. Go worker huỷ được detection ([`worker.go:460`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L460)).
-- [`seaweed-worker/crates/core/src/stream.rs:259`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L259): đoạn hiện chỉ ghi log.
+- [`weed/plugin/worker/worker.go:334`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L334): how the Go worker handles `CancelRequest`, and the contents of `WorkerAcknowledge` ("cancel request accepted", "cancel target not found").
+- [`weed/admin/plugin/plugin_monitor.go:270`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L270): `target_id` is the `request_id`, or the `job_id` when there is no `request_id`.
+- [`weed/admin/plugin/plugin.go:675`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin.go#L675) and [line 714](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin.go#L714): the admin sends cancels for detections too. The Go worker can cancel detections ([`worker.go:460`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L460)).
+- [`seaweed-worker/crates/core/src/stream.rs:259`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L259): the code that currently only logs.
 
-### Đưa token vào handler mà không phải sửa trait
+### Passing the token to the handler without changing the trait
 
-Thêm một phương thức có cài đặt mặc định vào `ExecutionSender`. Các handler hiện có vẫn biên dịch nguyên trạng:
+Add a method with a default implementation to `ExecutionSender`. Existing handlers compile unchanged:
 
 ```rust
 pub trait ExecutionSender: Send + Sync {
     fn send_progress(&self, progress: JobProgressUpdate) -> Result<()>;
     fn send_completed(&self, completed: JobCompleted) -> Result<()>;
-    /// Token của execution này. Mặc định: một token không bao giờ bị huỷ.
+    /// This execution's token. Default: a token that is never cancelled.
     fn cancellation(&self) -> CancellationToken { CancellationToken::new() }
 }
 ```
 
-Core bọc `MeteredSender` trong một `ScopedSender`. `ScopedSender` làm ba việc:
+Core wraps `MeteredSender` in a `ScopedSender`. `ScopedSender` does three things:
 
-- Trả về token thật của execution. Handler nào muốn dừng ở điểm an toàn của riêng mình thì đọc token này.
-- Mỗi lần `send_progress`, cập nhật `progress`/`stage` của `Running` để heartbeat phản ánh đúng.
-- Mỗi lần `send_completed`, ghi lại rằng handler đã gửi `JobCompleted` và với `success` nào. Core đọc giá trị này để không gửi tin thứ hai (xem bước 4 của mục Luồng của một execution). Giá trị được ghi **trước** khi gọi sender bên trong. Khi stream đã đóng, `StreamSender::send` trả lỗi, handler nhận lỗi đó qua `?` và trả `Err`. Nếu chưa ghi kịp, một lần commit vừa xong sẽ bị core xếp vào quy tắc 3 và metric ghi `result="canceled"`. Ghi trước thì metric vẫn là `result="ok"`.
+- Returns the execution's real token. A handler that wants to stop at its own safe points reads this token.
+- On each `send_progress`, updates `progress`/`stage` of `Running` so the heartbeat reflects them.
+- On each `send_completed`, records that the handler has sent `JobCompleted` and with which `success`. Core reads this so it does not send a second message (see step 4 of Flow of one execution). The value is recorded **before** calling the inner sender. When the stream has closed, `StreamSender::send` returns an error, the handler receives it through `?` and returns `Err`. If the value were not recorded yet, a commit that just succeeded would fall under rule 3 in core and the metric would record `result="canceled"`. Recording first keeps the metric at `result="ok"`.
 
-**Tham chiếu trên master:**
+**References on master:**
 
-- [`seaweed-worker/crates/core/src/senders.rs:20`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/senders.rs#L20): trait `ExecutionSender` hiện tại. `MeteredSender` ở [dòng 85](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/senders.rs#L85).
-- [`weed/plugin/worker/worker.go:599`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L599): sender của Go worker cập nhật running work mỗi lần báo tiến độ (`updateRunningExecution`). `ScopedSender` làm đúng việc này.
-- [`seaweed-worker/crates/core/src/senders.rs:37`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/senders.rs#L37-L44): `StreamSender::send` trả lỗi khi đầu nhận của channel, tức stream, đã bị drop.
-- [`seaweed-worker/crates/lance/src/jobs/cleanup.rs:268`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/cleanup.rs#L268-L277): handler detection tự gửi `DetectionComplete`. Core chỉ gửi khi handler lỗi ([`stream.rs:384`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L384-L397)).
+- [`seaweed-worker/crates/core/src/senders.rs:20`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/senders.rs#L20): the current `ExecutionSender` trait. `MeteredSender` is at [line 85](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/senders.rs#L85).
+- [`weed/plugin/worker/worker.go:599`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L599): the Go worker's sender updates the running work on each progress report (`updateRunningExecution`). `ScopedSender` does exactly this.
+- [`seaweed-worker/crates/core/src/senders.rs:37`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/senders.rs#L37-L44): `StreamSender::send` returns an error when the channel's receiver, that is the stream, has been dropped.
+- [`seaweed-worker/crates/lance/src/jobs/cleanup.rs:268`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/cleanup.rs#L268-L277): the detection handler sends `DetectionComplete` itself. Core sends only when the handler fails ([`stream.rs:384`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L384-L397)).
 
-### Hai chế độ huỷ
+### Two cancel modes
 
-Drop ở điểm `await` dừng được mọi handler mà không phải sửa code. Nhưng khi drop, core không biết handler đã commit hay chưa. Vì vậy `JobHandler` có thêm một phương thức, cũng có cài đặt mặc định:
+Dropping at an `await` stops every handler without code changes. But when it drops, core does not know whether the handler has committed. So `JobHandler` gains one more method, also with a default implementation:
 
 ```rust
 pub enum CancelMode { Drop, Cooperative }
 
 pub trait JobHandler: Send + Sync {
-    // …các phương thức hiện có…
-    /// Mặc định: core drop future khi token bị huỷ.
+    // …existing methods…
+    /// Default: core drops the future when the token is cancelled.
     fn cancel_mode(&self) -> CancelMode { CancelMode::Drop }
 }
 ```
 
-| Chế độ | Core làm gì khi huỷ | Kết quả báo về | Dùng cho |
+| Mode | What core does on cancel | Reported result | Used by |
 | --- | --- | --- | --- |
-| Drop (mặc định) | Huỷ token, rồi drop future ở điểm `await` kế tiếp | `canceled: <lý do>`. Nếu drop rơi đúng sau bước commit của handler, việc đã ghi vẫn có hiệu lực dù bị báo `canceled`. Detection lần sau sẽ đối soát lại | Các job type Lance còn lại, ở phase 1 |
-| Cooperative | Chỉ huỷ token, rồi chờ handler tự trả về | Kết quả thật của handler, theo mục Quy tắc báo kết quả | `lance_vector_index`, `lance_optimize_indices` (đường retrain dùng chung build), `lance_cleanup_versions` (xem mục Rà soát các job type khác) |
+| Drop (default) | Cancels the token, then drops the future at the next `await` | `canceled: <reason>`. If the drop lands right after the handler's commit step, what was written still takes effect even though it is reported `canceled`. The next detection reconciles it | The remaining Lance job types, in phase 1 |
+| Cooperative | Only cancels the token, then waits for the handler to return | The handler's real result, per Result reporting rules | `lance_vector_index`, `lance_optimize_indices` (its retrain path shares the build), `lance_cleanup_versions` (see Review of the other job types) |
 
-Handler Cooperative phải tự dừng ở những điểm an toàn: trong callback tiến độ, và trước những bước dài. Phase 1 vẫn bỏ qua trường `force`, nên không có cách ép một handler Cooperative dừng ngay. Khi stream đóng, token vẫn bị huỷ, nhưng kết quả không còn đường về admin. Khi rà soát các job type khác ở bước 1a, job nào cần báo đúng kết quả commit thì chuyển sang Cooperative.
+A Cooperative handler must stop by itself at safe points: in the progress callback, and before long steps. Phase 1 still ignores the `force` field, so there is no way to force a Cooperative handler to stop at once. When the stream closes, the token is still cancelled, but the result no longer has a path back to the admin. When the other job types are reviewed in step 1a, any job that must report its commit result correctly moves to Cooperative.
 
-**Chế độ áp dụng cho cả handler, nên handler nhiều nhánh tự chọn cách dừng cho từng nhánh.** Một handler Cooperative mà có nhánh không kiểm token sẽ khiến nhánh đó không huỷ được nữa. Ví dụ là các nhánh `optimize_indices` của `lance_optimize_indices`, hay các bước rebuild của purge. Core vì vậy cung cấp thêm một hàm để handler Cooperative tự drop những nhánh drop được:
+**The mode applies to the whole handler, so a handler with several branches picks how each branch stops.** A Cooperative handler with a branch that does not check the token makes that branch uncancellable. Examples are the `optimize_indices` branches of `lance_optimize_indices`, or the rebuild steps of purge. Core therefore also provides a function for Cooperative handlers to drop the branches that can be dropped:
 
 ```rust
-/// Chạy `fut`. Khi token bị huỷ, drop `fut` ở điểm `await` kế tiếp và trả lỗi canceled.
+/// Runs `fut`. When the token is cancelled, drops `fut` at its next `await` and returns a canceled error.
 pub async fn drop_on_cancel<T>(token: &CancellationToken, fut: impl Future<Output = Result<T>>) -> Result<T> {
     tokio::select! { biased; r = fut => r, _ = token.cancelled() => Err(canceled()) }
 }
 ```
 
-Mỗi nhánh giữ đúng cách dừng của nó: nhánh nào đã rà soát là drop được thì bọc bằng `drop_on_cancel`, như ở chế độ Drop; nhánh nào không được drop thì kiểm token trước khi bắt đầu, rồi chạy tới hết. Cách chia nhánh của từng job type nằm ở mục Rà soát các job type khác.
+Each branch keeps its own way of stopping: a branch reviewed as droppable is wrapped in `drop_on_cancel`, as in Drop mode; a branch that must not be dropped checks the token before it starts, then runs to the end. How each job type splits into branches is in Review of the other job types.
 
-**Tham chiếu trên master:** [`seaweed-worker/crates/core/src/registry.rs:15`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/registry.rs#L15) (trait `JobHandler`) và [`stream.rs:437`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L437) (chỗ core chờ `handler.execute`).
+**References on master:** [`seaweed-worker/crates/core/src/registry.rs:15`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/registry.rs#L15) (the `JobHandler` trait) and [`stream.rs:437`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L437) (where core awaits `handler.execute`).
 
-### Vì sao drop là an toàn
+### Why dropping is safe
 
-Ở chế độ Drop, drop một future ở điểm `await` tương đương với process bị crash tại đúng chỗ đó. Mọi handler đều phải chịu được crash, vì worker có thể bị OOM hoặc pod bị khởi động lại. Drop còn sạch hơn crash, vì các `Drop` impl được chạy. Riêng việc ghi file thì cần sửa một chỗ. Chỗ này cũng áp dụng cho chế độ Cooperative, vì khi một callback trả lỗi, Lance tự drop các future ghi file đang dở:
+In Drop mode, dropping a future at an `await` is equivalent to the process crashing at exactly that point. Every handler already has to survive a crash, since the worker can be OOM-killed or the pod restarted. Dropping is even cleaner than a crash, because `Drop` impls run. Only file writes need one fix. This fix also applies to Cooperative mode, because when a callback returns an error, Lance itself drops its in-flight write futures:
 
-- Một `Upload` chưa gọi `finish` sẽ bỏ các chunk đã ghi lên volume server ([`direct_read.rs:1621`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1621)).
-- **`Upload::finish` phải chạy hết, kể cả khi bị drop.** `finish` lấy danh sách chunk ra khỏi `Upload` (`done = true`) rồi mới chờ filer tạo entry ([`direct_read.rs:1431`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1431), [dòng 1465](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1465)). Nếu `finish` bị drop trong lúc chờ, `Drop for Upload` không còn chunk nào để bỏ, và đoạn bỏ chunk khi filer từ chối ([dòng 1500](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1500)) cũng không chạy. Khi đó, nếu filer không tạo entry, các chunk không thuộc entry nào, nên cleanup của bảng cũng không tìm thấy chúng. Cách sửa: phần sau `std::mem::take` (tạo entry, rồi bỏ chunk nếu filer từ chối) chạy trong một task tách rời với các giá trị đã clone, còn `finish` chỉ chờ `JoinHandle`. Task này, cùng task `discard` mà `Drop for Upload` sinh ra, được sinh qua một `TaskTracker` (crate `tokio-util`) dùng chung cho cả process, để lúc dừng worker có thể chờ chúng (xem mục Dừng worker). Drop `finish` khi đó chỉ bỏ việc chờ. Task vẫn chạy xong, nên chunk hoặc thuộc về entry, hoặc bị bỏ, đúng như khi không huỷ.
-- Chunk chỉ còn bị bỏ lại trong hai trường hợp, đều giống hiện trạng: kết quả tạo entry không chắc chắn (`outcome_uncertain`, nơi code giữ chunk có chủ đích), và process chết giữa `finish`.
+- An `Upload` that has not called `finish` discards the chunks it wrote to the volume servers ([`direct_read.rs:1621`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1621)).
+- **`Upload::finish` must run to completion, even when dropped.** `finish` takes the chunk list out of the `Upload` (`done = true`) and only then waits for the filer to create the entry ([`direct_read.rs:1431`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1431), [line 1465](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1465)). If `finish` is dropped while waiting, `Drop for Upload` has no chunks left to discard, and the code that discards chunks when the filer refuses ([line 1500](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1500)) does not run either. Then, if the filer does not create the entry, the chunks belong to no entry, so the table's cleanup cannot find them. The fix: the part after `std::mem::take` (create the entry, then discard the chunks if the filer refuses) runs in a detached task with cloned values, and `finish` only awaits its `JoinHandle`. This task, along with the `discard` task that `Drop for Upload` spawns, is spawned through a process-wide `TaskTracker` (crate `tokio-util`), so that worker shutdown can wait for them (see Stopping the worker). Dropping `finish` then only abandons the wait. The task still runs to completion, so the chunks either belong to an entry or are discarded, just as without a cancel.
+- Chunks are left behind in only two cases, both the same as today: the outcome of creating the entry is uncertain (`outcome_uncertain`, where the code keeps the chunks on purpose), and the process dies in the middle of `finish`.
 
-Còn lại hai giới hạn:
+Two limits remain:
 
-- Phần việc đồng bộ đang chạy (ví dụ k-means) không dừng được cho đến khi nó trả quyền.
-- Các task mà Lance tự `tokio::spawn` vẫn chạy nốt; file chúng ghi ra trở thành file thừa.
+- Synchronous work in progress (for example k-means) cannot be stopped until it yields.
+- Tasks that Lance spawns itself with `tokio::spawn` keep running to the end; the files they write become leftovers.
 
-Việc trả chỗ trong semaphore chỉ diễn ra sau khi drop xong, nên `execution_slots_used` luôn khớp với công việc thực sự đang chiếm chỗ.
+The semaphore slot is freed only after the drop completes, so `execution_slots_used` always matches the work that actually holds a slot.
 
-**Tham chiếu trên master:**
+**References on master:**
 
-- [`seaweed-worker/crates/lance/src/direct_read.rs:1618`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1618): `impl Drop for Upload`, kèm chú thích "An upload dropped before it was completed or aborted, as when the request writing it was cancelled, discards what it uploaded".
-- [`seaweed-worker/crates/lance/src/direct_read.rs:1114`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1114): object store của worker ghi độc quyền khi gặp `PutMode::Create`.
+- [`seaweed-worker/crates/lance/src/direct_read.rs:1618`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1618): `impl Drop for Upload`, with the comment "An upload dropped before it was completed or aborted, as when the request writing it was cancelled, discards what it uploaded".
+- [`seaweed-worker/crates/lance/src/direct_read.rs:1114`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1114): the worker's object store writes exclusively on `PutMode::Create`.
 
-### Dừng worker: `Shutdown` và runtime
+### Stopping the worker: `Shutdown` and the runtime
 
-Hiện nay khi nhận `AdminShutdown`, `serve_once` trả `ShutdownRequested` ngay, `run_with_metrics` thoát, và `main` kết thúc runtime. Các task tách rời của `Upload::finish` (bước 1c), và task `discard` mà `Drop for Upload` sinh ra, có thể bị giết trước khi kịp bỏ chunk. Worker cũng không gửi `WorkerAcknowledge` như Go worker, và bỏ qua `grace_period_seconds`.
+Today, on `AdminShutdown`, `serve_once` returns `ShutdownRequested` at once, `run_with_metrics` exits, and `main` ends the runtime. The detached `Upload::finish` tasks (step 1c), and the `discard` tasks that `Drop for Upload` spawns, can be killed before they discard their chunks. The worker also does not send `WorkerAcknowledge` as the Go worker does, and ignores `grace_period_seconds`.
 
-Admin hiện chưa gửi `AdminShutdown` ở đâu cả, chỉ Go worker có đoạn xử lý nó. Vì vậy đây chưa phải đường chạy thật. Nhưng việc huỷ sinh ra nhiều task tách rời hơn, và khi worker bắt SIGTERM về sau thì cũng cần đúng cách xử lý này. Phase 1 làm như sau:
+The admin does not send `AdminShutdown` anywhere yet; only the Go worker has code to handle it. So this is not a live path yet. But cancellation creates more detached tasks, and when the worker later catches SIGTERM it will need exactly this handling. Phase 1 does the following:
 
-1. Khi nhận `Shutdown`: gửi `WorkerAcknowledge { accepted: true, message: "shutdown acknowledged" }`, rồi huỷ token của stream.
-2. Chờ registry rỗng, tối đa `grace_period_seconds`, trong lúc heartbeat vẫn chạy. Trường này là `int32` có dấu, nên mọi giá trị `<= 0` đều dùng mặc định 10 giây. Việc chờ không polling. `Executions` giữ một `tokio::sync::watch` đếm số mục, cập nhật mỗi lần đăng ký và huỷ đăng ký, và shutdown chờ bằng `rx.wait_for(|n| *n == 0)` trong `tokio::time::timeout`. `wait_for` xét giá trị hiện tại trước khi chờ, nên không lỡ lần huỷ đăng ký nào. Không dùng lại `heartbeat_notify`: `notify_one` chỉ đánh thức một bên chờ, nên tác vụ heartbeat và shutdown sẽ giành nhau một lần đánh thức. Sau đó mới trả `ShutdownRequested`.
-3. Chờ các task tách rời ghi file. Khi registry đã rỗng, gọi `tracker.close()` rồi chờ `tracker.wait()`, trong phần còn lại của cùng khoảng `grace_period_seconds`. Các task này là task async, nên `shutdown_timeout` ở bước 4 **không** chờ chúng: khi runtime dừng, mọi task async bị drop ở điểm `await` kế tiếp. Nếu không chờ ở bước này, một task `Upload::finish` còn dở sẽ bị drop, và các chunk nó chưa kịp gắn vào entry hay bỏ đi sẽ thành chunk mồ côi.
-4. `main` tự dựng runtime thay cho `#[tokio::main]`: `Builder::new_multi_thread().worker_threads(n.max(2)).enable_all()`, với `n` lấy từ `std::thread::available_parallelism()`. Khi `run_with_metrics` trả về vì bất kỳ lý do gì, `main` chạy thêm `runtime.block_on(timeout(10s, tracker.wait()))` (không thừa với bước 3, vì `run_with_metrics` còn có thể thoát vì lỗi), rồi gọi `runtime.shutdown_timeout(10s)`. Drop runtime theo cách thông thường sẽ chờ vô hạn các task blocking, mà build index chạy trên một thread blocking (xem mục Truyền tiến độ ra ngoài) có thể vẫn đang kẹt trong k-means. `shutdown_timeout` chỉ giới hạn việc chờ các thread blocking đó.
+1. On `Shutdown`: send `WorkerAcknowledge { accepted: true, message: "shutdown acknowledged" }`, then cancel the stream's token.
+2. Wait for the registry to be empty, up to `grace_period_seconds`, while the heartbeat keeps running. This field is a signed `int32`, so any value `<= 0` uses the default of 10 seconds. The wait does not poll. `Executions` keeps a `tokio::sync::watch` counting its entries, updated on every register and unregister, and shutdown waits with `rx.wait_for(|n| *n == 0)` inside `tokio::time::timeout`. `wait_for` checks the current value before waiting, so it never misses an unregister. `heartbeat_notify` is not reused: `notify_one` wakes only one waiter, so the heartbeat task and shutdown would compete for a single wakeup. Only then return `ShutdownRequested`.
+3. Wait for the detached file-writing tasks. Once the registry is empty, call `tracker.close()` then await `tracker.wait()`, within what is left of the same `grace_period_seconds`. These are async tasks, so the `shutdown_timeout` in step 4 does **not** wait for them: when the runtime stops, every async task is dropped at its next `await`. Without waiting here, an unfinished `Upload::finish` task would be dropped, and the chunks it had not yet attached to an entry or discarded would become orphans.
+4. `main` builds its own runtime instead of `#[tokio::main]`: `Builder::new_multi_thread().worker_threads(n.max(2)).enable_all()`, with `n` from `std::thread::available_parallelism()`. When `run_with_metrics` returns for any reason, `main` also runs `runtime.block_on(timeout(10s, tracker.wait()))` (not redundant with step 3, since `run_with_metrics` can also exit on an error), then calls `runtime.shutdown_timeout(10s)`. Dropping the runtime the usual way waits forever for blocking tasks, and the index build running on a blocking thread (see Getting progress out) may still be stuck in k-means. `shutdown_timeout` bounds only the wait for those blocking threads.
 
-`worker_threads >= 2` còn có lý do riêng. Trên pod giới hạn 1 CPU, Tokio chỉ tạo một worker thread. Khi đó bất kỳ job type nào làm việc đồng bộ dài trên worker thread (không chỉ k-means) đều chặn stream, heartbeat và việc nhận `CancelRequest`.
+`worker_threads >= 2` has a reason of its own. On a pod limited to 1 CPU, Tokio creates a single worker thread. Then any job type doing long synchronous work on a worker thread (not just k-means) blocks the stream, the heartbeat, and the receipt of `CancelRequest`.
 
-**Tham chiếu trên master:**
+**References on master:**
 
-- [`seaweed-worker/crates/core/src/stream.rs:267`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L267-L271): `Shutdown` trả `ShutdownRequested` ngay. [`run_with_metrics`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L61-L64) thoát theo.
-- [`weed/plugin/worker/worker.go:357`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L357-L364): Go worker trả `WorkerAcknowledge("shutdown acknowledged")`. Ngoài đoạn này, không có chỗ nào trong `weed/` dựng `AdminShutdown`.
+- [`seaweed-worker/crates/core/src/stream.rs:267`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L267-L271): `Shutdown` returns `ShutdownRequested` at once. [`run_with_metrics`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L61-L64) exits with it.
+- [`weed/plugin/worker/worker.go:357`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L357-L364): the Go worker replies `WorkerAcknowledge("shutdown acknowledged")`. Apart from this, nothing in `weed/` builds an `AdminShutdown`.
 - [`weed/pb/plugin.proto:387`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/pb/plugin.proto#L387-L390): `AdminShutdown.grace_period_seconds`.
-- [`seaweed-worker/crates/lance/src/main.rs:119`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/main.rs#L119): `#[tokio::main]` mặc định, số worker thread bằng số CPU.
-- Tokio 1.53.1 (`Cargo.lock` của master), `src/runtime/runtime.rs`, mục Shutdown: task async "keep running until they yield. Then they are dropped", còn task blocking "keep running until they return", và drop runtime thì chờ chúng vô hạn. `shutdown_timeout` chỉ giới hạn khoảng chờ task blocking.
-- `tokio-util` 0.7.19 (`Cargo.lock` của master) có `task::TaskTracker`: sinh task qua tracker, rồi `close()` và `wait()` để chờ mọi task đã sinh.
+- [`seaweed-worker/crates/lance/src/main.rs:119`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/main.rs#L119): default `#[tokio::main]`, with as many worker threads as CPUs.
+- Tokio 1.53.1 (master's `Cargo.lock`), `src/runtime/runtime.rs`, the Shutdown section: async tasks "keep running until they yield. Then they are dropped", blocking tasks "keep running until they return", and dropping the runtime waits for them forever. `shutdown_timeout` bounds only the wait for blocking tasks.
+- `tokio-util` 0.7.19 (master's `Cargo.lock`) has `task::TaskTracker`: spawn tasks through the tracker, then `close()` and `wait()` to wait for every task it spawned.
 
-## Heartbeat liệt kê `running_work`
+## Heartbeat lists `running_work`
 
-Heartbeat được dựng từ registry. Mỗi execution có `listed = true` là một `RunningWork`:
+The heartbeat is built from the registry. Each execution with `listed = true` becomes a `RunningWork`:
 
-| Trường | Giá trị | Admin dùng ở đâu |
+| Field | Value | Where the admin uses it |
 | --- | --- | --- |
-| `work_id` | `job_id` (với detection là `request_id`) | `executorLoadLocked`, `failExecutionsMissingFromHeartbeat` và `resendUndeliveredCancels` đều so khớp theo `job_id` |
-| `kind` | `WORK_KIND_EXECUTION` hoặc `WORK_KIND_DETECTION` | Chỉ mục `EXECUTION` được tính vào chỗ đang dùng |
-| `job_type` | Job type của request | Hiển thị tên việc đang giữ worker (`holders()`) |
+| `work_id` | `job_id` (for detections, `request_id`) | `executorLoadLocked`, `failExecutionsMissingFromHeartbeat` and `resendUndeliveredCancels` all match on `job_id` |
+| `kind` | `WORK_KIND_EXECUTION` or `WORK_KIND_DETECTION` | Only `EXECUTION` entries count toward slots in use |
+| `job_type` | The request's job type | Shows the name of the work holding the worker (`holders()`) |
 | `state` | `JOB_STATE_RUNNING` |  |
-| `progress_percent`, `stage` | Giá trị gần nhất từ `send_progress` |  |
+| `progress_percent`, `stage` | Latest value from `send_progress` |  |
 
-**Thứ tự cập nhật.** Worker đặt `listed` sau khi đã giữ chỗ, và bỏ `listed` trước khi trả chỗ. Nhờ vậy số mục `EXECUTION` trong heartbeat luôn không vượt quá `execution_slots_used`. Điều này khớp với giả định của admin: "a worker counts a job before it lists it".
+**Update order.** The worker sets `listed` after it holds the slot, and clears `listed` before it frees the slot. So the number of `EXECUTION` entries in the heartbeat never exceeds `execution_slots_used`. This matches the admin's assumption: "a worker counts a job before it lists it".
 
-**Gửi heartbeat ngay.** Tác vụ heartbeat chờ đồng thời trên `ticker.tick()` và một `tokio::sync::Notify`. Core gọi `notify_one()` khi một execution bắt đầu chạy và khi nó kết thúc, giống `w.sendHeartbeat(send)` của Go worker.
+**Send the heartbeat immediately.** The heartbeat task waits on both `ticker.tick()` and a `tokio::sync::Notify`. Core calls `notify_one()` when an execution starts running and when it finishes, like the Go worker's `w.sendHeartbeat(send)`.
 
-Thay đổi này khiến ba đường xử lý của admin, vốn không chạy với Rust worker, bắt đầu hoạt động mà không phải sửa admin:
+This change makes three admin code paths, which never ran with the Rust worker, start working without any admin change:
 
-- **`resendUndeliveredCancels`** gửi lại một cancel chưa tới nơi, chừng nào heartbeat còn liệt kê job đó.
-- **`failExecutionsMissingFromHeartbeat`** và **`failRestoredJobsMissingFromHeartbeat`** đóng những job mà worker không còn chạy, sau khi worker kết nối lại hoặc admin khởi động lại. Hiện nay các đường này bị bỏ qua, vì `itemizesAll` luôn là false.
-- **`executorLoadLocked`** gọi đúng tên `lance_vector_index` cho chỗ đang bị chiếm, thay vì "unitemized work".
+- **`resendUndeliveredCancels`** resends an undelivered cancel for as long as the heartbeat still lists that job.
+- **`failExecutionsMissingFromHeartbeat`** and **`failRestoredJobsMissingFromHeartbeat`** close jobs the worker is no longer running, after the worker reconnects or the admin restarts. Today these paths are skipped, because `itemizesAll` is always false.
+- **`executorLoadLocked`** names the occupied slot correctly as `lance_vector_index`, instead of "unitemized work".
 
-**Tham chiếu trên master:**
+**References on master:**
 
-- [`weed/plugin/worker/worker.go:564`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L564): Go worker liệt kê execution với `WorkId = job_id`. Detection dùng `request_id` ([dòng 449](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L449)).
-- [`seaweed-worker/crates/core/src/stream.rs:351`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L351): Rust worker luôn gửi `running_work` rỗng. Ticker của heartbeat ở [dòng 334](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L334).
-- [`weed/admin/plugin/orphaned_execution.go:37`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/orphaned_execution.go#L37): "a worker counts a job before it lists it". Go worker giữ chỗ ở [`worker.go:548`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L548), rồi mới liệt kê ở dòng 564.
-- [`weed/plugin/worker/worker.go:686`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L686): `sendHeartbeat`, được Go worker gọi ngay khi trạng thái execution đổi.
-- [`weed/admin/plugin/plugin_monitor.go:311`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L311): `resendUndeliveredCancels` chỉ gửi lại khi heartbeat còn liệt kê job.
-- [`weed/admin/plugin/orphaned_execution.go:52`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/orphaned_execution.go#L52) và [dòng 146](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/orphaned_execution.go#L146): điều kiện `itemizesAll`.
-- [`weed/admin/plugin/plugin_scheduler.go:1342`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_scheduler.go#L1342): `executorLoadLocked` tính chỗ đang bị chiếm theo `running_work`.
+- [`weed/plugin/worker/worker.go:564`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L564): the Go worker lists executions with `WorkId = job_id`. Detections use `request_id` ([line 449](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L449)).
+- [`seaweed-worker/crates/core/src/stream.rs:351`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L351): the Rust worker always sends an empty `running_work`. The heartbeat ticker is at [line 334](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L334).
+- [`weed/admin/plugin/orphaned_execution.go:37`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/orphaned_execution.go#L37): "a worker counts a job before it lists it". The Go worker holds the slot at [`worker.go:548`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L548), and only lists it at line 564.
+- [`weed/plugin/worker/worker.go:686`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L686): `sendHeartbeat`, which the Go worker calls as soon as an execution's state changes.
+- [`weed/admin/plugin/plugin_monitor.go:311`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L311): `resendUndeliveredCancels` resends only while the heartbeat still lists the job.
+- [`weed/admin/plugin/orphaned_execution.go:52`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/orphaned_execution.go#L52) and [line 146](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/orphaned_execution.go#L146): the `itemizesAll` condition.
+- [`weed/admin/plugin/plugin_scheduler.go:1342`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_scheduler.go#L1342): `executorLoadLocked` counts occupied slots from `running_work`.
 
-## Huỷ an toàn trong `lance_vector_index`
+## Safe cancellation in `lance_vector_index`
 
-Build index chuyển từ `dataset.create_index(...)` sang `create_index_builder(...)` với một `IndexBuildProgress` riêng của job. Các callback của nó trả lỗi khi token đã bị huỷ, và Lance 10 chuyển tiếp lỗi đó ra ngoài ở hầu hết các stage. Build tách khỏi commit: `execute_uncommitted` ghi file index mà chưa commit, handler kiểm token lần cuối, rồi mới commit bằng `CommitBuilder`.
+The index build moves from `dataset.create_index(...)` to `create_index_builder(...)` with a job-specific `IndexBuildProgress`. Its callbacks return an error once the token is cancelled, and Lance 10 propagates that error at most stages. The build is split from the commit: `execute_uncommitted` writes the index files without committing, the handler checks the token one last time, and only then commits with `CommitBuilder`.
 
 ```rust
 // seaweed-worker/crates/lance/src/vector_index.rs
-/// Build rồi commit một index IVF_FLAT. Trả về bảng ở version mới và UUID của index vừa build.
+/// Builds then commits an IVF_FLAT index. Returns the table at its new version and the UUID of the index just built.
 pub async fn build_cancellable(
     mut dataset: Dataset, req: BuildRequest, progress: Arc<JobProgress>,
 ) -> Result<(Dataset, Uuid)> {
-    let params = VectorIndexParams::ivf_flat(req.partitions, req.metric); // metric do bên gọi chọn
+    let params = VectorIndexParams::ivf_flat(req.partitions, req.metric); // metric chosen by the caller
     let mut builder = dataset
         .create_index_builder(&[req.column.as_str()], IndexType::Vector, &params)
         .name(req.name.clone())
         .replace(req.replace)
         .progress(progress.clone());
-    let new_idx = builder.execute_uncommitted().await?; // file index đã ghi, chưa commit
+    let new_idx = builder.execute_uncommitted().await?; // index files written, not committed
     drop(builder);
     let uuid = new_idx.uuid;
-    // Chép từ CreateIndexBuilder::execute: index cùng tên bị thay khi replace = true.
+    // Copied from CreateIndexBuilder::execute: an index with the same name is replaced when replace = true.
     let removed_indices = if req.replace {
         dataset.load_indices().await?.iter().filter(|i| i.name == new_idx.name).cloned().collect()
     } else {
         vec![]
     };
-    // Điểm dừng cuối: sau `await` cuối cùng trước commit, để lệnh huỷ đến trong lúc
-    // `load_indices` vẫn chặn được commit.
+    // Last stop point: after the last `await` before the commit, so that a cancel arriving
+    // during `load_indices` still blocks the commit.
     if progress.token().is_cancelled() {
         return Err(canceled());
     }
@@ -364,293 +364,293 @@ pub async fn build_cancellable(
 }
 ```
 
-Cùng một hàm này phục vụ cả `lance_vector_index` (`replace = false`) và đường retrain của `lance_optimize_indices` (`replace = true`, hiện đi qua `build_with`). Cả hai dùng chung `vector_index.rs` và cùng giới hạn 3600 giây.
+This one function serves both `lance_vector_index` (`replace = false`) and the retrain path of `lance_optimize_indices` (`replace = true`, which today goes through `build_with`). Both share `vector_index.rs` and the same 3600-second limit.
 
-`BuildRequest` có trường `metric: DistanceType`, và hàm không tự tính metric. `lance_vector_index` truyền `distance_metric(&dataset, column)` như hiện nay. Đường retrain truyền metric của index đang có, `settings.metric.unwrap_or_else(|| distance_metric(..))`, đúng như `optimize` đang làm. Nếu tự tính lại, một bảng không có metadata `distance_metric` trên cột sẽ rơi về `L2`, và index `Cosine` hay `Dot` sẽ âm thầm đổi metric sau lần retrain.
+`BuildRequest` has a `metric: DistanceType` field, and the function does not compute the metric itself. `lance_vector_index` passes `distance_metric(&dataset, column)` as it does today. The retrain path passes the existing index's metric, `settings.metric.unwrap_or_else(|| distance_metric(..))`, exactly as `optimize` does now. If the metric were recomputed, a table without `distance_metric` metadata on the column would fall back to `L2`, and a `Cosine` or `Dot` index would silently change metric after a retrain.
 
-`JobProgress` (trong `jobs/vector_index.rs`) giữ token và một `tokio::sync::watch::Sender` cho tiến độ. Mọi callback của nó làm hai việc:
+`JobProgress` (in `jobs/vector_index.rs`) holds the token and a `tokio::sync::watch::Sender` for progress. Each of its callbacks does two things:
 
-- Nếu `token.is_cancelled()`, trả `Err(lance::Error::...)` kèm thông điệp `"canceled"`.
-- Nếu không, ghi tiến độ mới vào `watch` (xem mục Báo tiến độ).
+- If `token.is_cancelled()`, return `Err(lance::Error::...)` with the message `"canceled"`.
+- Otherwise, write the new progress into the `watch` (see Progress reporting).
 
-Handler không gọi build trên task của mình. Nó chạy `build_cancellable` trên một thread blocking (`spawn_blocking` rồi `Handle::block_on`), và chờ `JoinHandle` trong lúc chuyển tiếp tiến độ. Lý do nằm ở mục Truyền tiến độ ra ngoài.
+The handler does not run the build on its own task. It runs `build_cancellable` on a blocking thread (`spawn_blocking`, then `Handle::block_on`), and awaits the `JoinHandle` while forwarding progress. The reason is in Getting progress out.
 
-Trước khi gọi build, handler kiểm tra token sau bước mở bảng và đếm dòng, để một lệnh huỷ đến sớm không phải đợi tới stage đầu tiên.
+Before starting the build, the handler checks the token after opening the table and counting rows, so an early cancel does not wait for the first stage.
 
-**Tham chiếu trên master:**
+**References on master:**
 
-- [`seaweed-worker/crates/lance/src/vector_index.rs:203`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/vector_index.rs#L203): build hiện gọi `create_index`, không có progress.
-- [`seaweed-worker/crates/lance/src/jobs/vector_index.rs:285`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/vector_index.rs#L285): handler báo tiến độ 10% đúng một lần.
-- [`seaweed-worker/Cargo.lock:3305`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/Cargo.lock#L3305): `lance` được ghim ở 10.0.0.
-- Lance 10.0.0: [`CreateIndexBuilder::progress`](https://docs.rs/crate/lance/10.0.0/source/src/index/create.rs) (`src/index/create.rs:122`) và trait [`IndexBuildProgress`](https://docs.rs/crate/lance-index/10.0.0/source/src/progress.rs) (`src/progress.rs:21`).
-- Lance 10.0.0, [`src/index/create.rs`](https://docs.rs/crate/lance/10.0.0/source/src/index/create.rs): `execute_uncommitted` ở dòng 138. `execute` ở dòng 517–565 chỉ thêm phần tính `removed_indices`, dựng transaction và commit, tức đoạn được chép ở trên. Nó gọi `apply_commit`, vốn là `pub(crate)` ([`src/dataset.rs:1607`](https://docs.rs/crate/lance/10.0.0/source/src/dataset.rs)), nên worker dùng `CommitBuilder`. `TransactionBuilder` là public ([`src/dataset/transaction.rs:1662`](https://docs.rs/crate/lance/10.0.0/source/src/dataset/transaction.rs)).
-- [`seaweed-worker/crates/lance/src/jobs/sort.rs:527`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/sort.rs#L527-L530): worker đã commit một transaction tự dựng bằng `CommitBuilder::new(WriteDestination::Dataset(..))`.
-- [`seaweed-worker/crates/lance/src/vector_index.rs:224`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/vector_index.rs#L224-L247): đường retrain của `lance_optimize_indices` gọi `build_with(.., replace = true, ..)`, với metric lấy từ index đang có ([dòng 244](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/vector_index.rs#L244-L247)). `distance_metric` rơi về `L2` khi cột không có metadata ([dòng 30](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/vector_index.rs#L30-L40)).
+- [`seaweed-worker/crates/lance/src/vector_index.rs:203`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/vector_index.rs#L203): the build currently calls `create_index`, with no progress.
+- [`seaweed-worker/crates/lance/src/jobs/vector_index.rs:285`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/vector_index.rs#L285): the handler reports 10% progress exactly once.
+- [`seaweed-worker/Cargo.lock:3305`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/Cargo.lock#L3305): `lance` is pinned at 10.0.0.
+- Lance 10.0.0: [`CreateIndexBuilder::progress`](https://docs.rs/crate/lance/10.0.0/source/src/index/create.rs) (`src/index/create.rs:122`) and the [`IndexBuildProgress`](https://docs.rs/crate/lance-index/10.0.0/source/src/progress.rs) trait (`src/progress.rs:21`).
+- Lance 10.0.0, [`src/index/create.rs`](https://docs.rs/crate/lance/10.0.0/source/src/index/create.rs): `execute_uncommitted` is at line 138. `execute` at lines 517–565 only adds computing `removed_indices`, building the transaction and committing, which is the code copied above. It calls `apply_commit`, which is `pub(crate)` ([`src/dataset.rs:1607`](https://docs.rs/crate/lance/10.0.0/source/src/dataset.rs)), so the worker uses `CommitBuilder`. `TransactionBuilder` is public ([`src/dataset/transaction.rs:1662`](https://docs.rs/crate/lance/10.0.0/source/src/dataset/transaction.rs)).
+- [`seaweed-worker/crates/lance/src/jobs/sort.rs:527`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/sort.rs#L527-L530): the worker already commits a hand-built transaction with `CommitBuilder::new(WriteDestination::Dataset(..))`.
+- [`seaweed-worker/crates/lance/src/vector_index.rs:224`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/vector_index.rs#L224-L247): the retrain path of `lance_optimize_indices` calls `build_with(.., replace = true, ..)`, with the metric taken from the existing index ([line 244](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/vector_index.rs#L244-L247)). `distance_metric` falls back to `L2` when the column has no metadata ([line 30](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/vector_index.rs#L30-L40)).
 
-### Điểm dừng theo từng stage (Lance 10.0.0, đường IVF_FLAT)
+### Stop points per stage (Lance 10.0.0, IVF_FLAT path)
 
-| Stage | Dừng nhờ | Độ trễ tối đa sau khi huỷ |
+| Stage | Stops via | Maximum delay after cancel |
 | --- | --- | --- |
-| Mở bảng, đếm dòng | Handler tự kiểm token khi xong bước này | Thời gian mở bảng và đếm dòng |
-| `train_ivf` | Chỉ ở `stage_start` và `stage_complete`. Lỗi trong `stage_progress` bị Lance bỏ qua (`index/vector/ivf.rs:3009`), và `train_kmeans` chạy đồng bộ bằng rayon | Cả thời gian train k-means: mẫu khoảng 256 × số partition vector, tối đa 50 vòng lặp (mặc định của `IvfBuildParams`) |
-| `train_quantizer` | `stage_start`, `stage_complete` | Một stage |
-| `shuffle` | `stage_progress` sau mỗi batch (`v3/shuffler.rs:533`) | Một batch |
-| `merge_partitions` | `stage_progress` sau mỗi partition (`index/vector/builder.rs:1170`) | Một partition |
-| Sau `execute_uncommitted`, trước commit | Handler kiểm token lần cuối, sau `load_indices` (đường `replace = true`) và ngay trước `CommitBuilder::execute`. Sau `stage_complete("merge_partitions")` (`index/vector/builder.rs:328`), Lance không gọi callback nào nữa, nên đây là điểm dừng duy nhất còn lại | Không đáng kể |
-| `CommitBuilder::execute` | Không dừng. Commit chạy tới hết | Không áp dụng: job được báo thành công, hoặc đi qua bước đối soát nếu commit trả lỗi |
+| Open the table, count rows | The handler checks the token itself when this step is done | The time to open the table and count rows |
+| `train_ivf` | Only at `stage_start` and `stage_complete`. Errors from `stage_progress` are ignored by Lance (`index/vector/ivf.rs:3009`), and `train_kmeans` runs synchronously with rayon | The whole k-means training time: a sample of about 256 × number of partitions vectors, at most 50 iterations (the `IvfBuildParams` default) |
+| `train_quantizer` | `stage_start`, `stage_complete` | One stage |
+| `shuffle` | `stage_progress` after each batch (`v3/shuffler.rs:533`) | One batch |
+| `merge_partitions` | `stage_progress` after each partition (`index/vector/builder.rs:1170`) | One partition |
+| After `execute_uncommitted`, before the commit | The handler's last token check, after `load_indices` (the `replace = true` path) and right before `CommitBuilder::execute`. After `stage_complete("merge_partitions")` (`index/vector/builder.rs:328`), Lance calls no more callbacks, so this is the only stop point left | Negligible |
+| `CommitBuilder::execute` | Does not stop. The commit runs to the end | Not applicable: the job is reported as a success, or goes through reconciliation if the commit returns an error |
 
-**Tham chiếu (Lance 10.0.0, phiên bản ghim trong `Cargo.lock` của master):**
+**References (Lance 10.0.0, the version pinned in master's `Cargo.lock`):**
 
-- [`lance/src/index/vector/ivf.rs`](https://docs.rs/crate/lance/10.0.0/source/src/index/vector/ivf.rs), dòng 3009: lỗi của `stage_progress("train_ivf")` chỉ được ghi log.
-- [`lance-index/src/vector/v3/shuffler.rs`](https://docs.rs/crate/lance-index/10.0.0/source/src/vector/v3/shuffler.rs), dòng 533: lỗi của `stage_progress("shuffle")` được trả ra ngoài.
-- [`lance/src/index/vector/builder.rs`](https://docs.rs/crate/lance/10.0.0/source/src/index/vector/builder.rs), dòng 1170: lỗi của `stage_progress("merge_partitions")` được trả ra ngoài.
+- [`lance/src/index/vector/ivf.rs`](https://docs.rs/crate/lance/10.0.0/source/src/index/vector/ivf.rs), line 3009: errors from `stage_progress("train_ivf")` are only logged.
+- [`lance-index/src/vector/v3/shuffler.rs`](https://docs.rs/crate/lance-index/10.0.0/source/src/vector/v3/shuffler.rs), line 533: errors from `stage_progress("shuffle")` are propagated.
+- [`lance/src/index/vector/builder.rs`](https://docs.rs/crate/lance/10.0.0/source/src/index/vector/builder.rs), line 1170: errors from `stage_progress("merge_partitions")` are propagated.
 
-### Trạng thái bảng sau khi huỷ
+### Table state after a cancel
 
-- **Huỷ trước khi commit:** bảng giữ nguyên version cũ và không có index. File index đã ghi xong (dưới `_indices/<uuid>/`) trở thành file thừa. Upload đang dở được bỏ ngay nhờ `Drop for Upload`. `lance_cleanup_versions` xóa file thừa khi nó cũ hơn 7 ngày (`UNVERIFIED_THRESHOLD_DAYS`, `dataset/cleanup.rs:319`), và chỉ trong những lần cleanup thực sự chạy.
-- **Huỷ trong lúc commit:** chỉ xảy ra khi lệnh huỷ đến sau lần kiểm token cuối cùng. Commit không bị ngắt, nên job được báo thành công. Nếu commit trả lỗi (ví dụ mất kết nối giữa chừng), manifest vẫn được tạo độc quyền (`PutMode::Create`), nên bảng ở version cũ hoặc version mới có index, cả hai đều hợp lệ. Bước đối soát ở mục dưới xác định là version nào. Lần chạy sau cũng tự cân bằng lại nhờ kiểm tra `skip_reason` (`"already indexed"`).
+- **Cancelled before the commit:** the table stays at its old version with no index. Index files already written (under `_indices/<uuid>/`) become leftovers. Uploads in progress are discarded at once by `Drop for Upload`. `lance_cleanup_versions` removes leftover files once they are older than 7 days (`UNVERIFIED_THRESHOLD_DAYS`, `dataset/cleanup.rs:319`), and only in cleanup runs that actually happen.
+- **Cancelled during the commit:** happens only when the cancel arrives after the last token check. The commit is not interrupted, so the job is reported as a success. If the commit returns an error (for example a connection lost midway), the manifest is still created exclusively (`PutMode::Create`), so the table is at either the old version or the new version with the index, both valid. The reconciliation step in the section below determines which. The next run also rebalances on its own thanks to the `skip_reason` check (`"already indexed"`).
 
-**Tham chiếu trên master:**
+**References on master:**
 
-- [`seaweed-worker/crates/lance/src/direct_read.rs:1618`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1618) (`Drop for Upload`) và [dòng 1114](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1114) (`PutMode::Create` độc quyền).
-- [`seaweed-worker/crates/lance/src/jobs/cleanup.rs:103`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/cleanup.rs#L103): `lance_cleanup_versions` chạy với `delete_unverified: false`. Ngưỡng 7 ngày nằm ở [`lance/src/dataset/cleanup.rs`](https://docs.rs/crate/lance/10.0.0/source/src/dataset/cleanup.rs), dòng 319.
-- [`seaweed-worker/crates/lance/src/jobs/vector_index.rs:82`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/vector_index.rs#L82): `skip_reason` trả `"already indexed"`. Handler kiểm tra điều kiện này ở [dòng 269](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/vector_index.rs#L269).
+- [`seaweed-worker/crates/lance/src/direct_read.rs:1618`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1618) (`Drop for Upload`) and [line 1114](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1114) (exclusive `PutMode::Create`).
+- [`seaweed-worker/crates/lance/src/jobs/cleanup.rs:103`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/cleanup.rs#L103): `lance_cleanup_versions` runs with `delete_unverified: false`. The 7-day threshold is in [`lance/src/dataset/cleanup.rs`](https://docs.rs/crate/lance/10.0.0/source/src/dataset/cleanup.rs), line 319.
+- [`seaweed-worker/crates/lance/src/jobs/vector_index.rs:82`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/vector_index.rs#L82): `skip_reason` returns `"already indexed"`. The handler checks this condition at [line 269](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/vector_index.rs#L269).
 
-### Quy tắc báo kết quả
+### Result reporting rules
 
-Core quyết định dựa trên kết quả thật của handler, không chỉ dựa vào token. Ở chế độ Cooperative, future của handler không bao giờ bị drop vì huỷ, nên các quy tắc dưới đây luôn áp dụng được. Core xét các quy tắc theo thứ tự từ trên xuống, và quy tắc đầu tiên khớp sẽ quyết định:
+Core decides from the handler's real result, not from the token alone. In Cooperative mode the handler's future is never dropped because of a cancel, so the rules below always apply. Core checks the rules from top to bottom, and the first one that matches decides:
 
-1. Handler trả `Ok` → báo thành công, kể cả khi token đã bị huỷ.
-2. Handler trả lỗi mang dấu `OutcomeUnknown` → báo lỗi `commit outcome unknown: <chi tiết>`. Kết quả này **không bao giờ** bị đổi thành `canceled`, kể cả khi token đã bị huỷ. `OutcomeUnknown` là một kiểu lỗi mới trong `seaweed-worker-core`. Handler gắn nó vào chuỗi lỗi bằng `anyhow::Error::context`, và core nhận ra nó bằng `err.downcast_ref::<OutcomeUnknown>()`. Metric `job_finished` dùng nhãn `result="unknown"`.
-3. Handler trả lỗi khác trong khi token đã bị huỷ → báo `canceled: <lý do>`.
-4. Handler trả lỗi trong khi token chưa bị huỷ → báo lỗi như hiện nay.
-5. Ở chế độ Drop, future bị drop → báo `canceled: <lý do>`. Xem giới hạn của chế độ này ở mục Hai chế độ huỷ.
+1. The handler returns `Ok` → report success, even if the token was cancelled.
+2. The handler returns an error marked `OutcomeUnknown` → report the error `commit outcome unknown: <details>`. This result is **never** turned into `canceled`, even if the token was cancelled. `OutcomeUnknown` is a new error type in `seaweed-worker-core`. The handler attaches it to the error chain with `anyhow::Error::context`, and core recognizes it with `err.downcast_ref::<OutcomeUnknown>()`. The `job_finished` metric uses the label `result="unknown"`.
+3. The handler returns any other error while the token is cancelled → report `canceled: <reason>`.
+4. The handler returns an error while the token is not cancelled → report the error as today.
+5. In Drop mode, the future is dropped → report `canceled: <reason>`. See this mode's limits in Two cancel modes.
 
-**Đối soát trước khi báo lỗi.** Chỉ lỗi trả về từ `CommitBuilder::execute` (mang dấu `CommitAttempted { uuid }`) mới cần đối soát. Mọi lỗi khác xảy ra trước commit, nên chắc chắn bảng chưa đổi, và handler không tốn thêm một lần mở bảng khi bị huỷ sớm. Với lỗi mang dấu `CommitAttempted`, handler mở lại bảng và tìm `uuid` trong `dataset.load_indices()`. Bước này dùng chung cho `lance_vector_index` và đường retrain của `lance_optimize_indices`, vì cả hai cùng gọi `build_cancellable`:
+**Reconcile before reporting an error.** Only errors returned by `CommitBuilder::execute` (marked `CommitAttempted { uuid }`) need reconciliation. Every other error happens before the commit, so the table has certainly not changed, and the handler does not spend an extra table open when cancelled early. For an error marked `CommitAttempted`, the handler reopens the table and looks for `uuid` in `dataset.load_indices()`. This step is shared by `lance_vector_index` and the retrain path of `lance_optimize_indices`, since both call `build_cancellable`:
 
-- Có index mang đúng `uuid` → lần build này đã commit. Handler đi tiếp theo đường thành công như bình thường, trên bảng vừa mở lại, rồi gửi `JobCompleted { success: true }` và trả `Ok` (quy tắc 1). Với `lance_optimize_indices`, đường thành công gồm việc tính `unindexed_rows_after`, cộng `rows_indexed`, và báo `retrained = true`. Core không tự gửi `JobCompleted` khi handler trả `Ok`, nên handler không được bỏ qua bước gửi này.
-- Lỗi commit đến từ `DropGuard` (lỗi object store với `store: "DropGuard"`), hoặc lúc mở lại thì bảng không còn (`NotFound`) → bảng đã bị drop trong lúc build. `DropGuard` chặn mọi lần ghi vào bảng đã bị drop. Nếu manifest của lần ghi này kịp ghi xong trước khi phát hiện drop, nó xoá lại manifest đó. Vì vậy không có bảng nào, kể cả một bảng mới tạo lại cùng tên, mang index của lần build này. Handler trả lỗi gốc, quy tắc 3 hoặc 4 quyết định kết quả, chứ không gắn `OutcomeUnknown`.
-- Bước kiểm tra lỗi vì lý do khác → handler trả lỗi gắn `OutcomeUnknown` (quy tắc 2). Job vì vậy không bị báo `canceled` dù token đã bị huỷ. Detection lần sau sẽ đối soát lại nhờ `skip_reason`.
-- Kiểm tra thành công, không có `uuid` đó, và lỗi commit mang dấu `CreateOutcomeUncertain` → handler trả lỗi gắn `OutcomeUnknown` (quy tắc 2). Filer có thể đã nhận lệnh tạo manifest mà không kịp trả lời, và áp dụng nó sau lần kiểm tra này. Code hiện tại đã tính tới trường hợp đó: `Upload::finish` giữ lại các chunk thay vì bỏ đi. Nên không có `uuid` lúc kiểm tra chưa chứng minh được là commit đã thất bại.
-- Kiểm tra thành công, không có `uuid` đó, và lỗi commit không mang dấu đó (filer từ chối rõ ràng, hoặc Lance báo xung đột trước khi ghi manifest) → handler trả lỗi gốc. Quy tắc 3 hoặc 4 quyết định kết quả.
+- An index with exactly that `uuid` exists → this build committed. The handler continues down the normal success path, on the reopened table, then sends `JobCompleted { success: true }` and returns `Ok` (rule 1). For `lance_optimize_indices`, the success path includes computing `unindexed_rows_after`, adding `rows_indexed`, and reporting `retrained = true`. Core does not send `JobCompleted` itself when the handler returns `Ok`, so the handler must not skip this send.
+- The commit error comes from `DropGuard` (an object store error with `store: "DropGuard"`), or the table is gone when reopened (`NotFound`) → the table was dropped during the build. `DropGuard` blocks every write to a dropped table. If this write's manifest was already written before the drop was detected, it deletes that manifest again. So no table, not even a new table recreated under the same name, carries this build's index. The handler returns the original error, and rule 3 or 4 decides the result, without attaching `OutcomeUnknown`.
+- The check fails for some other reason → the handler returns an error marked `OutcomeUnknown` (rule 2). So the job is not reported `canceled` even if the token was cancelled. The next detection reconciles it via `skip_reason`.
+- The check succeeds, that `uuid` is absent, and the commit error is marked `CreateOutcomeUncertain` → the handler returns an error marked `OutcomeUnknown` (rule 2). The filer may have accepted the manifest create without managing to answer, and applied it after this check. The current code already accounts for this case: `Upload::finish` keeps the chunks instead of discarding them. So the `uuid` being absent at check time does not prove the commit failed.
+- The check succeeds, that `uuid` is absent, and the commit error does not carry that mark (the filer clearly refused, or Lance reported a conflict before writing the manifest) → the handler returns the original error. Rule 3 or 4 decides the result.
 
-`CreateOutcomeUncertain` là một kiểu lỗi mới trong `direct_read.rs`. `Upload::finish` gắn nó vào lỗi trả về ở đúng hai nhánh đang giữ chunk: lỗi được `outcome_uncertain` xếp là không chắc chắn, và lần `lookup` sau khi tạo entry thất bại. Lance bọc lỗi của object store trong lỗi của chính nó, nên handler tìm dấu này bằng cách duyệt chuỗi `source()` và `downcast_ref` ở từng mức. Test ở bước 1b phải xác nhận dấu này còn thấy được sau khi đi qua `CommitBuilder::execute`.
+`CreateOutcomeUncertain` is a new error type in `direct_read.rs`. `Upload::finish` attaches it to the returned error in exactly the two branches that keep chunks: an error that `outcome_uncertain` classifies as uncertain, and a failed `lookup` after creating the entry. Lance wraps object store errors in its own errors, so the handler finds this mark by walking the `source()` chain and calling `downcast_ref` at each level. The tests in step 1b must confirm this mark is still visible after passing through `CommitBuilder::execute`.
 
-So theo `uuid` chứ không theo tên index. Nếu so theo tên (`index_names` không rỗng), hai trường hợp sẽ bị báo thành công sai: một worker khác vừa commit `vector_idx` trong lúc lần build này thất bại, và đường `replace = true`, vốn bắt đầu từ một bảng đã có `vector_idx`.
+The comparison is by `uuid`, not by index name. Comparing by name (non-empty `index_names`) would report a false success in two cases: another worker just committed `vector_idx` while this build failed, and the `replace = true` path, which starts from a table that already has `vector_idx`.
 
-**Tham chiếu trên master:**
+**References on master:**
 
-- [`seaweed-worker/crates/core/src/stream.rs:437`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L437): chỗ core nhận kết quả của handler và chọn `success`.
-- [`seaweed-worker/crates/lance/src/drop_guard.rs:99`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/drop_guard.rs#L99-L132): lỗi `store: "DropGuard"` khi bảng đã bị drop hoặc bị thay. [Dòng 217](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/drop_guard.rs#L217-L235): xoá lại manifest vừa ghi nếu bảng biến mất giữa lúc kiểm và lúc ghi. Bảng được mở với guard này qua [`dataset::open`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/dataset.rs#L76-L85).
-- [`seaweed-worker/crates/lance/src/jobs/indices.rs:309`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/indices.rs#L309-L338): đường thành công của `lance_optimize_indices` (tính `after`, cộng `rows_indexed`, báo `retrained`).
-- [`seaweed-worker/crates/lance/src/direct_read.rs:1467`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1467-L1496): "A create the filer took and never answered may still be applied". `Upload::finish` giữ chunk và trả lỗi khi `lookup` thất bại ([dòng 1477](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1477)) và khi `outcome_uncertain` ([dòng 1489](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1489)). Đây là hai nhánh gắn `CreateOutcomeUncertain`.
-- [`weed/admin/plugin/plugin_monitor.go:391`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L391): `attemptEnded`. Kết quả của một lần chạy đã đóng chỉ được ghi log, nên phía worker phải báo đúng kết quả thật.
+- [`seaweed-worker/crates/core/src/stream.rs:437`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/core/src/stream.rs#L437): where core receives the handler's result and chooses `success`.
+- [`seaweed-worker/crates/lance/src/drop_guard.rs:99`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/drop_guard.rs#L99-L132): the `store: "DropGuard"` error when the table was dropped or replaced. [Line 217](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/drop_guard.rs#L217-L235): deletes the manifest just written if the table vanished between the check and the write. Tables are opened with this guard through [`dataset::open`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/dataset.rs#L76-L85).
+- [`seaweed-worker/crates/lance/src/jobs/indices.rs:309`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/indices.rs#L309-L338): the success path of `lance_optimize_indices` (computes `after`, adds `rows_indexed`, reports `retrained`).
+- [`seaweed-worker/crates/lance/src/direct_read.rs:1467`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1467-L1496): "A create the filer took and never answered may still be applied". `Upload::finish` keeps the chunks and returns an error when `lookup` fails ([line 1477](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1477)) and on `outcome_uncertain` ([line 1489](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/direct_read.rs#L1489)). These are the two branches that attach `CreateOutcomeUncertain`.
+- [`weed/admin/plugin/plugin_monitor.go:391`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L391): `attemptEnded`. The result of a closed run is only logged, so the worker side must report the real result.
 
-### Vì sao tách build và commit
+### Why split build and commit
 
-Bản trước của tài liệu dùng `create_index_builder(..).await`, tức `execute`, để build và commit trong một lần gọi. Tách hai bước ra có bốn lợi ích:
+An earlier version of this document used `create_index_builder(..).await`, that is `execute`, to build and commit in one call. Splitting the two steps has four benefits:
 
-- Token được kiểm ngay trước commit. Lệnh huỷ đến khi `merge_partitions` đã xong không còn bị bỏ qua.
-- Handler biết `uuid` của index trước khi commit, nên bước đối soát so đúng index của lần build này.
-- `job_id` được ghi vào transaction (`transaction_properties`), nên xem lịch sử bảng là biết job nào đã tạo index.
-- Thống nhất với thiết kế IVF_PQ ở PR #49. Thiết kế đó cũng build bằng `execute_uncommitted` và kiểm hạn chót ngay trước commit, nên hai việc dùng chung một hàm, và `build_cancellable` không phải sửa hai lần.
+- The token is checked right before the commit. A cancel arriving after `merge_partitions` finishes is no longer ignored.
+- The handler knows the index's `uuid` before committing, so reconciliation compares exactly this build's index.
+- `job_id` is recorded in the transaction (`transaction_properties`), so the table history shows which job created the index.
+- It lines up with the IVF_PQ design in PR #49. That design also builds with `execute_uncommitted` and checks its deadline right before the commit, so both share one function and `build_cancellable` does not need changing twice.
 
-Cái giá là chép khoảng 20 dòng commit của `CreateIndexBuilder::execute`, và commit qua `CommitBuilder` thay cho `apply_commit`. Test ở bước 1b phải xác nhận rằng hai đường commit này cho cùng kết quả, kể cả khi gặp xung đột với một commit khác.
+The cost is copying about 20 lines of commit code from `CreateIndexBuilder::execute`, and committing through `CommitBuilder` instead of `apply_commit`. The tests in step 1b must confirm the two commit paths give the same result, including on a conflict with another commit.
 
-## Báo tiến độ trong lúc build
+## Progress reporting during the build
 
-Cùng `JobProgress` đó đổi stage của Lance thành phần trăm, để admin không còn đứng ở 10%. Bước `train_ivf` vẫn báo được tiến độ dù không huỷ được, với điều kiện build chạy trên thread blocking như mô tả ở dưới.
+The same `JobProgress` turns Lance stages into percentages, so the admin no longer sits at 10%. The `train_ivf` step still reports progress even though it cannot be cancelled, provided the build runs on a blocking thread as described below.
 
-| Stage | Dải phần trăm | Cách tính trong dải |
+| Stage | Percent range | How it is computed within the range |
 | --- | --- | --- |
-| Mở bảng, đếm dòng | 0–10 | Báo 10% khi xong, như hiện nay |
-| `train_ivf` | 10–40 | `completed / total`, với `total` = `max_iters` từ `stage_start`. Chặn trên ở 1, vì số vòng được cộng dồn qua nhiều lần chạy k-means |
-| `train_quantizer` | 40–42 | Chỉ ở ranh giới stage |
+| Open the table, count rows | 0–10 | Report 10% when done, as today |
+| `train_ivf` | 10–40 | `completed / total`, with `total` = `max_iters` from `stage_start`. Capped at 1, because the iteration count accumulates across several k-means runs |
+| `train_quantizer` | 40–42 | Only at stage boundaries |
 | `shuffle` | 42–70 | `rows / total` |
 | `merge_partitions` | 70–97 | `partition / num_partitions` |
-| Commit | 97–100 | 100% đến cùng `JobCompleted` |
+| Commit | 97–100 | 100% arrives with `JobCompleted` |
 
-Các dải trên chỉ là ước lượng ban đầu. Chúng nên được chỉnh lại theo thời gian thực đo được của từng stage trên bảng 50.000 và 1.000.000 dòng.
+These ranges are only initial estimates. They should be tuned against the measured time of each stage on tables of 50,000 and 1,000,000 rows.
 
-**Truyền tiến độ ra ngoài.** Lance giữ `Arc<dyn IndexBuildProgress>` với lifetime `'static`, nhưng handler chỉ có tham chiếu mượn `&dyn ExecutionSender`. Vì vậy:
+**Getting progress out.** Lance holds an `Arc<dyn IndexBuildProgress>` with a `'static` lifetime, but the handler only has a borrowed `&dyn ExecutionSender`. So:
 
-1. `JobProgress` ghi trạng thái mới nhất vào một `tokio::sync::watch`.
-2. Build chạy trên một thread blocking: `spawn_blocking(move || handle.block_on(build_cancellable(..)))`, với `handle = Handle::current()`.
-3. Task của handler chờ đồng thời `JoinHandle` của build và `watch::Receiver::changed()` (`tokio::select!`), và gọi `sender.send_progress` mỗi khi có tiến độ mới.
+1. `JobProgress` writes the latest state into a `tokio::sync::watch`.
+2. The build runs on a blocking thread: `spawn_blocking(move || handle.block_on(build_cancellable(..)))`, with `handle = Handle::current()`.
+3. The handler's task waits on both the build's `JoinHandle` and `watch::Receiver::changed()` (`tokio::select!`), and calls `sender.send_progress` whenever there is new progress.
 
-**Vòng chuyển tiếp không bao giờ kết thúc trước build.** Handler chỉ trả về sau khi `JoinHandle` đã xong:
+**The forwarding loop never ends before the build.** The handler returns only after the `JoinHandle` has finished:
 
 ```rust
 let mut forward = true;
 let built = loop {
     tokio::select! {
         biased;
-        r = &mut build => break r,                 // JoinHandle của build
+        r = &mut build => break r,                 // the build's JoinHandle
         changed = rx.changed(), if forward => {
-            // Stream đã đóng, hoặc JobProgress đã bị drop: chỉ ngừng chuyển tiếp, không trả lỗi.
+            // The stream closed, or JobProgress was dropped: stop forwarding only, do not return an error.
             let sent = changed.is_ok() && sender.send_progress(update_from(&rx)).is_ok();
             if !sent { forward = false; }
         }
     }
 };
-let (dataset, uuid) = built.map_err(|e| anyhow!("build task failed: {e}"))??; // JoinError (panic) thành lỗi
+let (dataset, uuid) = built.map_err(|e| anyhow!("build task failed: {e}"))??; // a JoinError (panic) becomes an error
 ```
 
-Không dùng `?` cho `send_progress` hay `changed()`. Khi stream đóng, `StreamSender::send` trả lỗi. Nếu handler thoát vì lỗi đó, `JoinHandle` bị bỏ lại trong khi `build_cancellable` vẫn chạy trên thread blocking (k-means, hay `CommitBuilder::execute`). Core sẽ huỷ đăng ký và trả chỗ quá sớm, admin có thể giao một build thứ hai cho worker `--max-concurrency 1` này, và heartbeat không còn liệt kê build đang chạy. Như vậy là phá vỡ chế độ Cooperative và bất biến qua reconnect (mục Registry và phân cấp token).
+Do not use `?` on `send_progress` or `changed()`. When the stream closes, `StreamSender::send` returns an error. If the handler exits on that error, the `JoinHandle` is abandoned while `build_cancellable` keeps running on the blocking thread (k-means, or `CommitBuilder::execute`). Core would unregister and free the slot too early, the admin could hand a second build to this `--max-concurrency 1` worker, and the heartbeat would no longer list the running build. That breaks Cooperative mode and the invariant across reconnects (see Registry and token hierarchy).
 
-**Vì sao build không được chạy trên task của handler.** Trong Lance 10.0.0, `do_train_ivf_model` sinh `progress_worker` bằng `tokio::spawn`, rồi gọi `train_kmeans` đồng bộ ngay trên task đang chạy build (`ivf.rs:3005–3037`). Có hai hệ quả:
+**Why the build must not run on the handler's task.** In Lance 10.0.0, `do_train_ivf_model` spawns `progress_worker` with `tokio::spawn`, then calls `train_kmeans` synchronously on the task running the build (`ivf.rs:3005–3037`). This has two consequences:
 
-- Nếu build và vòng chuyển tiếp nằm chung một `select!` trên cùng task, thì trong suốt `train_kmeans`, future của build không trả quyền, nên nhánh `watch` không bao giờ được poll. Admin đứng ở 10% suốt `train_ivf`. Bản trước của tài liệu đặt build như vậy.
-- Gửi tiến độ thẳng từ `progress_worker` bằng một sender `'static` cũng không đủ, kể cả khi runtime có nhiều thread. `tokio::spawn` gọi từ một worker thread đặt task mới vào LIFO slot của chính thread đó. Thread khác không lấy (steal) được task trong LIFO slot, mà thread này lại đang bị `train_kmeans` chặn. Vì vậy `progress_worker` chỉ được chạy khi k-means đã xong. Tokio chỉ cho tắt LIFO slot bằng `disable_lifo_slot`, một API cần `tokio_unstable`.
+- If the build and the forwarding loop share one `select!` on the same task, then for the whole of `train_kmeans` the build's future does not yield, so the `watch` branch is never polled. The admin sits at 10% for all of `train_ivf`. An earlier version of this document placed the build that way.
+- Sending progress directly from `progress_worker` through a `'static` sender is not enough either, even on a multi-threaded runtime. `tokio::spawn` called from a worker thread puts the new task in that thread's own LIFO slot. Other threads cannot steal a task from the LIFO slot, and this thread is blocked by `train_kmeans`. So `progress_worker` only runs once k-means is done. Tokio only lets you turn off the LIFO slot with `disable_lifo_slot`, an API that needs `tokio_unstable`.
 
-Chạy build trên thread blocking giải quyết cả hai. `tokio::spawn` gọi từ thread blocking đưa task vào hàng đợi chung, nên một worker thread nào đó chạy `progress_worker` ngay. Task của handler cũng không bị chặn, nên vẫn chuyển tiếp tiến độ được. Ngoài ra k-means không còn chiếm worker thread nào, nên stream, heartbeat và việc nhận `CancelRequest` vẫn chạy trên pod 1 CPU. Cách này giữ được Cooperative: handler chờ build tự dừng chứ không bỏ ngang nó.
+Running the build on a blocking thread solves both. `tokio::spawn` called from a blocking thread puts the task in the shared queue, so some worker thread runs `progress_worker` right away. The handler's task is not blocked either, so it can still forward progress. In addition, k-means no longer occupies any worker thread, so the stream, the heartbeat and the receipt of `CancelRequest` keep running on a 1-CPU pod. This keeps Cooperative mode intact: the handler waits for the build to stop on its own rather than abandoning it.
 
-**Giới hạn tần suất gửi.** Worker gửi một `JobProgressUpdate` khi stage đổi, hoặc khi đã qua ít nhất 5 giây kể từ lần gửi trước. Nội dung `stage` có dạng `"shuffle 1200000/5000000 rows"`. Mỗi lần gửi cũng cập nhật `UpdatedAt` của job bên admin, nên bộ quét job treo (24 giờ không có cập nhật) không nhầm một lần build dài là job đã chết.
+**Send rate limit.** The worker sends a `JobProgressUpdate` when the stage changes, or when at least 5 seconds have passed since the previous send. The `stage` text looks like `"shuffle 1200000/5000000 rows"`. Each send also updates the job's `UpdatedAt` on the admin, so the stuck-job sweeper (24 hours without an update) does not mistake a long build for a dead job.
 
-**Tham chiếu trên master:**
+**References on master:**
 
-- [`weed/admin/plugin/plugin_monitor.go:896`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L896): `handleJobProgressUpdate` cập nhật `UpdatedAt` của job.
-- [`weed/admin/plugin/plugin_monitor.go:25`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L25): job treo bị quét sau 24 giờ không cập nhật, hoặc sau 15 phút nếu mất worker.
-- [`seaweed-worker/crates/lance/src/jobs/vector_index.rs:289`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/vector_index.rs#L289): mốc 10% hiện có.
-- Lance 10.0.0, [`lance/src/index/vector/ivf.rs`](https://docs.rs/crate/lance/10.0.0/source/src/index/vector/ivf.rs), dòng 3005–3037: `progress_worker` được sinh bằng `tokio::spawn`, còn `train_kmeans` (dòng 3030) chạy đồng bộ trên task gọi build. Chuỗi gọi từ `build_ivf_model` tới đây chỉ gồm các hàm async, không có `spawn_blocking`.
-- Tokio 1.53.1, `src/runtime/scheduler/multi_thread/worker.rs`: `schedule_local` đặt task mới sinh trên worker thread vào `lifo_slot`. `src/runtime/builder.rs`, tài liệu của `disable_lifo_slot`: "this slot cannot be stolen by other worker threads", và API này thuộc phần unstable.
+- [`weed/admin/plugin/plugin_monitor.go:896`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L896): `handleJobProgressUpdate` updates the job's `UpdatedAt`.
+- [`weed/admin/plugin/plugin_monitor.go:25`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_monitor.go#L25): stuck jobs are swept after 24 hours without an update, or after 15 minutes if the worker is gone.
+- [`seaweed-worker/crates/lance/src/jobs/vector_index.rs:289`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/vector_index.rs#L289): the existing 10% mark.
+- Lance 10.0.0, [`lance/src/index/vector/ivf.rs`](https://docs.rs/crate/lance/10.0.0/source/src/index/vector/ivf.rs), lines 3005–3037: `progress_worker` is spawned with `tokio::spawn`, while `train_kmeans` (line 3030) runs synchronously on the task that called the build. The call chain from `build_ivf_model` to here is all async functions, with no `spawn_blocking`.
+- Tokio 1.53.1, `src/runtime/scheduler/multi_thread/worker.rs`: `schedule_local` puts a task spawned on a worker thread into `lifo_slot`. `src/runtime/builder.rs`, the docs of `disable_lifo_slot`: "this slot cannot be stolen by other worker threads", and this API is part of the unstable surface.
 
-## Chống hai lần build song song trên cùng bảng
+## Preventing two concurrent builds on the same table
 
-Hai lần build song song không làm hỏng bảng, chỉ lãng phí tài nguyên. Vì vậy phase 1 chỉ thu hẹp khoảng thời gian có thể xảy ra chuyện này, còn việc chặn hẳn để sang phase 2.
+Two concurrent builds do not corrupt the table; they only waste resources. So phase 1 only narrows the window in which this can happen, and blocking it entirely is left to phase 2.
 
-**Vì sao không hỏng.** Hai `CreateIndex` cùng tên `vector_idx` sẽ xung đột nhau. Bộ giải quyết xung đột của Lance trả `retryable_conflict_err` cho lần commit sau, khi có `has_regular_name_conflict` (`io/commit/conflict_resolver.rs:606–621`). Khi thử lại, xung đột tên vẫn còn, nên bảng chỉ có một index. Kết luận này rút ra từ việc đọc code, chưa chạy thử.
+**Why there is no corruption.** Two `CreateIndex` operations with the same name `vector_idx` conflict. Lance's conflict resolver returns `retryable_conflict_err` to the later commit when there is a `has_regular_name_conflict` (`io/commit/conflict_resolver.rs:606–621`). On retry, the name conflict is still there, so the table ends up with only one index. This conclusion comes from reading the code and has not been tested.
 
-**Phase 1 thu hẹp khoảng thời gian bị lãng phí:**
+**Phase 1 narrows the wasted window:**
 
-- Huỷ giờ đã có tác dụng, nên lần build cũ dừng trong độ trễ của bảng điểm dừng. Trường hợp xấu nhất là bảng đang ở bước train k-means.
-- Khi chỉ có một worker, nó vẫn liệt kê job cũ cho tới khi dừng hẳn. Admin vì vậy không giao job mới cho nó trong lúc đó.
-- Lần build mới vẫn kiểm tra `skip_reason` trước khi làm gì.
+- Cancelling now works, so the old build stops within the delay given in the stop-point table. The worst case is when the table is in k-means training.
+- With a single worker, it keeps listing the old job until it fully stops. So the admin does not give it a new job in the meantime.
+- The new build still checks `skip_reason` before doing anything.
 
-**Phase 2 (sửa admin, tuỳ chọn).** Trong `filterProposalsWithActiveJobs` (`plugin_scheduler.go:1864`), coi một job là vẫn đang chạy nếu heartbeat của bất kỳ worker nào còn liệt kê `job_id` của nó trong `running_work`, kể cả khi job đã ở trạng thái `canceled` hay `failed`.
+**Phase 2 (admin change, optional).** In `filterProposalsWithActiveJobs` (`plugin_scheduler.go:1864`), treat a job as still running if any worker's heartbeat still lists its `job_id` in `running_work`, even when the job is already `canceled` or `failed`.
 
-- Registry của admin đã có heartbeat của từng worker, nên chỉ cần tạo tập `job_id` đang được liệt kê, rồi đổi chúng thành `DedupeKey` qua `r.jobs`. Chỉ lấy những mục có `kind == WORK_KIND_EXECUTION` và `job_type` bằng job type đang lọc, để không lẫn detection hay job type khác.
-- Giới hạn: một job đã đóng có thể không còn trong `r.jobs`, vì đã bị evict hoặc vì admin vừa khởi động lại và chưa nạp job đã đóng. Khi đó không đổi được `job_id` thành `DedupeKey`, và job đó không chặn được đề xuất trùng, giống hiện nay. Phase 2 chấp nhận giới hạn này. Nếu đo được rằng nó xảy ra thường xuyên, có thể tra thêm store của admin.
-- Thay đổi này cũng có lợi cho Go worker: một job Go đã bị huỷ nhưng đang dừng chậm sẽ không bị đề xuất trùng.
+- The admin registry already has each worker's heartbeat, so it only needs to build the set of listed `job_id`s, then map them to `DedupeKey` via `r.jobs`. Only take entries with `kind == WORK_KIND_EXECUTION` and a `job_type` equal to the job type being filtered, so detections and other job types do not mix in.
+- Limitation: a closed job may no longer be in `r.jobs`, because it was evicted or because the admin just restarted and has not loaded closed jobs. Then the `job_id` cannot be mapped to a `DedupeKey`, and that job cannot block a duplicate proposal, as today. Phase 2 accepts this limitation. If it turns out to happen often, the admin's store can be consulted too.
+- This change also helps the Go worker: a Go job that was cancelled but is slow to stop will not be proposed twice.
 
-**Không chọn: khoá cấp bảng phía worker** (một file lease có TTL trong thư mục bảng). Cách này phải gia hạn lease và xử lý lease mồ côi khi worker chết, trong khi Lance đã bảo đảm tính đúng.
+**Not chosen: a table-level lock on the worker side** (a lease file with a TTL in the table directory). It would need lease renewal and handling of orphaned leases when a worker dies, while Lance already guarantees correctness.
 
-**Tham chiếu trên master:**
+**References on master:**
 
-- [`weed/admin/plugin/plugin_scheduler.go:1864`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_scheduler.go#L1864): `filterProposalsWithActiveJobs`, chỉ xét trạng thái của job ([`isActiveTrackedJobState`, dòng 1929](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_scheduler.go#L1929)).
-- [`seaweed-worker/crates/lance/src/jobs/vector_index.rs:269`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/vector_index.rs#L269): lần build mới kiểm tra `skip_reason` trước khi làm gì.
-- Lance 10.0.0, [`lance/src/io/commit/conflict_resolver.rs`](https://docs.rs/crate/lance/10.0.0/source/src/io/commit/conflict_resolver.rs), dòng 606–621: hai `CreateIndex` cùng tên xung đột nhau, và lần commit sau nhận `retryable_conflict_err`.
+- [`weed/admin/plugin/plugin_scheduler.go:1864`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_scheduler.go#L1864): `filterProposalsWithActiveJobs`, which only looks at the job's state ([`isActiveTrackedJobState`, line 1929](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/plugin_scheduler.go#L1929)).
+- [`seaweed-worker/crates/lance/src/jobs/vector_index.rs:269`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/vector_index.rs#L269): the new build checks `skip_reason` before doing anything.
+- Lance 10.0.0, [`lance/src/io/commit/conflict_resolver.rs`](https://docs.rs/crate/lance/10.0.0/source/src/io/commit/conflict_resolver.rs), lines 606–621: two `CreateIndex` operations with the same name conflict, and the later commit gets `retryable_conflict_err`.
 
-## Tương thích và rollout
+## Compatibility and rollout
 
-Không đổi proto, và phase 1 không đổi admin. Admin hiện tại đã đọc `WorkerAcknowledge` (chỉ ghi log khi `accepted = false`) và `running_work` từ Go worker. Worker không lưu trạng thái, nên rollback chỉ là triển khai lại image cũ.
+No proto change, and phase 1 does not change the admin. The current admin already reads `WorkerAcknowledge` (it only logs when `accepted = false`) and `running_work` from the Go worker. The worker keeps no state, so rolling back is just redeploying the old image.
 
-Ba thay đổi hành vi cần ghi trong release note:
+Three behavior changes to note in the release notes:
 
-1. **Job của một stream đã đóng sẽ bị huỷ.**
-   - Hiện nay job vẫn chạy tiếp sau khi stream đóng, nhưng `JobCompleted` của nó đi vào channel của stream cũ và bị mất. Vì vậy admin chẳng mất gì đang nhận được.
-   - Riêng trường hợp build index: lần build đó vốn có thể commit xong, giờ thì phải chạy lại.
-2. **`itemizesAll` của admin chuyển thành true.** Sau khi worker kết nối lại, execution của stream cũ vẫn được liệt kê cho tới khi nó dừng hẳn. Khi nó biến khỏi heartbeat, admin đóng job sau 2 heartbeat (`orphanedExecutionMisses`). Điều này khớp với hành vi ở điểm 1.
-3. **Worker từ chối execution khi hết chỗ, thay vì để nó chờ.** Admin đã xử lý "executor is at capacity" của Go worker: đưa job trở lại hàng đợi và thử lại sau backoff, không tính là thất bại. Khác biệt duy nhất là job chờ ở hàng đợi của admin thay vì trên worker.
+1. **Jobs of a closed stream are cancelled.**
+   - Today a job keeps running after its stream closes, but its `JobCompleted` goes into the old stream's channel and is lost. So the admin loses nothing it currently receives.
+   - For index builds specifically: a build that could have finished its commit now has to run again.
+2. **The admin's `itemizesAll` becomes true.** After the worker reconnects, executions of the old stream are still listed until they fully stop. Once one disappears from the heartbeat, the admin closes the job after 2 heartbeats (`orphanedExecutionMisses`). This matches the behavior in point 1.
+3. **The worker refuses an execution when at capacity, instead of letting it wait.** The admin already handles the Go worker's "executor is at capacity": it puts the job back in the queue and retries after a backoff, without counting it as a failure. The only difference is that the job waits in the admin's queue rather than on the worker.
 
-**Tham chiếu trên master:**
+**References on master:**
 
-- [`weed/plugin/worker/worker.go:583`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L583): job của Go worker chết theo stream, nên điểm 1 đưa Rust worker về cùng hành vi.
-- [`weed/admin/plugin/orphaned_execution.go:16`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/orphaned_execution.go#L16) (`orphanedExecutionMisses = 2`) và [dòng 52](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/orphaned_execution.go#L52) (`itemizesAll`).
+- [`weed/plugin/worker/worker.go:583`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/plugin/worker/worker.go#L583): Go worker jobs die with their stream, so point 1 brings the Rust worker to the same behavior.
+- [`weed/admin/plugin/orphaned_execution.go:16`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/orphaned_execution.go#L16) (`orphanedExecutionMisses = 2`) and [line 52](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/weed/admin/plugin/orphaned_execution.go#L52) (`itemizesAll`).
 
-| Bước | Nội dung | Phụ thuộc |
+| Step | Content | Depends on |
 | --- | --- | --- |
-| 1a | Core: registry (một map, sống ngoài `serve_once`), phân cấp token, đăng ký đồng bộ trước `tokio::spawn`, `CancelRequest` và `WorkerAcknowledge`, từ chối ngay khi hết chỗ, `CancelMode` (Drop, Cooperative), mỗi execution một `JobCompleted` và mỗi detection một `DetectionComplete`, `running_work`, gửi heartbeat ngay, nhãn metric `canceled`, `Shutdown` có ack và thời gian chờ. `main` tự dựng runtime với `worker_threads >= 2` và `shutdown_timeout`. Hàm `drop_on_cancel`. `lance_cleanup_versions` chuyển sang Cooperative, chia theo bước ở nhánh purge | 1c nên vào trước hoặc cùng lúc |
-| 1b | `lance_vector_index` và đường retrain của `lance_optimize_indices`: Cooperative, `build_cancellable` (`execute_uncommitted`, kiểm token, `CommitBuilder`) chạy trên thread blocking, `JobProgress` (huỷ có kiểm soát và báo tiến độ), vòng chuyển tiếp luôn chờ build xong, `metric` do bên gọi truyền vào, đối soát theo `uuid` khi commit lỗi (kể cả trường hợp `DropGuard`). Hai nhánh `optimize_indices` của `lance_optimize_indices` chạy trong `drop_on_cancel` | 1a, để có token |
-| 1c | `Upload::finish` tạo entry trong một task tách rời. Task này và task `discard` của `Drop for Upload` được sinh qua `TaskTracker` chung | Không. Bước 1a dùng tracker này khi dừng worker |
-| 2 | Admin: giữ `dedupe_key` của job chừng nào còn trong `running_work` | 1a, để có `running_work` |
+| 1a | Core: registry (one map, living outside `serve_once`), token hierarchy, synchronous registration before `tokio::spawn`, `CancelRequest` and `WorkerAcknowledge`, immediate refusal when at capacity, `CancelMode` (Drop, Cooperative), one `JobCompleted` per execution and one `DetectionComplete` per detection, `running_work`, immediate heartbeats, the `canceled` metric label, `Shutdown` with ack and grace wait. `main` builds its own runtime with `worker_threads >= 2` and `shutdown_timeout`. The `drop_on_cancel` function. `lance_cleanup_versions` moves to Cooperative, split by step in the purge branch | 1c should land before or together |
+| 1b | `lance_vector_index` and the retrain path of `lance_optimize_indices`: Cooperative, `build_cancellable` (`execute_uncommitted`, token check, `CommitBuilder`) running on a blocking thread, `JobProgress` (controlled cancellation and progress reporting), a forwarding loop that always waits for the build to finish, `metric` passed in by the caller, reconciliation by `uuid` on commit errors (including the `DropGuard` case). The two `optimize_indices` branches of `lance_optimize_indices` run inside `drop_on_cancel` | 1a, for the token |
+| 1c | `Upload::finish` creates the entry in a detached task. This task and the `discard` task of `Drop for Upload` are spawned through a shared `TaskTracker` | None. Step 1a uses this tracker when stopping the worker |
+| 2 | Admin: hold a job's `dedupe_key` for as long as it is in `running_work` | 1a, for `running_work` |
 
-### Rà soát các job type khác
+### Review of the other job types
 
-Các job type Lance khác được huỷ qua core ngay từ bước 1a, ở chế độ Drop. Về lý thuyết chúng đã phải chịu được crash, nhưng drop có thể xảy ra nhiều lần hơn crash rất nhiều. Kết quả rà soát đến nay:
+The other Lance job types are cancelled through core from step 1a, in Drop mode. In theory they already have to survive a crash, but drops can happen far more often than crashes. Review results so far:
 
-| Job type | Kết luận | Lý do |
+| Job type | Conclusion | Reason |
 | --- | --- | --- |
-| `lance_cleanup_versions`, nhánh cleanup thường | **Cooperative**: kiểm token trước khi gọi `cleanup_old_versions`, rồi chạy tới hết, không drop | Lance xoá data và index file của các version cũ trước, rồi mới xoá các file `.manifest` cũ ở cuối stream (`dataset/cleanup.rs:684`). Drop giữa chừng để lại manifest cũ trỏ tới file đã bị xoá. Truy vấn time-travel hay restore vào các version đó sẽ gặp `NotFound` cho tới lần cleanup kế tiếp |
-| `lance_cleanup_versions`, nhánh purge | **Cooperative, chia theo bước**: token được truyền vào `execute_purge` và `purge::purge`. Các bước của `rebuild` (`compact_files`, `optimize_indices(retrain)`, `rebuild_scalar_indices`, ghi `PURGE_REBUILT_KEY`) chạy trong `drop_on_cancel`, và token được kiểm giữa các bước. `cleanup_old_versions` theo cùng quy tắc với nhánh cleanup thường | Purge có giới hạn 3600 giây. Nếu chỉ kiểm token trước khi vào purge, cả giờ đó không huỷ được. Dừng trước khi ghi `PURGE_REBUILT_KEY` thì lần sau chỉ chạy lại rebuild (`purge.rs:116–166`) |
-| `lance_sort` | Drop được | Đã có bước phục hồi `TEXT_FIELDS_CHECKED_KEY` ngay sau commit (`sort.rs:527–533`) |
-| `lance_optimize_indices` | **Cooperative, chia theo nhánh**: nhánh retrain dùng `build_cancellable` (bước 1b). Hai nhánh gọi `dataset.optimize_indices(..)`, tức nhánh delta/merge của bảng vector và nhánh bảng non-vector, kiểm token trước khi gọi rồi chạy trong `drop_on_cancel` | Hai nhánh `optimize_indices` không có tiến độ hay token, nên nếu không bọc thì handler Cooperative sẽ không huỷ được chúng. Bọc lại thì chúng giữ đúng hành vi của chế độ Drop, kể cả giới hạn của nó: drop ngay sau commit thì vẫn báo `canceled`. Detection lần sau sẽ đối soát lại |
-| `lance_compact`, `lance_metadata_index`, `lance_text_index` | Còn phải rà soát trước khi merge 1a | `metadata_index` có chuỗi nhiều bước với `recovery_floor` |
+| `lance_cleanup_versions`, regular cleanup branch | **Cooperative**: check the token before calling `cleanup_old_versions`, then run to the end, no drop | Lance deletes the data and index files of old versions first, and only then deletes the old `.manifest` files at the end of the stream (`dataset/cleanup.rs:684`). Dropping midway leaves old manifests pointing at deleted files. Time-travel queries or restores to those versions hit `NotFound` until the next cleanup |
+| `lance_cleanup_versions`, purge branch | **Cooperative, split by step**: the token is passed into `execute_purge` and `purge::purge`. The steps of `rebuild` (`compact_files`, `optimize_indices(retrain)`, `rebuild_scalar_indices`, writing `PURGE_REBUILT_KEY`) run inside `drop_on_cancel`, and the token is checked between steps. `cleanup_old_versions` follows the same rule as the regular cleanup branch | Purge has a 3600-second limit. If the token were checked only before entering purge, that whole hour could not be cancelled. Stopping before `PURGE_REBUILT_KEY` is written means the next run only redoes the rebuild (`purge.rs:116–166`) |
+| `lance_sort` | Droppable | It already has a recovery step for `TEXT_FIELDS_CHECKED_KEY` right after the commit (`sort.rs:527–533`) |
+| `lance_optimize_indices` | **Cooperative, split by branch**: the retrain branch uses `build_cancellable` (step 1b). The two branches that call `dataset.optimize_indices(..)`, namely the delta/merge branch for vector tables and the branch for non-vector tables, check the token before the call and then run inside `drop_on_cancel` | The two `optimize_indices` branches have no progress or token, so without wrapping, the Cooperative handler could not cancel them. Wrapped, they keep exactly the Drop-mode behavior, including its limit: a drop right after the commit is still reported `canceled`. The next detection reconciles it |
+| `lance_compact`, `lance_metadata_index`, `lance_text_index` | Still to be reviewed before merging 1a | `metadata_index` has a multi-step sequence with `recovery_floor` |
 
-**Tham chiếu:**
+**References:**
 
-- Lance 10.0.0, [`lance/src/dataset/cleanup.rs`](https://docs.rs/crate/lance/10.0.0/source/src/dataset/cleanup.rs), dòng 670–725: `all_files = stream::iter(vec![unreferenced_files, manifest_files]).flatten()` (dòng 684), tức file không còn được tham chiếu trước, manifest cũ sau.
-- [`seaweed-worker/crates/lance/src/jobs/cleanup.rs:368`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/cleanup.rs#L368): chỗ gọi `cleanup_old_versions`. Purge có giới hạn 3600 giây ([dòng 162](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/cleanup.rs#L162-L167)), và chuỗi bước của nó nằm ở [`purge.rs:116`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/purge.rs#L116-L166).
-- [`seaweed-worker/crates/lance/src/jobs/indices.rs:257`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/indices.rs#L257-L339): `OptimizeIndicesHandler::execute`. Nhánh bảng non-vector ở [dòng 298](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/indices.rs#L298-L307), nhánh delta/merge ở [`vector_index.rs:251`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/vector_index.rs#L251-L261).
-- [`seaweed-worker/crates/lance/src/jobs/sort.rs:527`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/sort.rs#L527-L533) và [`purge.rs:147`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/purge.rs#L147-L165).
+- Lance 10.0.0, [`lance/src/dataset/cleanup.rs`](https://docs.rs/crate/lance/10.0.0/source/src/dataset/cleanup.rs), lines 670–725: `all_files = stream::iter(vec![unreferenced_files, manifest_files]).flatten()` (line 684), meaning unreferenced files first, old manifests last.
+- [`seaweed-worker/crates/lance/src/jobs/cleanup.rs:368`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/cleanup.rs#L368): where `cleanup_old_versions` is called. Purge has a 3600-second limit ([line 162](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/cleanup.rs#L162-L167)), and its sequence of steps is in [`purge.rs:116`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/purge.rs#L116-L166).
+- [`seaweed-worker/crates/lance/src/jobs/indices.rs:257`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/indices.rs#L257-L339): `OptimizeIndicesHandler::execute`. The non-vector branch is at [line 298](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/indices.rs#L298-L307), the delta/merge branch at [`vector_index.rs:251`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/vector_index.rs#L251-L261).
+- [`seaweed-worker/crates/lance/src/jobs/sort.rs:527`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/sort.rs#L527-L533) and [`purge.rs:147`](https://github.com/omninguyen/seaweedfs/blob/8fbf389cb6ea3d925399d29adc22391dc69c2a83/seaweed-worker/crates/lance/src/jobs/purge.rs#L147-L165).
 
-## Kế hoạch test
+## Test plan
 
-Unit test viết theo kiểu `#[tokio::test]` đang có trong `stream.rs`. Integration test chạy trên `weed mini` với admin và Rust worker.
+Unit tests follow the existing `#[tokio::test]` style in `stream.rs`. Integration tests run on `weed mini` with the admin and the Rust worker.
 
-| # | Tầng | Kịch bản | Kết quả mong đợi |
+| # | Layer | Scenario | Expected result |
 | --- | --- | --- | --- |
-| 1 | Core | Huỷ theo `request_id` một handler Drop có future không bao giờ xong | `WorkerAcknowledge` với `accepted = true`, `JobCompleted` với `canceled: <lý do>`, `execution_used() == 0` |
-| 2 | Core | Huỷ theo `job_id` | Như test 1 |
-| 3 | Core | Huỷ một `target_id` không tồn tại | `accepted = false`, kèm `"cancel target not found"` |
-| 4 | Core | Giới hạn 1 chỗ, gửi job thứ hai khi job đầu đang chạy | Job thứ hai nhận ngay `JobCompleted` với `"executor is at capacity"`, handler của nó không chạy, `running_work` chỉ có job đầu |
-| 5 | Core | Gọi `send_progress` rồi đọc heartbeat | `running_work` có `work_id = job_id` cùng tiến độ và stage. Số mục liệt kê không vượt `execution_slots_used` ở bất kỳ thời điểm nào |
-| 6 | Core | Stream đóng khi execution đang chạy | Token của execution bị huỷ. Chỗ được trả |
-| 7 | Core | Handler Cooperative chờ một `await` dài, huỷ token, rồi handler trả `Ok` | Future không bị drop. Báo thành công, không báo `canceled` |
-| 8 | Core | Handler Cooperative trả lỗi sau khi token đã bị huỷ | Báo `canceled: <lý do>` |
-| 9 | Core | Handler Cooperative trả lỗi gắn `OutcomeUnknown` sau khi token đã bị huỷ | Báo `commit outcome unknown`, không báo `canceled`. Metric có `result="unknown"` |
-| 10 | Core | Gửi `CancelRequest` liền ngay sau `ExecuteJobRequest` trên cùng stream | `accepted = true`. Handler không chạy, hoặc bị huỷ ngay |
-| 11 | Core | Huỷ hai lần cùng `target_id`. Riêng: hai attempt cùng `job_id`, attempt cũ thoát trước | Lần huỷ thứ hai trả `"cancel target not found"` hoặc `accepted` tuỳ mục còn trong registry, không panic. Huỷ theo `job_id` sau khi attempt cũ thoát vẫn tìm thấy attempt mới |
-| 12 | Core | `CancelRequest` với `target_id` rỗng khi đang có detection chạy | `accepted = false`, `"cancel target is required"`. Detection không bị huỷ |
-| 13 | Core | Huỷ một detection đang chạy, và một detection đang chờ chỗ | `DetectionComplete { success: false }`, chỗ của detection được trả, metric có `result="canceled"` |
-| 14 | Core | Stream đóng khi execution còn đang chạy và không dừng ngay (giả lập k-means), worker kết nối lại | Heartbeat trên stream mới vẫn liệt kê execution đó, `execution_slots_used` khớp số mục cho tới khi nó dừng |
-| 15 | Core | Handler Drop gửi `JobCompleted { success: true }`, rồi bị huỷ khi đang ở một `await` phía sau | Chỉ có đúng một `JobCompleted`, với `success = true` |
-| 16 | Core | `Shutdown` khi một execution đang chạy | `WorkerAcknowledge("shutdown acknowledged")`, token bị huỷ, worker chờ tối đa `grace_period_seconds` rồi thoát |
-| 17 | Lance | `Shutdown` khi một task `Upload::finish` tách rời còn đang chờ filer | Worker chỉ thoát sau khi task đó xong (chunk thuộc entry, hoặc bị bỏ), trong giới hạn `grace_period_seconds` |
-| 18 | Core | `Shutdown` với `grace_period_seconds = -5`, execution cuối cùng kết thúc sau 1 giây | Worker chờ theo mặc định 10 giây, và thoát ngay khi registry rỗng (khoảng 1 giây), không đợi hết hạn |
-| 19 | Core | Handler detection ở chế độ Drop gửi `DetectionComplete { success: true }`, rồi bị huỷ ở một `await` phía sau | Chỉ có đúng một `DetectionComplete`, với `success = true` |
-| 20 | Core | Stream đã đóng, handler gửi `JobCompleted { success: true }` (nhận lỗi gửi) rồi trả `Err` vì `?` | Không có tin thứ hai. Metric `job_finished` ghi `result="ok"` |
-| 21 | Lance | `build_cancellable` trên bảng nhỏ, token bị huỷ ở `stage_start("shuffle")` | Lỗi `canceled`. Version của bảng không đổi, `index_names` rỗng |
-| 22 | Lance | Token bị huỷ sau `stage_complete("merge_partitions")`, trước commit | Lỗi `canceled`. Version của bảng không đổi, `index_names` rỗng |
-| 23 | Lance | `CommitBuilder::execute` trả lỗi sau khi manifest đã ghi (giả lập), token đã bị huỷ | Handler đối soát, thấy đúng `uuid` trong `load_indices`, gửi `JobCompleted { success: true }` rồi trả `Ok`. Chỉ có một `JobCompleted` |
-| 24 | Lance | Như test 23, nhưng bước đối soát cũng lỗi (giả lập) | Handler trả lỗi gắn `OutcomeUnknown`. Job báo `commit outcome unknown`, không báo `canceled` |
-| 25 | Lance | Bảng đã có `vector_idx` (đường `replace = true`), commit trả lỗi không mang dấu `CreateOutcomeUncertain`, manifest không được ghi | Đối soát không thấy `uuid` mới, job báo lỗi chứ không báo thành công |
-| 26 | Lance | Như test 25, nhưng lỗi tạo manifest là không chắc chắn (filer không trả lời) | Dấu `CreateOutcomeUncertain` vẫn thấy được sau `CommitBuilder::execute`. Job báo `commit outcome unknown`, không báo lỗi thường hay `canceled` |
-| 27 | Lance | Đường `replace = true`, token bị huỷ trong lúc `load_indices` | Lỗi `canceled`, không commit. Version của bảng không đổi |
-| 28 | Lance | Build bằng `build_cancellable` và bằng `create_index` trên cùng bảng, kể cả khi có một commit khác chen vào | Hai bảng có cùng index. Đường mới xử lý xung đột như `CreateIndexBuilder::execute`. Transaction có `job_id` |
-| 29 | Lance | Build trên runtime 2 thread, bảng đủ lớn để `train_ivf` kéo dài | Tiến độ trong dải 10–40 đến admin trong lúc k-means chạy. Heartbeat vẫn đều |
-| 30 | Lance | Stream đóng trong lúc build còn chạy trên thread blocking (giả lập k-means dài) | `send_progress` lỗi nhưng handler không trả về cho tới khi build xong. Chỗ execution vẫn bị giữ và heartbeat trên stream mới vẫn liệt kê build đó |
-| 31 | Lance | Retrain một index `Cosine` trên bảng mà cột không có metadata `distance_metric` | Index sau retrain vẫn là `Cosine` |
-| 32 | Lance | Đường retrain: commit trả lỗi sau khi manifest đã ghi (giả lập) | Đối soát thấy `uuid`, job báo thành công với `retrained = true` và `unindexed_rows_after` tính trên bảng mới mở |
-| 33 | Lance | Bảng bị drop trong lúc build, commit nhận lỗi `DropGuard` | Job báo lỗi gốc (hoặc `canceled` nếu token đã bị huỷ), không báo `commit outcome unknown` |
-| 34 | Lance | Huỷ `lance_optimize_indices` khi đang ở nhánh `optimize_indices` (không retrain) | Job dừng ở điểm `await` kế tiếp và báo `canceled` |
-| 35 | Lance | Huỷ purge khi đang `compact_files`. Riêng: huỷ khi đang `cleanup_old_versions` | Trường hợp đầu báo `canceled`, `PURGE_REBUILT_KEY` chưa được ghi, lần sau chạy lại rebuild. Trường hợp sau: cleanup chạy tới hết |
-| 36 | Lance | Drop `Upload::finish` khi `create` còn chờ, rồi filer từ chối | Task tách rời vẫn chạy và bỏ các chunk, không còn chunk mồ côi |
-| 37 | Lance | Như test 36, nhưng filer tạo entry | Entry tồn tại, các chunk được giữ |
-| 38 | Lance | Ánh xạ stage sang phần trăm | Không giảm theo thời gian, nằm trong khoảng 0–100. `train_ivf` bị chặn trên khi số vòng cộng dồn vượt `max_iters` |
-| 39 | E2E | Bảng khoảng 200.000 vector, `execution_timeout_seconds` đặt thấp (ví dụ 30 giây) | Admin hiện `canceled`. Worker ghi log huỷ và trả chỗ. Bảng không có index. Detection sau đó build lại thành công |
-| 40 | E2E | `POST /api/plugin/jobs/{jobId}/expire` trong lúc đang `shuffle` | Admin hiện `failed`, không phải `canceled`: endpoint expire ghi lần chạy là `failed` rồi mới gửi cancel (`plugin_monitor_test.go`, test của `ExpireJob`). Phần còn lại như test 39, với độ trễ huỷ không quá một batch |
-| 41 | E2E | Hai worker, expire một job đang build (sau phase 2) | Không có đề xuất mới cho cùng bảng chừng nào worker cũ còn liệt kê job |
+| 1 | Core | Cancel by `request_id` a Drop handler whose future never completes | `WorkerAcknowledge` with `accepted = true`, `JobCompleted` with `canceled: <reason>`, `execution_used() == 0` |
+| 2 | Core | Cancel by `job_id` | As test 1 |
+| 3 | Core | Cancel a `target_id` that does not exist | `accepted = false`, with `"cancel target not found"` |
+| 4 | Core | Limit of 1 slot, send a second job while the first is running | The second job immediately gets `JobCompleted` with `"executor is at capacity"`, its handler does not run, `running_work` holds only the first job |
+| 5 | Core | Call `send_progress`, then read the heartbeat | `running_work` has `work_id = job_id` with the progress and stage. The number of listed entries never exceeds `execution_slots_used` at any time |
+| 6 | Core | The stream closes while an execution is running | The execution's token is cancelled. The slot is freed |
+| 7 | Core | A Cooperative handler waits on a long `await`, the token is cancelled, then the handler returns `Ok` | The future is not dropped. Success is reported, not `canceled` |
+| 8 | Core | A Cooperative handler returns an error after the token is cancelled | `canceled: <reason>` is reported |
+| 9 | Core | A Cooperative handler returns an error marked `OutcomeUnknown` after the token is cancelled | `commit outcome unknown` is reported, not `canceled`. The metric has `result="unknown"` |
+| 10 | Core | Send `CancelRequest` right after `ExecuteJobRequest` on the same stream | `accepted = true`. The handler does not run, or is cancelled at once |
+| 11 | Core | Cancel the same `target_id` twice. Separately: two attempts with the same `job_id`, the old attempt exits first | The second cancel returns `"cancel target not found"` or `accepted` depending on what is left in the registry, with no panic. Cancelling by `job_id` after the old attempt exits still finds the new attempt |
+| 12 | Core | `CancelRequest` with an empty `target_id` while a detection is running | `accepted = false`, `"cancel target is required"`. The detection is not cancelled |
+| 13 | Core | Cancel a running detection, and a detection waiting for a slot | `DetectionComplete { success: false }`, the detection slot is freed, the metric has `result="canceled"` |
+| 14 | Core | The stream closes while an execution is still running and does not stop at once (simulated k-means), and the worker reconnects | The heartbeat on the new stream still lists that execution, and `execution_slots_used` matches the number of entries until it stops |
+| 15 | Core | A Drop handler sends `JobCompleted { success: true }`, then is cancelled at a later `await` | Exactly one `JobCompleted`, with `success = true` |
+| 16 | Core | `Shutdown` while an execution is running | `WorkerAcknowledge("shutdown acknowledged")`, the token is cancelled, the worker waits at most `grace_period_seconds` and then exits |
+| 17 | Lance | `Shutdown` while a detached `Upload::finish` task is still waiting on the filer | The worker exits only after that task finishes (chunks belong to an entry, or are discarded), within `grace_period_seconds` |
+| 18 | Core | `Shutdown` with `grace_period_seconds = -5`, the last execution ends after 1 second | The worker uses the 10-second default, and exits as soon as the registry is empty (about 1 second), without waiting for the deadline |
+| 19 | Core | A Drop-mode detection handler sends `DetectionComplete { success: true }`, then is cancelled at a later `await` | Exactly one `DetectionComplete`, with `success = true` |
+| 20 | Core | The stream has closed, the handler sends `JobCompleted { success: true }` (gets a send error) then returns `Err` via `?` | No second message. The `job_finished` metric records `result="ok"` |
+| 21 | Lance | `build_cancellable` on a small table, the token is cancelled at `stage_start("shuffle")` | A `canceled` error. The table version is unchanged, `index_names` is empty |
+| 22 | Lance | The token is cancelled after `stage_complete("merge_partitions")`, before the commit | A `canceled` error. The table version is unchanged, `index_names` is empty |
+| 23 | Lance | `CommitBuilder::execute` returns an error after the manifest was written (simulated), the token is cancelled | The handler reconciles, finds the exact `uuid` in `load_indices`, sends `JobCompleted { success: true }` and returns `Ok`. Only one `JobCompleted` |
+| 24 | Lance | As test 23, but reconciliation also fails (simulated) | The handler returns an error marked `OutcomeUnknown`. The job reports `commit outcome unknown`, not `canceled` |
+| 25 | Lance | The table already has `vector_idx` (the `replace = true` path), the commit returns an error without the `CreateOutcomeUncertain` mark, the manifest was not written | Reconciliation does not find the new `uuid`; the job reports an error, not success |
+| 26 | Lance | As test 25, but the manifest create is uncertain (the filer did not answer) | The `CreateOutcomeUncertain` mark is still visible after `CommitBuilder::execute`. The job reports `commit outcome unknown`, not a plain error or `canceled` |
+| 27 | Lance | The `replace = true` path, the token is cancelled during `load_indices` | A `canceled` error, no commit. The table version is unchanged |
+| 28 | Lance | Build with `build_cancellable` and with `create_index` on the same table, including when another commit slips in | Both tables have the same index. The new path handles conflicts like `CreateIndexBuilder::execute`. The transaction carries `job_id` |
+| 29 | Lance | Build on a 2-thread runtime, with a table large enough that `train_ivf` takes a while | Progress in the 10–40 range reaches the admin while k-means runs. Heartbeats stay regular |
+| 30 | Lance | The stream closes while the build is still running on the blocking thread (simulated long k-means) | `send_progress` fails but the handler does not return until the build finishes. The execution slot stays held and the heartbeat on the new stream still lists the build |
+| 31 | Lance | Retrain a `Cosine` index on a table whose column has no `distance_metric` metadata | The index is still `Cosine` after the retrain |
+| 32 | Lance | Retrain path: the commit returns an error after the manifest was written (simulated) | Reconciliation finds the `uuid`; the job reports success with `retrained = true` and `unindexed_rows_after` computed on the reopened table |
+| 33 | Lance | The table is dropped during the build, the commit gets a `DropGuard` error | The job reports the original error (or `canceled` if the token was cancelled), not `commit outcome unknown` |
+| 34 | Lance | Cancel `lance_optimize_indices` while in an `optimize_indices` branch (no retrain) | The job stops at the next `await` and reports `canceled` |
+| 35 | Lance | Cancel a purge during `compact_files`. Separately: cancel during `cleanup_old_versions` | The first case reports `canceled`, `PURGE_REBUILT_KEY` is not written, and the next run redoes the rebuild. The second case: the cleanup runs to the end |
+| 36 | Lance | Drop `Upload::finish` while `create` is still pending, then the filer refuses | The detached task still runs and discards the chunks; no orphaned chunks remain |
+| 37 | Lance | As test 36, but the filer creates the entry | The entry exists and the chunks are kept |
+| 38 | Lance | Mapping stages to percentages | Never decreases over time, stays within 0–100. `train_ivf` is capped when the accumulated iterations exceed `max_iters` |
+| 39 | E2E | A table of about 200,000 vectors, `execution_timeout_seconds` set low (for example 30 seconds) | The admin shows `canceled`. The worker logs the cancel and frees the slot. The table has no index. A later detection rebuilds it successfully |
+| 40 | E2E | `POST /api/plugin/jobs/{jobId}/expire` during `shuffle` | The admin shows `failed`, not `canceled`: the expire endpoint records the run as `failed` before sending the cancel (`plugin_monitor_test.go`, the `ExpireJob` test). The rest is as test 39, with a cancel delay of at most one batch |
+| 41 | E2E | Two workers, expire a job that is building (after phase 2) | No new proposal for the same table for as long as the old worker still lists the job |
 
-Nên đo thêm thời gian của từng stage trên bảng 50.000 và 1.000.000 dòng. Số liệu này dùng để chỉnh các dải phần trăm, và để biết độ trễ huỷ thực tế khi đang ở bước `train_ivf`.
+The time of each stage should also be measured on tables of 50,000 and 1,000,000 rows. These numbers are used to tune the percent ranges, and to know the real cancel delay during `train_ivf`.
 
-## Rủi ro và câu hỏi mở
+## Risks and open questions
 
-Rủi ro:
+Risks:
 
-- **Bước k-means không huỷ được.** Với 4096 partition, mẫu train khoảng 1 triệu vector × tối đa 50 vòng, nên độ trễ huỷ có thể lên tới vài phút. Muốn khắc phục thì cần sửa upstream Lance: hoặc kiểm một cờ huỷ trong vòng lặp k-means, hoặc chuyển tiếp lỗi của `stage_progress("train_ivf")` ra ngoài.
-- **Build dừng chậm vẫn giữ một thread blocking.** Sau khi huỷ, build còn chạy trên thread blocking tới điểm dừng kế tiếp (lâu nhất là hết k-means), và vẫn giữ chỗ execution trong lúc đó. Khi worker thoát, `shutdown_timeout` bỏ thread đó lại sau 10 giây thay vì chờ vô hạn. Việc k-means chặn worker thread của Tokio đã được xử lý ở bước 1a (`worker_threads >= 2`) và 1b (build chạy trên thread blocking).
-- **Task do Lance tự sinh vẫn chạy sau khi dừng.** Chúng tiếp tục dùng CPU và IO một lúc, và có thể ghi thêm file thừa.
-- **Drop lộ ra các đường phục hồi ít được thử.** Các job Lance khác có những chuỗi nhiều bước, ví dụ `metadata_index` với cột được thêm nhưng chưa đối soát (`recovery_floor`). Cần rà soát ở bước 1a, và chuyển sang Cooperative những job không chịu được drop.
-- **Chunk mồ côi vẫn có thể còn**, khi kết quả tạo entry không chắc chắn hoặc khi process chết giữa `Upload::finish`. Đây là hiện trạng, không phải hệ quả của việc huỷ. Các chunk này không thuộc entry nào nên cleanup của bảng không thấy được.
+- **The k-means step cannot be cancelled.** With 4096 partitions, the training sample is about 1 million vectors × up to 50 iterations, so the cancel delay can reach several minutes. Fixing this needs an upstream Lance change: either check a cancel flag inside the k-means loop, or propagate errors from `stage_progress("train_ivf")`.
+- **A slow-to-stop build still holds a blocking thread.** After a cancel, the build keeps running on the blocking thread until the next stop point (at worst, the end of k-means), and keeps holding the execution slot meanwhile. When the worker exits, `shutdown_timeout` abandons that thread after 10 seconds instead of waiting forever. K-means blocking a Tokio worker thread is already handled in step 1a (`worker_threads >= 2`) and 1b (the build runs on a blocking thread).
+- **Tasks Lance spawns itself keep running after the stop.** They keep using CPU and IO for a while, and may write more leftover files.
+- **Dropping exposes rarely exercised recovery paths.** Other Lance jobs have multi-step sequences, for example `metadata_index` with a column added but not yet reconciled (`recovery_floor`). They need review in step 1a, and jobs that cannot tolerate a drop move to Cooperative.
+- **Orphaned chunks can still remain**, when the outcome of creating an entry is uncertain or when the process dies in the middle of `Upload::finish`. This is the current state, not a consequence of cancelling. These chunks belong to no entry, so the table's cleanup cannot see them.
 
-Câu hỏi đã chốt sau review:
+Questions settled after review:
 
-- [x] **Không chờ ân hạn khi stream đóng.** Job vẫn bị huỷ theo stream, giống Go worker. Cách này khớp với `orphanedExecutionMisses = 2` của admin, và không bắt admin phải nhận `JobCompleted` trên một stream khác với stream đã giao job. Thiết kế IVF_PQ ở PR #49 hiện ghi rằng stream rớt không huỷ build. Hai tài liệu cần thống nhất: khi tài liệu này được chấp nhận, PR #49 sửa lại ý đó.
-- [x] **Không xoá `_indices/<uuid>/` ngay khi huỷ.** Điều kiện "version mới nhất không tham chiếu tới nó" không đủ an toàn: một version cũ còn giữ lại có thể vẫn tham chiếu, và task mà Lance tự sinh có thể còn ghi muộn. Việc dọn file vẫn giao cho `lance_cleanup_versions`, như PR #49.
-- [x] **Tách build và commit ngay ở phase 1.** Xem mục Vì sao tách build và commit.
-- [x] **Đường retrain của `lance_optimize_indices` làm cùng bước 1b.** Nó dùng chung `vector_index.rs` và cùng giới hạn 3600 giây.
+- [x] **No grace period when a stream closes.** Jobs are still cancelled with their stream, as in the Go worker. This matches the admin's `orphanedExecutionMisses = 2`, and does not require the admin to accept a `JobCompleted` on a stream other than the one that assigned the job. The IVF_PQ design in PR #49 currently states that a dropped stream does not cancel the build. The two documents need to agree: once this document is accepted, PR #49 updates that point.
+- [x] **Do not delete `_indices/<uuid>/` immediately on cancel.** The condition "the latest version does not reference it" is not safe enough: an older retained version may still reference it, and tasks Lance spawned itself may still write late. File cleanup stays with `lance_cleanup_versions`, as in PR #49.
+- [x] **Split build and commit already in phase 1.** See Why split build and commit.
+- [x] **The retrain path of `lance_optimize_indices` is done in step 1b.** It shares `vector_index.rs` and the same 3600-second limit.
 
-Câu hỏi mở:
+Open questions:
 
-- [ ] Có làm phase 2 (sửa dedupe ở admin) ngay cùng đợt, hay chờ đo được mức lãng phí thực tế sau phase 1?
+- [ ] Should phase 2 (the admin dedupe change) ship in the same round, or wait until the real waste after phase 1 has been measured?
