@@ -352,5 +352,7 @@
  "weed/s3api/mount_write/": 5,
  "weed/s3api/s3_sse/": 5,
  "weed/s3api/s3_sse_aliases.go": 5,
- "weed/pb/filer_pb/recursive_listing.go": 12
+ "weed/pb/filer_pb/recursive_listing.go": 12,
+ "weed/s3api/iceberg/endpoints.go": 8,
+ "weed/s3api/s3api_object_handlers_copy_dir_marker.go": 4
 }
