@@ -173,6 +173,15 @@ NAME_COLLISIONS = {
      'weed/worker/tasks/iceberg/table_append_writer.go', '.flush()'),  # flush := func
     ('weed/worker/tasks/iceberg/row_lineage.go', 'copyFileRows()',
      'weed/worker/tasks/iceberg/row_ingest.go', '.write()'),       # parameter write
+    # found at 197e3fb8 the same way
+    ('weed/s3api/s3_sse/decrypt.go', 'decryptSSEChunks()',
+     'weed/s3api/request_body.go', '.wrap()'),                     # parameter wrap
+    ('weed/s3api/s3_sse/reader_at.go', '.cachedKey()',
+     'weed/s3api/request_body.go', '.load()'),                     # parameter load
+    ('weed/s3api/s3tables/handler_table.go', '.deleteTable()',
+     'weed/s3api/s3tables/catalog_mutation.go', '.release()'),     # release := func
+    ('weed/s3api/s3tables/rowchannel/mutate.go', '.mutateGroup()',
+     'weed/s3api/s3notification/publisher.go', '.stop()'),         # stop := context.AfterFunc
 }
 # Types defined outside the graphed files. graphify pins such a type to the
 # first input file that mentions it, so a reference to it would point at a file

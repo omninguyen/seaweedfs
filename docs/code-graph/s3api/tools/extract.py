@@ -12,7 +12,10 @@ REPO = Path('/home/user/seaweedfs')
 S3 = REPO / 'weed/s3api'
 NEIGH = ['s3err','s3_constants','policy_engine','s3lifecycle','lifecycle_xml','s3bucket','cors','s3lifecycle/scheduler','s3_objectlock','policy','s3notification',
          # S3 Tables row ingestion's own packages (#13698): one node each
-         's3tables/rowchannel','s3tables/rowingest']
+         's3tables/rowchannel','s3tables/rowingest',
+         # the SSE code moved out of weed/s3api and the wire format of the mount's
+         # SSE-S3 writes (#14097, #13942): one node each
+         's3_sse','mount_write']
 # Satellite packages graphed file by file (the S3 Tables catalog, lane 20, and
 # lanes 8-10). s3tables/s3tablestest is test support and stays out: only the
 # package's top-level files are globbed.
@@ -32,6 +35,7 @@ FILER_SERVER_GLOBS = [(REPO / 'weed/server', 'filer_grpc_*.go')]
 EXCLUDE = {'weed/s3api/kms_azure.go', 'weed/s3api/policy_engine/examples.go',
            # test-support hooks other packages' tests call; not production paths
            'weed/filer/filer_notify_read_testing.go', 'weed/filer/meta_aggregator_testing.go',
+           'weed/filer/filer_hardlink_testing.go', 'weed/s3api/s3_sse/testing_hooks.go',
            # exported wrappers the test/s3tables integration tests call
            'weed/worker/tasks/iceberg/testing_api.go'}
 def ok(p):

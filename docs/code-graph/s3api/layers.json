@@ -61,11 +61,8 @@
  "weed/s3api/s3_objectlock/": 5,
  "weed/s3api/s3_sse_c.go": 5,
  "weed/s3api/s3_sse_kms.go": 5,
- "weed/s3api/s3_sse_kms_utils.go": 5,
  "weed/s3api/s3_sse_metadata.go": 5,
  "weed/s3api/s3_sse_s3.go": 5,
- "weed/s3api/s3_sse_utils.go": 5,
- "weed/s3api/s3_validation_utils.go": 5,
  "weed/s3api/s3api_acl_helper.go": 2,
  "weed/s3api/s3api_acp.go": 2,
  "weed/s3api/s3api_auth.go": 2,
@@ -346,5 +343,14 @@
  "weed/server/filer_grpc_server_lock_write.go": 13,
  "weed/worker/tasks/iceberg/row_ingest.go": 11,
  "weed/worker/tasks/iceberg/row_ingest_handler.go": 11,
- "weed/worker/tasks/iceberg/table_append_writer.go": 11
+ "weed/worker/tasks/iceberg/table_append_writer.go": 11,
+ "weed/s3api/s3api_object_metadata_update.go": 6,
+ "weed/pb/filer_pb/filer_capabilities.go": 12,
+ "weed/filer/log_file_reader.go": 17,
+ "weed/s3api/s3api_mount_ranges.go": 6,
+ "weed/s3api/s3api_mount_sse_s3_write.go": 4,
+ "weed/s3api/mount_write/": 5,
+ "weed/s3api/s3_sse/": 5,
+ "weed/s3api/s3_sse_aliases.go": 5,
+ "weed/pb/filer_pb/recursive_listing.go": 12
 }
