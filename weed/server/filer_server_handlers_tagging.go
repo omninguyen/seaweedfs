@@ -1,6 +1,7 @@
 package weed_server
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/seaweedfs/seaweedfs/weed/glog"
 	"github.com/seaweedfs/seaweedfs/weed/storage/needle"
 	"github.com/seaweedfs/seaweedfs/weed/util"
+	"github.com/seaweedfs/seaweedfs/weed/util/constants"
 )
 
 // add or replace one file Seaweed- prefixed attributes
@@ -21,6 +23,8 @@ func (fs *FilerServer) PutTaggingHandler(w http.ResponseWriter, r *http.Request)
 		path = path[:len(path)-1]
 	}
 
+	unlock, _ := fs.lockEntryWrite("PutTagging", util.FullPath(path))
+	defer unlock()
 	existingEntry, err := fs.filer.FindEntry(ctx, util.FullPath(path))
 	if err != nil {
 		writeJsonError(w, r, http.StatusNotFound, err)
@@ -28,6 +32,10 @@ func (fs *FilerServer) PutTaggingHandler(w http.ResponseWriter, r *http.Request)
 	}
 	if existingEntry == nil {
 		writeJsonError(w, r, http.StatusNotFound, err)
+		return
+	}
+	if fs.filer.FilerConf.WormEnforced(path, existingEntry.WORMEnforcedAtTsNs) {
+		writeJsonError(w, r, http.StatusForbidden, errors.New(constants.ErrMsgOperationNotPermitted))
 		return
 	}
 
@@ -64,6 +72,8 @@ func (fs *FilerServer) DeleteTaggingHandler(w http.ResponseWriter, r *http.Reque
 		path = path[:len(path)-1]
 	}
 
+	unlock, _ := fs.lockEntryWrite("DeleteTagging", util.FullPath(path))
+	defer unlock()
 	existingEntry, err := fs.filer.FindEntry(ctx, util.FullPath(path))
 	if err != nil {
 		writeJsonError(w, r, http.StatusNotFound, err)
@@ -71,6 +81,10 @@ func (fs *FilerServer) DeleteTaggingHandler(w http.ResponseWriter, r *http.Reque
 	}
 	if existingEntry == nil {
 		writeJsonError(w, r, http.StatusNotFound, err)
+		return
+	}
+	if fs.filer.FilerConf.WormEnforced(path, existingEntry.WORMEnforcedAtTsNs) {
+		writeJsonError(w, r, http.StatusForbidden, errors.New(constants.ErrMsgOperationNotPermitted))
 		return
 	}
 

@@ -32,8 +32,9 @@ Contents:
 8. [Isolation: one I/O share per process](#8-isolation-one-io-share-per-process)
 9. [Monitoring](#9-monitoring)
 10. [Typed errors and what to do](#10-typed-errors-and-what-to-do)
-11. [Known limitations](#11-known-limitations)
-12. [Remove everything](#12-remove-everything)
+11. [Waits an operator meets](#11-waits-an-operator-meets)
+12. [Known limitations](#12-known-limitations)
+13. [Remove everything](#13-remove-everything)
 
 Appendix A. [Build from source](#appendix-a-build-from-source)
 
@@ -104,7 +105,14 @@ systemd and root access.
    address is then `127.0.0.1:18888`.
 
 3. **A disk for the volume's local data.** Each volume keeps its WAL and local copy under
-   `/var/lib/sw-block-volume/<volume>`. That is on the root disk by default; `--durable-root` moves it. To size the
+   `/var/lib/sw-block-volume/<volume>`, its durable root. That is on the root disk by default. Put it on
+   low-latency local storage (NVMe or equivalent): keep the path, and mount that disk there or above it. The shipped
+   unit uses `ProtectSystem=strict` and grants persistent volume storage under its own `StateDirectory`; changing
+   `--durable-root` alone does not grant write access to another disk. Mount the disk before you create the volume:
+   a disk mounted over an existing root hides the local data already there. Guest flush latency depends on
+   the durable root's sync latency when writes need syncing. Snapshots and cuts that sync the store can also take
+   longer on slower storage. See
+   [where to put the durable root](standalone-deployment.md#durable-root-storage). To size the
    host, see [size a host](operator-guide.md#size-a-host). If that directory is on its own mount, order each volume
    unit after it: `sudo systemctl edit sw-blockvolume@<volume>` and add `[Unit]` `RequiresMountsFor=<durable-root>`.
    This orders the unit after the mount; it is not a check that the data filesystem is mounted. A workspace-chunk
@@ -156,6 +164,28 @@ Configure SeaweedFS for it, using your `--chunk-path` (default `/swblock/chunks`
 Evidence level: measured for the filer, on SeaweedFS 4.56 with the default filer store. A power loss of the filer host
 right after a HEAD update rolled the volume's HEAD back in 10 of 10 cuts without the fsync rule, and lost the
 snapshots confirmed in that span. With the rule, HEAD held in 10 of 10. The chunk-upload part is from the code.
+
+### SeaweedFS gRPC TLS
+
+When SeaweedFS's gRPC has TLS on (`[grpc]` in its `security.toml`), each SeaweedFS server with a
+`[grpc.<component>]` certificate requires a client certificate signed by `grpc.ca`. Give sw-block one, with its key
+and that CA, all three or none. These are SeaweedFS's CA and a certificate it signed, not the files of sw-block's own
+mutual TLS toward blockmaster (`--master-tls-*`, `SW_BLOCK_TLS_*`):
+- `blockmaster` and `blockvolume`: `--chunk-tls-cert`, `--chunk-tls-key` and `--chunk-ca`, loaded at start. With the
+  units they go in `SWB_MASTER_EXTRA_ARGS`, and in a volume's `SWB_VOLUME_EXTRA_ARGS`.
+- `sw-block volume start`: the same three flags, as absolute paths without spaces, quotes or backslashes, which it
+  writes to the volume's `SWB_VOLUME_EXTRA_ARGS`. `volume restore` and its `--abort` use the source's.
+- The commands that read the store directly (`sw-block ops chunk ...`): the same three flags, by default
+  `SW_BLOCK_CHUNK_TLS_CERT`, `SW_BLOCK_CHUNK_TLS_KEY` and `SW_BLOCK_CHUNK_TLS_CA`. `sw-block shell` with `-filer`
+  (its checks and `log.collect`) reads only the variables. `sudo` drops them unless told to keep them.
+
+Put the files where the service user can read them, outside `/home` and `/root` (the units set `ProtectHome`). A
+server that admits clients by name (`allowed_commonNames`, `allowed_wildcard_domain`) must admit the certificate's
+CN. Like SeaweedFS's own gRPC clients by default, sw-block verifies the servers' certificate chain against the CA but
+not the names in it, since it dials the masters at the addresses the filer reports: any server certificate the CA
+signed is accepted. It has no counterpart of `verify_server_host` or `allowed_server_commonNames`. The CA file is read
+at start (a changed CA takes a restart); the certificate and key are read at each new connection. The volume servers
+stay on plain HTTP; sw-block does not support HTTPS volume servers (`[https.volume]`).
 
 ### SeaweedFS signing keys
 
@@ -283,19 +313,23 @@ retains the earlier isolation guidance.
 
 1. **Get the repository at the release tag, then the binaries.** The repository holds the units in `deploy/`. The
    binaries are `blockmaster`, `blockvolume` and `sw-block`, all three from the same release. `TAG` is the release,
-   for example `v1.1.1`. Download the release tarball and check it:
+   for example `v1.1.4`. Download the release tarball and check it:
 
    ```sh
-   TAG=v1.1.1
-   git clone --depth 1 --branch $TAG https://github.com/seaweedfs/seaweed-block && cd seaweed-block   # git's detached-HEAD note here is expected
-   curl -fsSLO https://github.com/seaweedfs/seaweed-block/releases/download/$TAG/sw-block-$TAG-linux-amd64.tar.gz
-   curl -fsSLO https://github.com/seaweedfs/seaweed-block/releases/download/$TAG/SHA256SUMS
+   TAG=v1.1.4
+   git clone --depth 1 --branch seaweed-block/$TAG https://github.com/seaweedfs/seaweedfs && cd seaweedfs/seaweed-block   # git's detached-HEAD note here is expected
+   curl -fsSLO https://github.com/seaweedfs/seaweedfs/releases/download/seaweed-block/$TAG/sw-block-$TAG-linux-amd64.tar.gz
+   curl -fsSLO https://github.com/seaweedfs/seaweedfs/releases/download/seaweed-block/$TAG/SHA256SUMS
    sha256sum -c --ignore-missing SHA256SUMS     # sw-block-<TAG>-linux-amd64.tar.gz: OK
    tar -xzf sw-block-$TAG-linux-amd64.tar.gz
 
    ./blockvolume --version      # revision=<commit>
    git rev-parse HEAD           # the same commit
    ```
+
+   Releases from v1.1.2 are in the SeaweedFS repository (tag `seaweed-block/<TAG>`), as above. v1.1.1 and earlier
+   are in `https://github.com/seaweedfs/seaweed-block`: clone it with `--branch $TAG` and download from its
+   `releases/download/$TAG/`.
 
    From v1.1.1 the archive is flat (`blockmaster`, `blockvolume` and `sw-block` at its top) and `SHA256SUMS` lists
    only the archive. The binaries themselves are checked by `--version`: each must print the tag's commit, as
@@ -349,14 +383,15 @@ API](operator-guide.md#authenticate-the-control-api)). The examples here run on 
 (viewer, operator, admin, node) when `--tls-cert`, `--tls-key`, `--tls-client-ca`, `--role-file` and `--audit-log`
 are all set. The audit log records volume create and delete, failback, workspace binding registration, placement, move and
 revoke, format finalize and host retirement before they run, and refuses such a call when it cannot record it; other
-calls by people are recorded after they run, as far as the log allows. Without these flags blockmaster accepts only loopback connections. Nothing else is encrypted, and only
+calls by people are recorded after they run, as far as the log allows. Without these flags blockmaster accepts only loopback connections. Nothing else is encrypted except SeaweedFS's gRPC when it has TLS on, and only
 the iSCSI target authenticates its clients:
 - the volume host's status and chunk control HTTP endpoints have no authentication and listen on loopback unless
   `--allow-external-status-bind` is set, which a volume host that authenticates to blockmaster (`--master-tls-cert`)
   refuses;
 - the replication channel between replicas (replicated volumes, preview) has no authentication;
-- the connection to the SeaweedFS filer and volume servers has no authentication of its own: anyone who can reach
-  the filer can read or change any volume's metadata and chunks, which are stored unencrypted;
+- sw-block reaches the SeaweedFS filer and masters over gRPC, with mutual TLS only when SeaweedFS's gRPC has TLS on
+  ([SeaweedFS gRPC TLS](#seaweedfs-grpc-tls)), and the volume servers over plain HTTP: anyone who can reach SeaweedFS
+  past its own checks can read or change any volume's metadata and chunks, which are stored unencrypted;
 - the NVMe/TCP target has no authentication and listens on loopback unless `--allow-external-nvme-bind` is set;
 - the iSCSI target listens off loopback only with `--allow-external-iscsi-bind`, which requires CHAP
   (`--iscsi-chap-username`, `--iscsi-chap-secret`) for normal sessions; discovery sessions are not authenticated, so
@@ -522,20 +557,50 @@ until `sudo systemctl restart sw-blockmaster`.
    Running it again with the same flags answers `unchanged`. Different flags are refused
    (`exists with other settings ... pass --replace`).
 
-3. **Attach the guest.** For NVMe/TCP, use the command the start printed:
+3. **Attach the guest**, only when this volume has no session or connection yet (the later steps act on every
+   device of its NQN or IQN). For NVMe/TCP, in bash, with the command the start printed:
 
-   ```sh
-   sudo nvme connect -t tcp -a 127.0.0.1 -s 4420 -n nqn.2026-05.io.seaweedfs:v1 --ctrl-loss-tmo=180 --reconnect-delay=2
-   lsblk -o NAME,SIZE,MODEL                  # the new 4G device, model "SeaweedFS V3 BlockVol"
+   ```bash
+   NQN=nqn.2026-05.io.seaweedfs:v1
+   ok=1
+   { [ -d /sys/class/nvme-subsystem ] && [ -x /sys/class/nvme-subsystem ] && subs=$(ls -A /sys/class/nvme-subsystem); } || { echo "STOP: the NVMe subsystem list cannot be searched or read"; ok=0; }
+   for s in $subs; do   # names from the listing above; every subsystem record must be readable
+     case "$s" in nvme-subsys*) ;; *) continue ;; esac
+     read -r n < "/sys/class/nvme-subsystem/$s/subsysnqn" || { echo "STOP: $s cannot be read"; ok=0; continue; }
+     [ "$n" != "$NQN" ] || { echo "STOP: $NQN is already connected"; ok=0; }
+   done
+   [ "$ok" = 1 ] && sudo nvme connect -t tcp -a 127.0.0.1 -s 4420 -n "$NQN" --ctrl-loss-tmo=180 --reconnect-delay=2 &&
+     echo connected
    ```
 
-   For iSCSI:
+   Continue only after it prints `connected`. Every Seaweed Block disk has the model `SeaweedFS V3 BlockVol`, so
+   find this volume's device by its NQN, not by size, model or order: use the namespace loop of the
+   [Kubernetes alpha manual](operations-v1.md#csi-node-records) (CSI Node Records, step 2) with `nqn.2026-05.io.seaweedfs:v1`.
+   It must print exactly one device and no `STOP`; otherwise stop here. Set `DEV` to the device it printed (for
+   example `DEV=/dev/nvme1n1`); section 4's retry check reads it.
 
-   ```sh
-   sudo iscsiadm -m discovery -t sendtargets -p 127.0.0.1:3260
-   sudo iscsiadm -m node -T iqn.2026-12.io.seaweedfs:v1 -p 127.0.0.1:3260 --login
-   lsblk -o NAME,SIZE,VENDOR,MODEL           # the new 4G sd device, vendor "SeaweedF", model "BlockVol"
+   For iSCSI, in bash (`iscsiadm -m session` exits 21 when there is no session):
+
+   ```bash
+   IQN=iqn.2026-12.io.seaweedfs:v1
+   S=$(sudo iscsiadm -m session 2>&1); rc=$?
+   if [ "$rc" = 21 ] || { [ "$rc" = 0 ] && printf '%s\n' "$S" | awk -v t="$IQN" 'NF < 4 {bad=1} $4 == t {f=1} END {exit (bad ? 2 : f ? 1 : 0)}'; }; then
+     sudo iscsiadm -m discovery -t sendtargets -p 127.0.0.1:3260 &&
+       sudo iscsiadm -m node -T "$IQN" -p 127.0.0.1:3260 --login && echo 'logged in'
+   else
+     echo "STOP: $IQN already has a session, or the session list cannot be read or parsed: $S"
+   fi
    ```
+
+   Continue only after it prints `logged in`. The device is the one named by this IQN, portal and LUN, even when it
+   is the only disk the login added; vendor, size or order do not identify it:
+
+   ```bash
+   P="/dev/disk/by-path/ip-127.0.0.1:3260-iscsi-$IQN-lun-0"
+   [ -L "$P" ] && DEV=$(readlink -f -- "$P") && [ -b "$DEV" ] && echo "$DEV"   # for example /dev/sdc
+   ```
+
+   If it prints nothing, stop here.
 
    - **iscsid and the initiator name.** `iscsid` starts on first use, and it creates `/etc/iscsi/initiatorname.iscsi`
      then. You don't need to enable or configure either.
@@ -546,11 +611,11 @@ until `sudo systemctl restart sw-blockmaster`.
      For iSCSI, run `ls -l /dev/disk/by-path/ | grep <iqn>` (for example `...:3261-iscsi-iqn...:v2-lun-0 -> ../../sdc`).
      For NVMe/TCP, run `sudo nvme list-subsys`, which shows each NQN with its controller.
 
-4. **Make a filesystem and mount it.** Run `mkfs` only the first time: it erases the volume.
+4. **Make a filesystem and mount it.** Run `mkfs` only the first time, and only on the device step 3 found: it
+   erases the volume. Mount only after it succeeded:
 
    ```sh
-   sudo mkfs.xfs /dev/<device>               # or mkfs.ext4
-   sudo mkdir -p /mnt/v1 && sudo mount /dev/<device> /mnt/v1
+   sudo mkfs.xfs /dev/<device> && sudo mkdir -p /mnt/v1 && sudo mount /dev/<device> /mnt/v1   # or mkfs.ext4
    ```
 
 Sizes and start time:
@@ -574,19 +639,75 @@ Sizes and start time:
 
 ## 4. Stop a volume
 
-```sh
-# NVMe/TCP guest
-sudo umount /mnt/v1
-sudo nvme disconnect -n nqn.2026-05.io.seaweedfs:v1
-sudo /usr/local/bin/sw-block volume stop v1
+Stop the workload using `/mnt/v1` first. Each line runs the next command only when the one before it succeeded:
+
+```bash
+# NVMe/TCP guest, in bash; nvme disconnect can exit 0 without removing a controller, so the stop
+# runs only when the NQN is no longer connected afterwards
+NQN=nqn.2026-05.io.seaweedfs:v1
+nqn_left() {   # prints yes or no; fails when a subsystem record cannot be read
+  local s n subs left=no
+  { [ -d /sys/class/nvme-subsystem ] && [ -x /sys/class/nvme-subsystem ] && subs=$(ls -A /sys/class/nvme-subsystem); } || { echo "STOP: the NVMe subsystem list cannot be searched or read" >&2; return 1; }
+  for s in $subs; do   # names from the listing above; every subsystem record must be readable
+    case "$s" in nvme-subsys*) ;; *) continue ;; esac
+    read -r n < "/sys/class/nvme-subsystem/$s/subsysnqn" || { echo "STOP: $s cannot be read" >&2; return 1; }
+    [ "$n" != "$NQN" ] || left=yes
+  done
+  echo "$left"
+}
+nqn_gone() {   # succeeds only when a successful read shows the NQN gone
+  local L
+  L=$(nqn_left) || return 1
+  [ "$L" = no ] || { echo "NOT DETACHED: $NQN is still connected" >&2; return 1; }
+}
+sudo umount /mnt/v1 && sudo nvme disconnect -n "$NQN" && nqn_gone &&
+  sudo /usr/local/bin/sw-block volume stop v1
 ```
 
 ```sh
 # iSCSI guest
-sudo umount /mnt/v1
-sudo iscsiadm -m node -T iqn.2026-12.io.seaweedfs:v1 -p 127.0.0.1:3260 --logout
-sudo /usr/local/bin/sw-block volume stop v1
+sudo umount /mnt/v1 && sudo iscsiadm -m node -T iqn.2026-12.io.seaweedfs:v1 -p 127.0.0.1:3260 --logout &&
+  sudo /usr/local/bin/sw-block volume stop v1
 ```
+
+If `umount` fails, read its error (often a process still using the filesystem) and resolve the cause before
+rerunning the line. If a later command fails, do not rerun the whole line.
+
+If the disconnect or logout failed (for NVMe, also when it printed `NOT DETACHED`: a successful read shows the NQN
+still connected), the attachment is unconfirmed. Identify the device again with section 3's device step (never a
+value left from another volume); it must print exactly one device and no `STOP`, otherwise stop and report
+(below). Before retrying, check that nothing is mounted from the disk: with `DEV` set in this shell by that step,
+this prints `nothing mounted` only when the mount
+table was read and shows neither `/mnt/v1` nor the device, under any path, and the disk has no partitions and no
+holders (such as a device-mapper layer). Retry only after it prints
+`nothing mounted`; on any other output, stop:
+
+```bash
+N=${DEV#/dev/} && m=$(cat "/sys/block/$N/dev") && H=/sys/block/$N/holders && [ -d "$H" ] && [ -x "$H" ] &&
+  H=$(ls -A "$H") && [ -z "$H" ] &&
+  E=$(ls -A "/sys/block/$N") && printf '%s\n' "$E" | awk -v n="$N" 'index($0, n) == 1 {f=1} END {exit (f ? 1 : 0)}' &&
+  MI=$(cat /proc/self/mountinfo) &&
+  printf '%s\n' "$MI" | awk -v m="$m" '$5 == "/mnt/v1" || $3 == m {f=1} END {exit (f ? 1 : 0)}' && echo 'nothing mounted'
+```
+
+Then fix the cause and run only the disconnect or logout, then the stop (for NVMe, in the same shell:
+`sudo nvme disconnect -n "$NQN" && nqn_gone && sudo /usr/local/bin/sw-block volume stop v1`).
+If the disconnect succeeded but `nqn_left` then stopped (a subsystem record could not be read), the device may be
+gone: do not run the mount check. Resolve the read error and run only
+`nqn_gone && sudo /usr/local/bin/sw-block volume stop v1`. If it prints `NOT DETACHED`, the disconnect did not
+finish: handle it as a failed disconnect, from identifying the device again.
+
+If only `volume stop` failed (the line runs it only after the unmount and the disconnect or logout succeeded), the
+device may already be gone, so this check does not apply. Do not reattach the volume to check it. Read the stop's
+error (for example a guest still connected from another host, exit 2 below), resolve it and run only the
+`volume stop` again.
+
+**Any state these steps do not cover** (a check that cannot read what it needs, or a controller left without its
+namespace): stop, leave the guest and the volume as they are, save the status and logs, and report it. Do not force
+a disconnect or a stop.
+
+Never disconnect or log out a guest whose filesystem is still mounted. The stop counts only the guests connected when it runs, so a guest
+disconnected with its filesystem still mounted is not counted.
 
 While a guest is connected, the stop refuses with exit 2 (`guests: 1 guest connection(s) ... disconnect them
 first`). Otherwise it:
@@ -762,15 +883,62 @@ A deleted name is never created again. To delete the restored volume `v2`:
      from status, and `ops workspace show` no longer knowing the name): the committed reservation stays after
      retirement, and the delete's `"state":"deleted"` answer comes before it.
 
+   **Before step 4, if the volume was restored from a snapshot:** check that its source snapshot no longer lists it,
+   and release it if it does (section 11, "After deleting a restored volume"). Once blockmaster retires the volume
+   after step 4, nothing can release it, and the source snapshot stays undeletable.
+
 4. **Remove the volume from the cluster spec** (edit it as root, as in section 2), restart blockmaster, and remove the
-   settings file on the host that runs the volume now. On a host the volume moved away from (appendix B step 3), the
-   file is already gone. If it was the last volume, leave the `volumes:` key with no entries (`volumes: []`):
+   settings file on the host that runs the volume now. On a host the volume moved away from (appendix B step 7), the
+   file is already gone. If it was the last volume, leave the `volumes:` key with no entries (`volumes: []`).
+
+   First, on that host, remove the volume's local data. The delete removes the volume from SeaweedFS only: its
+   holder's directory `<durable root>/v2-<id8>` stays on the host, about the volume's size. Remove exactly the
+   directory the delete's answer names (`"volume":"v2-<id8>"`), and only while the unit is not running. Set
+   `expected_mount` to the mount point configured for the durable filesystem at setup (section 0, step 3). Use `/`
+   only if you configured the volume to use the root filesystem (the default of section 0, step 3, and
+   [not the recommended place](standalone-deployment.md#durable-root-storage)).
 
    ```sh
-   sudo rm /etc/sw-block/volumes/v2.env
+   expected_mount='<configured mount point>'
+   state=$(systemctl is-active sw-blockvolume@v2)
+   case "$state" in
+     inactive|failed)
+       root=$(sudo systemd-run --quiet --wait --pipe --collect --uid=sw-block --gid=sw-block \
+         --property=EnvironmentFile=/etc/sw-block/volumes/v2.env /usr/bin/printenv SWB_DURABLE_ROOT) &&
+       test -n "$root" && root=$(sudo realpath -e -- "$root") && sudo test -d "$root" &&
+       case "$root" in *[[:space:]\\]*) false ;; esac &&   # mount targets are compared as plain text
+       mounted_at=$(sudo findmnt --noheadings --list --output TARGET --target "$root") &&
+       test "$mounted_at" = "$expected_mount" &&
+       dir="${root%/}/v2-<id8>" &&   # a root of / gives /v2-<id8>, not //v2-<id8>
+       mounts=$(sudo findmnt --noheadings --list --output TARGET) &&
+       printf '%s\n' "$mounts" | awk -v d="$dir" '$0 == d || index($0, d "/") == 1 {f=1} END {exit (f ? 1 : 0)}' &&
+       {
+         if sudo test -d "$dir" && sudo test ! -L "$dir"; then
+           test "$(sudo findmnt --noheadings --list --output TARGET --target "$dir")" = "$expected_mount" &&
+           sudo rm -rf --one-file-system -- "$dir"
+         else
+           sudo test ! -e "$dir" && sudo test ! -L "$dir"
+         fi
+       } && sudo rm /etc/sw-block/volumes/v2.env ||
+       echo "cleanup incomplete: check the expected mount, the data directory and /etc/sw-block/volumes/v2.env" ;;
+     *) echo "unit is $state: nothing removed" ;;
+   esac
    ```
 
-5. **(v1.1.0 only) Remove the leftover list pages** (section 11). From v1.1.1 the delete removes them itself. On
+   The transient unit reads `SWB_DURABLE_ROOT` with the same `EnvironmentFile` quoting rules as the holder. The
+   snippet resolves the durable root to its canonical path (a root with whitespace or a backslash is refused, since
+   mount targets are compared as text), checks that the root and the directory itself are on the expected mount, and
+   that nothing is mounted at or under the directory (`rm --one-file-system` does not skip a mount at the directory
+   it is given), before removing anything. Each check passes only on a successful positive answer: if the mount list
+   cannot be read or a check fails to run, it removes nothing. If the filesystem is
+   missing, mount it and rerun. If removing the settings file fails after the directory is gone, fix the cause and
+   rerun. With the expected filesystem mounted, the snippet skips the absent directory and retries the settings file.
+
+   Never remove a directory the answer did not name: another volume's directory beside it is live data.
+   `ops workspace show` answers `volume is being deleted` for `v2` until blockmaster retires the volume (step 3;
+   never in v1.1.0); that does not stop this removal.
+
+5. **(v1.1.0 only) Remove the leftover list pages** (section 12). From v1.1.1 the delete removes them itself. On
    v1.1.0 this step is needed only if a snapshot of the volume was deleted; otherwise there is nothing to remove,
    and the command answers the same way (HTTP 204). The `v2-<id8>`
    value is the directory from the delete's answer:
@@ -959,17 +1127,21 @@ writing the v1.0 format until you finalize. Until then you can go back.
    (`--workspace-max-clock-skew`, 20 s by default), so about 50 s with defaults. Run the same command again after
    that.
 
-The finalize is **one-way**. Afterwards, old binaries refuse the new format:
+The finalize is **one-way**. Afterwards, never start a v1.0.x binary in the cluster, including to roll back: roll
+back only to v1.1.x. Old binaries refuse the new format, except in one case:
 
 - **A v1.0.x blockmaster** on the store restarts in a loop, with `corrupt record: envelope version 2 unsupported` and
   `json: cannot unmarshal number into Go value of type master.attestedStores`.
 - **A v1.0.x holder with its local store** exits 1 on every start, with `storage: invalid superblock: neither
   descriptor slot is valid (... reserved byte 306 is nonzero ...)`.
-- **A v1.0.x holder without a local store** gets no volume and exits 75 (`assignment_timeout`).
+- **A v1.0.x holder without a local store** gets no volume and exits 75 (`assignment_timeout`), except when it
+  replaces the holder of a volume on the same server: then blockmaster can grant or renew it that volume's lease on
+  the previous process's report, although it cannot read the finalized format, and this can happen again after its
+  first heartbeat. This is the case the rule above prevents.
 - **Cluster status** shows `binary_too_old` for either holder (section 9).
 
-None of this means damage: do not rebuild anything. Install v1.1 again. A holder that restarted in a loop has hit its
-unit's start limit, so clear it before you restart:
+The refusals above do not mean damage: do not rebuild anything. Install v1.1 again. A holder that restarted in a
+loop has hit its unit's start limit, so clear it before you restart:
 
 ```sh
 sudo systemctl reset-failed sw-blockvolume@<volume>
@@ -983,7 +1155,7 @@ but the shipped units set no I/O limit. Setting a property enables the `io` cont
 the disk that holds each process's data. Read the disk from the mount, and never copy a device name:
 
 ```sh
-VDISK=$(findmnt -no SOURCE -T /var/lib/sw-block-volume)   # or your --durable-root
+VDISK=$(findmnt -no SOURCE -T /var/lib/sw-block-volume/v1)   # v1's own durable root (its --durable-root)
 MDISK=$(findmnt -no SOURCE -T /var/lib/sw-block-master)
 WDISK=$(findmnt -no SOURCE -T /data/weed)
 sudo systemctl set-property sw-blockvolume@v1 "IOWriteBandwidthMax=$VDISK 400M"
@@ -1090,7 +1262,7 @@ Volume status (`/status?volume=<id>`, heartbeats, cluster status):
 | `recovery_stalled` | No recovery step completed for a whole startup window. | Look for disk starvation (section 8). The volume serves no I/O and continues once the disk serves it. |
 | `binary_too_old` | The holder's binary reads an older format than the cluster's, so it gets no assignment. | Upgrade that host to v1.1 (section 7). |
 | `wal_corrupt` | The local WAL failed an integrity check. | Do not delete the store. Collect logs and status, and report it. |
-| `io_error` | A local I/O error latched the store. | Check the disk. Restart the volume once the disk is healthy. |
+| `io_error` | While starting, the volume could not open or recover its local store: a path or permission error, or a disk error. The process stays up and serves no I/O; its log names the error. | Correct any path or permission problem. Restart the unit during the same host boot only if you can establish that the failure came before any store I/O, that this store has had no write or sync failure during this boot, and that no such failure from an earlier boot is unresolved. A log line that names a path does not show that, and neither does a kernel log without errors. If all of that holds, restart it, for example `sudo systemctl restart sw-blockvolume@v1.service` for volume `v1` (a start does nothing while the process is up). Otherwise do not restart the volume: follow [after a local write or sync error](#after-a-local-write-or-sync-error). |
 | `missing_local_root` (exit 78, v1.1.3; before, 75 `assignment_timeout`) | HEAD names this holder at its own epoch, but its local root is empty: a wrong or unmounted data directory, or lost data. | Check the mount and the data directory, then start the unit again. Only if the data is gone, run the forced move: it records the lost range. |
 | `store_format_newer`, `head_newer_version` (exit 78) | A later version wrote the store or HEAD. | Run the later version. The unit does not restart after a final exit. |
 | `head_fenced` (exit 78) | The volume's HEAD is no longer the one this process published: another process took the volume over, or the filer lost acknowledged HEAD updates (for example, its host lost power without the fsync rule). | Check that no other process serves the volume, then restart it. After a filer loss, the restart publishes its local data again if HEAD still names this process's claim. Snapshots confirmed after the filer's last durable point may be gone, and later generation numbers repeat earlier ones, so take a new snapshot and do not compare by generation across the restart. If the restart is refused with "local root is from an earlier claim", the directory may still hold acknowledged writes that the volume lacks, for example after a forced move, or after the filer host lost power or crashed and rolled back past this host's claim. Whatever the cause, keep the directory, moved aside under a new name, and report it. Delete it only after you have confirmed that it holds no acknowledged writes that the volume lacks; verifying the volume alone does not show that. |
@@ -1173,7 +1345,161 @@ Exit codes differ per command, and each command's `--help` states them. Most com
 - **75** transient (retry);
 - **78** final (do not retry).
 
-## 11. Known limitations
+### After a local write or sync error
+
+A write or sync of the volume's local store can fail while the volume runs or while it starts. Warning signs include
+write errors on the volume's disk in the kernel log, guest I/O errors on the volume, and `io_error` in the volume
+status. A write or sync failure while serving may occur without an `io_error` status: that reason is set only when a
+start fails.
+
+**Do not restart the volume during the same host boot**, even if the disk looks healthy again. A failed metadata
+update may still look current in the host cache. If the store is reopened during the same host boot, recovery can
+trust that update and overwrite the last confirmed copy. A host crash during that recovery can leave only an older
+valid metadata record or no valid record at all. We found this scenario in a model. In a test with an injected sync
+error and constructed crash images, recovery selected older metadata and both previously synced blocks were intact.
+We have not reproduced the failure sequence with a real device error and host crash.
+
+**If the volume may have reopened in the same host boot as the error, or you are unsure, stop here,** even if the
+host later crashed or rebooted. Do not restart the host or volume to retry. Stop application I/O, prevent automatic
+restart of the volume, keep it out of service, save the logs, and report the error and the restart history first.
+
+Otherwise:
+
+1. Stop application I/O.
+2. Prevent automatic restart of the volume. A service, pod or container restart can reopen the store during the same
+   host boot.
+3. Save the logs, and investigate the storage fault. Keep the volume out of service until the fault is resolved.
+4. As a precaution, restart the host before reopening the volume (a full reboot; resuming from suspend does not
+   count). Then verify the data before returning the volume to service.
+
+## 11. Waits an operator meets
+
+These waits and limits in v1.1.x look like a failure but are not. None of them loses data. Each entry says what you
+see and what to do.
+
+### Before a volume delete: the lease horizon
+
+`ops chunk volume-delete` waits until the volume's last lease can no longer be live: its expiry plus
+`--workspace-max-clock-skew` (default `20s`). With default flags that is at most about 65 seconds after the holder
+stopped.
+
+**What you see:** the delete answers `not_admitted` with `live until <T>`, and deletes nothing. The `retryable` field
+says which case applies:
+
+- `retryable: false`, exit 1, `stop the volume first`: blockmaster did not admit the delete, and nothing was
+  persisted. If the holder still serves, stop it first (section 6, steps 1 and 2). If you already stopped it with a
+  signal, this is the same wait: keep it stopped.
+- `retryable: true`, exit 75: the delete is admitted, and its final lease barrier has not passed yet.
+
+**What you do:** keep the holder stopped, and disable its unit so it cannot restart: a restarted holder renews the
+lease and moves `<T>` later. Do not start or move the volume while you wait. At or after `<T>`, run the same command
+with the same `--request-id`, and repeat it until it answers `"state":"deleted"`. The full procedure, including a
+holder stopped by a signal, is in [volume lifecycle](volume-lifecycle.md).
+
+### After a holder restart: cleaning waits for the first cut
+
+When a holder restarts with changes it had not published yet (after a crash, or a stop by a signal), its first
+cleaning pass waits for the volume's first cut attempt, or one `--chunk-maintenance-interval` (default 1 h),
+whichever comes first. Until then the space of deleted snapshots is not reclaimed. With the default
+`--chunk-capture-interval 0` no cut runs on its own, so that is one interval after every such restart.
+
+**What you see:** a snapshot delete completes, but its space is not reclaimed. The holder logs
+`durable: maintenance volume=<volume>: waiting for first cut attempt (startup interval remaining <duration>)`. A
+second snapshot delete on the same volume answers `layout_busy` until that pass (section 10).
+
+**What you do:** while the holder logs that line, run a cut on the volume, for example
+`sw-block ops chunk cut --volume v1 --status-addr 127.0.0.1:9203`. A cut that publishes, finds nothing to publish,
+fails or aborts ends the wait, and the pending cleaning pass runs. A snapshot deleted before the restart starts no
+pass, so a cut does not reclaim its space; the next scheduled pass does, but none runs with
+`--chunk-maintenance-interval 0` (no pass at all), and a pass cleans nothing with `--chunk-maintenance-gc=false`. A
+cut that is refused (for example while the
+volume reconciles) does not end it; the pass then runs when the interval ends. Or wait for the interval.
+
+### After deleting a restored volume: its source snapshot keeps the dependent
+
+Deleting a restored volume releases it from its source snapshot only when the volume still names some of the
+source's chunks. A volume restored from an empty snapshot, or one whose every block was overwritten, names none, so
+its delete does not release it.
+
+**What you see:** the volume delete answers `"state":"deleted"`, but `ops chunk snapshot-delete` of the source
+snapshot keeps answering `snapshot_has_dependents` (exit 1). Right after the delete, `ops chunk snapshots --volume
+v1 --master 127.0.0.1:9180 --chunk-filer 127.0.0.1:18888` still lists the deleted volume as `v2-<id8>` under the
+source snapshot's `dependents`.
+
+**What you do:** check this right after the volume delete, and release the deleted volume from its source before
+you remove it from the cluster spec (section 6, step 4). From v1.1.1, after that step's restart, once its lease
+floor has passed (about 50 seconds with the default lease settings), blockmaster retires the volume and no longer
+knows its name, and the release answers `volume_not_found`:
+
+```sh
+sw-block ops chunk release --master 127.0.0.1:9180 --source v1 --target v2 --chunk-filer 127.0.0.1:18888
+```
+
+It answers `"state":"released"`. Then run the snapshot delete again with the same request id.
+
+Once blockmaster has retired the volume, no `sw-block` command can release it: `release` and `volume-delete` both
+look the name up at blockmaster. Until then (`ops workspace show --volume v2` still answers `volume is being
+deleted`) the release still works. Adding the name back to the spec does not help: blockmaster gives the new volume a
+new layout id, and `release` then acts on the new volume, not on the old dependent. The source snapshot stays
+undeletable and keeps its chunks.
+
+This step is needed until the volume delete also releases the source named in the volume's master record; once it
+does, the step is needed only with a blockmaster older than that change.
+
+### Before a restore: at most 4 restore targets per snapshot
+
+A snapshot keeps at most 4 restore targets, and all snapshots of one volume together at most 16. A target counts
+until it is released from its source.
+
+**What you see:** the next `ops chunk restore` from that snapshot answers:
+
+```text
+outcome_unknown: rpc error: code = Unavailable desc = create volume: created, store not ready; retry: layout store not ready: layout: snapshot has the most restore targets: snapshot "snapA" has 4; delete a restore target, or make it independent (release it), first; recover the same operation by its replay key or poll its existing handle; do not start another operation
+```
+
+With 16 targets across the volume's snapshots, the middle reads `the volume's snapshots have 16` instead.
+
+**What you do:** if the snapshot has 4 targets, free one from that snapshot. If the volume has 16 targets across
+its snapshots, free one from any snapshot of that volume. Then run the same restore again with the same
+`--request-id`. To free a target:
+
+- delete it (section 11, "Before a volume delete"), then release it from its source, before you remove it from the
+  cluster spec (section 6, step 4). Once blockmaster retires it (from v1.1.1), no command can release it (see
+  "After deleting a restored volume"):
+
+  ```sh
+  sw-block ops chunk release --master 127.0.0.1:9180 --source v1 --target v2 --chunk-filer 127.0.0.1:18888
+  ```
+
+  It answers `"state":"released"`.
+- or, for a target you keep, release it once it no longer names any of the source's chunks (every block it reads
+  from the source has been copied into its own chunks). Until then the release answers `target_live` and changes
+  nothing.
+
+The refused restore has already created its target in blockmaster (`created, store not ready`), but the target is
+not yet a restore target of the snapshot: it does not count toward the limit (`ops chunk snapshots` still lists the
+other 4), and `ops workspace show` for it answers `workspace: created, store not ready`. Run the same restore with
+the same `--request-id` once a target is free; it then answers with the target's directory as usual. If you no longer
+want that restore, `volume-delete` cannot remove the target (it answers `volume_not_found`: its storage was never
+created); leave it, as for a restore target you never restored into (section 6).
+
+### After a blockmaster restart: holders keep serving if it answers in time
+
+A holder renews its volume's lease with blockmaster. Between renewals it sleeps a third of the time its lease has
+left, at least 50 ms and at most 10 s, and it does the same after a renewal that failed. It stops serving (fences)
+when the lease runs out without a successful renewal: with the default settings, 20 s after the start of its last
+successful renewal. So blockmaster must serve again and answer before then. The budget, and what changes it, is
+"The restart budget" in section 2.
+
+**What you see:** while blockmaster is away, holders log failed renewals and keep serving. Once it serves again,
+each holder renews at its next wake. Until a volume's holder has renewed, `ops workspace show` reports
+blockmaster's own lease deadline for it, set when blockmaster loaded its state (that time plus the 30 s lease), not
+the deadline the holder works to.
+
+**What you do:** nothing, if blockmaster serves again within the budget. A holder that fenced exits 75 and its unit
+starts it again 5 s later (section 2).
+
+## 12. Known limitations
 
 As released in v1.1.0 ([release notes](https://github.com/seaweedfs/seaweed-block/releases/tag/v1.1.0)); the items
 marked "v1.1.0 only" are lifted in v1.1.1 ([v1.1.1 notes](releases/v1.1.1.md)):
@@ -1261,7 +1587,7 @@ In every v1.1.x:
 - **Unauthenticated chunk control endpoint.** Keep `--chunk-control-endpoint` on loopback.
 - **Cleaning is on by default.** Space returns only after the next maintenance pass and a SeaweedFS vacuum.
 
-## 12. Remove everything
+## 13. Remove everything
 
 **Only for the dedicated single-host installation this manual built**: its own `seaweedfs` unit with data in
 `/data/weed`, and blockmaster and every volume on this one host. It deletes every volume's data, blockmaster's state
@@ -1507,8 +1833,21 @@ and copy that manifest to B. Take a snapshot as in section 5 on A. Commands need
 Prepare B's certificates, override, binary and guest packages **before** moving. B must have no stale local copy
 of v1; do not copy A's WAL or settings file to B. Do not use `volume stop` between sealing and the revocation ACK.
 
-1. **On A**, check the files against the saved manifest, stop their writer, unmount `/mnt/v1` and disconnect the
-   guest with `nvme disconnect -n nqn.2026-05.io.seaweedfs:v1`. Leave the holder running.
+1. **On A**, check the files against the saved manifest and stop their writer. Then unmount and disconnect, the
+   disconnect only after the unmount succeeded:
+   in bash, with `NQN`, `nqn_left` and `nqn_gone` defined as in section 4:
+   `umount /mnt/v1 && nvme disconnect -n "$NQN" && nqn_gone && echo detached`. Continue
+   only after it prints `detached` (the disconnect can exit 0 without removing a controller). If the unmount
+   succeeded but the disconnect did not (or printed `NOT DETACHED`), the attachment is unconfirmed: identify the
+   device again with section 3's device step (exactly one device, no `STOP`; otherwise stop as below), run section
+   4's mount check with that `DEV` (it must print `nothing mounted`), fix the cause and run only
+   `nvme disconnect -n "$NQN" && nqn_gone && echo detached`. If the disconnect succeeded but
+   `nqn_left` stopped on a record it could not read, do not run the mount check: resolve the read error and run
+   only `nqn_gone && echo detached`. If it prints `NOT DETACHED`, handle it as a failed disconnect (from identifying
+   the device again).
+   In any state these steps do not cover (a check that cannot read what it needs, or a controller left without its
+   namespace), stop: leave the guest, the volume and the holder as they are, save the status and logs, and report
+   it; do not force a disconnect, and do not continue the move. Leave the holder running.
 2. **On A**, read the current replica `R` and epoch `E`, then seal. Copy the returned sealed HEAD generation `G`:
 
    ```sh
@@ -1526,12 +1865,8 @@ of v1; do not copy A's WAL or settings file to B. Do not use `volume stop` betwe
 
    Require `recorded ACK: R@E HEAD generation G`. The holder exits 0 by itself; a signal stop skips the ACK.
    Check `systemctl is-active sw-blockvolume@v1` reports inactive, then `systemctl disable sw-blockvolume@v1`
-   on A so it does not start there at boot. A's settings file and local store are no longer used; remove them so
-   they cannot start an old copy later:
-
-   ```sh
-   rm /etc/sw-block/volumes/v1.env && rm -rf /var/lib/sw-block-volume/v1
-   ```
+   on A so it does not start there at boot. Leave A's settings file and local store in place for now: step 7
+   removes them once B serves the volume.
 4. **On A**, move authority, keeping one request id for all retries:
 
    ```sh
@@ -1558,6 +1893,40 @@ of v1; do not copy A's WAL or settings file to B. Do not use `volume stop` betwe
    the new epoch and the issued `move-v1-1`. Connect NVMe using section 3's **loopback** command, discover B's
    device and mount the existing filesystem at `/mnt/v1`. **Do not run mkfs again.** Check the copied SHA-256
    manifest against the mounted files before restarting their writer. A no longer has a connected guest.
+7. **On A**, only after step 6 passed, remove A's retired copy so it cannot start an old copy later. The holder's
+   directory is the layout child `<durable root>/v1-<id8>`, where `<id8>` is the first 8 hex digits of the
+   `--layout-id` in A's settings file. Read both from that file before removing it, and remove exactly that
+   directory, with the checks of section 6, step 4: the settings must hold exactly one `--layout-id` with a full
+   32-hex-digit id, and nothing may be mounted at or under the directory. Set `expected_mount` as there:
+
+   ```sh
+   expected_mount='<configured mount point>'
+   if [ "$(systemctl is-active sw-blockvolume@v1)" = inactive ] && [ "$(systemctl is-enabled sw-blockvolume@v1)" = disabled ]; then
+     env=$(systemd-run --quiet --wait --pipe --collect --uid=sw-block --gid=sw-block \
+       --property=EnvironmentFile=/etc/sw-block/volumes/v1.env /usr/bin/printenv SWB_DURABLE_ROOT SWB_VOLUME_EXTRA_ARGS) &&
+     root=$(printf '%s\n' "$env" | sed -n 1p) &&
+     id=$(printf '%s\n' "$env" | sed -n 2p | awk '{for (i = 1; i <= NF; i++) if ($i == "--layout-id") {n++; v = $(i + 1)}}
+       END {if (n == 1 && length(v) == 32 && v !~ /[^0-9a-f]/) print v}') &&
+     test -n "$root" && test -n "$id" && root=$(realpath -e -- "$root") && test -d "$root" &&
+     case "$root" in *[[:space:]\\]*) false ;; esac &&   # mount targets are compared as plain text
+     test "$(findmnt --noheadings --list --output TARGET --target "$root")" = "$expected_mount" &&
+     dir="${root%/}/v1-$(printf %.8s "$id")" &&   # a root of / gives /v1-..., not //v1-...
+     mounts=$(findmnt --noheadings --list --output TARGET) &&
+     printf '%s\n' "$mounts" | awk -v d="$dir" '$0 == d || index($0, d "/") == 1 {f=1} END {exit (f ? 1 : 0)}' &&
+     {
+       if test -d "$dir" && test ! -L "$dir"; then
+         test "$(findmnt --noheadings --list --output TARGET --target "$dir")" = "$expected_mount" &&
+         rm -rf --one-file-system -- "$dir"
+       else test ! -e "$dir" && test ! -L "$dir"; fi
+     } && rm /etc/sw-block/volumes/v1.env && echo 'retired copy removed' ||
+     echo 'cleanup incomplete: check the expected mount, the layout id, the directory and the settings file'
+   else
+     echo 'the unit on A is not inactive and disabled: nothing removed'
+   fi
+   ```
+
+   Never remove the durable root itself or a directory beside `v1-<id8>`: another volume's directory there is live
+   data.
 
 For iSCSI, use section 4's logout on A and section 3's loopback discovery/login on B instead of NVMe disconnect
 and connect. The same seal, ACK and move sequence applies. Stop, snapshots and holder-status commands now run on B;
@@ -1565,13 +1934,13 @@ the master and filer remain on A. Keep the same volume size, replica id and chun
 
 **Teardown on two hosts**, in the root shell, with its `sw-block` commands run without `sudo` (as above):
 
-1. **On B, while blockmaster on A still runs:** unmount and disconnect the guest. Then run section 12 step 1
+1. **On B, while blockmaster on A still runs:** unmount and disconnect the guest. Then run section 13 step 1
    (`sw-block volume stop v1`), which releases the lease through blockmaster on A, and steps 2 and 3, without the
    SeaweedFS block.
-2. **On A:** skip section 12 step 1 for `v1`. The move made it B's: A's instance was revoked, its unit is inactive
+2. **On A:** skip section 13 step 1 for `v1`. The move made it B's: A's instance was revoked, its unit is inactive
    and disabled, and its settings file is gone, so `volume stop v1` would answer `settings: ... no such file or
-   directory` (exit 2). Check that no holder runs on A (section 12 step 2's check must print `nothing runs`). Then run
-   section 12 step 2, and step 3 with the SeaweedFS block.
+   directory` (exit 2). Check that no holder runs on A (section 13 step 2's check must print `nothing runs`). Then run
+   section 13 step 2, and step 3 with the SeaweedFS block.
 
-Section 12's removal also removes the per-instance TLS override (`/etc/systemd/system/sw-blockvolume@*.service.d`).
+Section 13's removal also removes the per-instance TLS override (`/etc/systemd/system/sw-blockvolume@*.service.d`).
 Remove `/etc/sw-block/tls` with `/etc/sw-block`, and keep the CA key where it is.

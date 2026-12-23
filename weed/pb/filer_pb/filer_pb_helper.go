@@ -135,13 +135,17 @@ func (entry *Entry) IsDirectoryKeyObject() bool {
 }
 
 // IsPrefixObject reports whether the directory entry also holds the object named by its
-// path without a trailing slash, which an empty object leaves no other trace of.
+// path without a trailing slash. The entry is marked, as an empty object leaves no other
+// trace; a file promoted to a directory before promotions were marked is recognized by
+// its data in chunks, which a directory never has of its own.
 func (entry *Entry) IsPrefixObject() bool {
 	if entry == nil || !entry.IsDirectory {
 		return false
 	}
-	_, marked := entry.Extended[s3_constants.SeaweedFSPrefixObject]
-	return marked
+	if _, marked := entry.Extended[s3_constants.SeaweedFSPrefixObject]; marked {
+		return true
+	}
+	return len(entry.GetChunks()) > 0
 }
 
 // MarkPrefixObject turns a file entry into the directory entry that stores it, so keys
@@ -220,6 +224,17 @@ func (c *FileChunk) GetFileIdString() string {
 	if c.Fid != nil {
 		c.FileId = c.Fid.toFileIdString()
 		return c.FileId
+	}
+	return ""
+}
+
+func (c *FileChunk) GetSourceFileIdString() string {
+	if c.SourceFileId != "" {
+		return c.SourceFileId
+	}
+	if c.SourceFid != nil {
+		c.SourceFileId = c.SourceFid.toFileIdString()
+		return c.SourceFileId
 	}
 	return ""
 }
@@ -333,18 +348,7 @@ func UpdateEntryWithResponse(ctx context.Context, client SeaweedFilerClient, req
 func LookupEntry(ctx context.Context, client SeaweedFilerClient, request *LookupDirectoryEntryRequest) (*LookupDirectoryEntryResponse, error) {
 	resp, err := client.LookupDirectoryEntry(ctx, request)
 	if err != nil {
-		if err == ErrNotFound {
-			return nil, ErrNotFound
-		}
-		// The filer converts its own miss to codes.NotFound; a raw sentinel
-		// crossing gRPC arrives as codes.Unknown carrying only its text. The
-		// same text on any other status is a failed read, not a miss.
-		if st, ok := util.ServerStatus(err); ok {
-			if st.Code() == codes.NotFound ||
-				(st.Code() == codes.Unknown && strings.Contains(st.Message(), ErrNotFound.Error())) {
-				return nil, ErrNotFound
-			}
-		} else if strings.Contains(err.Error(), ErrNotFound.Error()) {
+		if IsLookupMiss(err) {
 			return nil, ErrNotFound
 		}
 		glog.V(3).InfofCtx(ctx, "read %s/%v: %v", request.Directory, request.Name, err)
@@ -354,6 +358,21 @@ func LookupEntry(ctx context.Context, client SeaweedFilerClient, request *Lookup
 		return nil, ErrNotFound
 	}
 	return resp, nil
+}
+
+// IsLookupMiss reports whether a lookup's error is the filer's answer that
+// nothing is there. The filer converts its own miss to codes.NotFound; a raw
+// sentinel crossing gRPC arrives as codes.Unknown carrying only its text. The
+// same text on any other status is a failed read, not a miss.
+func IsLookupMiss(err error) bool {
+	if err == nil {
+		return false
+	}
+	if st, ok := util.ServerStatus(err); ok {
+		return st.Code() == codes.NotFound ||
+			st.Code() == codes.Unknown && strings.Contains(st.Message(), ErrNotFound.Error())
+	}
+	return strings.Contains(err.Error(), ErrNotFound.Error())
 }
 
 var ErrNotFound = errors.New("filer: no entry is found in filer store")
@@ -645,3 +664,7 @@ func (fp *FilerConf_PathConf) Key() interface{} {
 	key, _ := proto.Marshal(fp)
 	return string(key)
 }
+
+// PlacementOnlyKey asks AssignVolume to resolve the storage rule without
+// allocating a file ID. Older filers return a full assignment, also usable.
+const PlacementOnlyKey = "weed-placement-only"

@@ -18,6 +18,7 @@ import (
 	"github.com/seaweedfs/seaweedfs/weed/pb/s3_pb"
 	"github.com/seaweedfs/seaweedfs/weed/s3api/s3_constants"
 	"github.com/seaweedfs/seaweedfs/weed/s3api/s3err"
+	"github.com/seaweedfs/seaweedfs/weed/util"
 )
 
 type TestLimitCase struct {
@@ -645,6 +646,51 @@ func TestDeletingTheCircuitBreakerConfigResetsIt(t *testing.T) {
 	}
 }
 
+// "s3.circuitBreaker -global" enables the global config without a global
+// limit, and that is enough for the bucket limits to apply.
+func TestBucketLimitsNeedOnlyTheGlobalSwitch(t *testing.T) {
+	s3a := &S3ApiServer{cb: &CircuitBreaker{counters: make(map[string]*int64), limitations: make(map[string]int64)}}
+	entry := &filer_pb.Entry{
+		Name: s3_constants.CircuitBreakerConfigFile,
+		// As the shell writes it after "-buckets b -type Count -actions Write -values 1" and "-global".
+		Content: []byte(`{"global": {"enabled": true, "actions": {}}, "buckets": {"b": {"enabled": true, "actions": {"Write:Count": "1"}}}}`),
+	}
+	if err := s3a.onCircuitBreakerConfigChange(s3_constants.CircuitBreakerConfigDir, nil, entry); err != nil {
+		t.Fatal(err)
+	}
+
+	var h http.HandlerFunc
+	put := func(bucket string) int {
+		r := mux.SetURLVars(httptest.NewRequest(http.MethodPut, "/"+bucket+"/k", nil), map[string]string{"bucket": bucket})
+		w := httptest.NewRecorder()
+		h(w, r)
+		return w.Code
+	}
+	var nested bool
+	var toB, toOther int
+	h, _ = s3a.cb.Limit(func(w http.ResponseWriter, r *http.Request) {
+		if nested {
+			return
+		}
+		// This write holds the only slot of bucket b.
+		nested = true
+		toB, toOther = put("b"), put("other")
+	}, s3_constants.ACTION_WRITE)
+
+	if code := put("b"); code != http.StatusOK {
+		t.Fatalf("first write to b: %d", code)
+	}
+	if toB != http.StatusServiceUnavailable {
+		t.Errorf("second write to b: %d, want %d", toB, http.StatusServiceUnavailable)
+	}
+	if toOther != http.StatusOK {
+		t.Errorf("write to another bucket: %d, want %d", toOther, http.StatusOK)
+	}
+	if code := put("b"); code != http.StatusOK {
+		t.Errorf("write to b after the first one ended: %d", code)
+	}
+}
+
 // Config changes and deletes swap the limits while requests read them.
 func TestCircuitBreakerConfigChangesDuringRequests(t *testing.T) {
 	s3a := &S3ApiServer{cb: &CircuitBreaker{counters: make(map[string]*int64), limitations: make(map[string]int64)}}
@@ -668,5 +714,101 @@ func TestCircuitBreakerConfigChangesDuringRequests(t *testing.T) {
 		default:
 			h(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/b/k", nil))
 		}
+	}
+}
+
+// LimitBucketOnly charges a bucket's own limits and none of the global ones,
+// which the caller already charged through Limit without a bucket.
+func TestLimitBucketOnlyChargesOnlyTheBucket(t *testing.T) {
+	cb := newUploadLimitedCircuitBreaker(&S3ApiServerOption{})
+	cb.s3a.cb = cb
+	cb.Enabled = true
+	bucketKey := s3_constants.Concat("b", s3_constants.ACTION_READ, s3_constants.LimitTypeCount)
+	globalKey := s3_constants.Concat(s3_constants.ACTION_READ, s3_constants.LimitTypeCount)
+	cb.limitations[bucketKey] = 1
+	cb.limitations[globalKey] = 1
+	r := httptest.NewRequest(http.MethodPost, "/", nil)
+
+	release, errCode := cb.s3a.LimitBucketOnly(r, "b", s3_constants.ACTION_READ)
+	if errCode != s3err.ErrNone {
+		t.Fatalf("first charge: %v", errCode)
+	}
+	if n := atomic.LoadInt64(cb.counters[bucketKey]); n != 1 {
+		t.Fatalf("bucket counter %d, want 1", n)
+	}
+	if c := cb.counters[globalKey]; c != nil && atomic.LoadInt64(c) != 0 {
+		t.Fatalf("global counter %d, want 0", atomic.LoadInt64(c))
+	}
+	second, errCode := cb.s3a.LimitBucketOnly(r, "b", s3_constants.ACTION_READ)
+	second()
+	if errCode != s3err.ErrTooManyRequest {
+		t.Fatalf("second charge: %v, want ErrTooManyRequest", errCode)
+	}
+	release()
+	if n := atomic.LoadInt64(cb.counters[bucketKey]); n != 0 {
+		t.Fatalf("bucket counter after release %d, want 0", n)
+	}
+}
+
+// The bucket's byte limit is charged with the request's size, again without
+// the global one.
+func TestLimitBucketOnlyChargesTheBucketBytes(t *testing.T) {
+	cb := newUploadLimitedCircuitBreaker(&S3ApiServerOption{})
+	cb.s3a.cb = cb
+	cb.Enabled = true
+	bucketKey := s3_constants.Concat("b", s3_constants.ACTION_WRITE, s3_constants.LimitTypeBytes)
+	globalKey := s3_constants.Concat(s3_constants.ACTION_WRITE, s3_constants.LimitTypeBytes)
+	cb.limitations[bucketKey] = 10
+	cb.limitations[globalKey] = 10
+
+	release, errCode := cb.s3a.LimitBucketOnly(putRequest(context.Background(), 8), "b", s3_constants.ACTION_WRITE)
+	if errCode != s3err.ErrNone {
+		t.Fatalf("first charge: %v", errCode)
+	}
+	if n := atomic.LoadInt64(cb.counters[bucketKey]); n != 8 {
+		t.Fatalf("bucket bytes %d, want 8", n)
+	}
+	if c := cb.counters[globalKey]; c != nil && atomic.LoadInt64(c) != 0 {
+		t.Fatalf("global bytes %d, want 0", atomic.LoadInt64(c))
+	}
+	second, errCode := cb.s3a.LimitBucketOnly(putRequest(context.Background(), 8), "b", s3_constants.ACTION_WRITE)
+	second()
+	if errCode != s3err.ErrRequestBytesExceed {
+		t.Fatalf("second charge: %v, want ErrRequestBytesExceed", errCode)
+	}
+	release()
+	if n := atomic.LoadInt64(cb.counters[bucketKey]); n != 0 {
+		t.Fatalf("bucket bytes after release %d, want 0", n)
+	}
+}
+
+// The handler sees the charge, so the chunked upload holds no more chunk
+// buffers than the budget counts for it; with no byte budget it keeps all of
+// them.
+func TestLimitUploadSlotHandsTheChargeToTheUpload(t *testing.T) {
+	const chunk = 4 << 20
+	for _, tc := range []struct {
+		name          string
+		option        *S3ApiServerOption
+		contentLength int64
+		want          int
+	}{
+		{"unknown length under a budget", &S3ApiServerOption{ConcurrentUploadLimit: 1 << 30, MaxMB: 4}, -1, 1},
+		{"three chunks under a budget", &S3ApiServerOption{ConcurrentUploadLimit: 1 << 30, MaxMB: 4}, 3 * chunk, 3},
+		{"only a file count limit", &S3ApiServerOption{ConcurrentFileUploadLimit: 8, MaxMB: 4}, -1, util.MaxChunkBuffers},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cb := newUploadLimitedCircuitBreaker(tc.option)
+			req := putRequest(context.Background(), 1)
+			req.ContentLength = tc.contentLength
+			got := -1
+			h, _ := cb.Limit(func(w http.ResponseWriter, r *http.Request) {
+				got = util.ChunkBuffers(r.Context(), chunk)
+			}, s3_constants.ACTION_WRITE)
+			h(httptest.NewRecorder(), req)
+			if got != tc.want {
+				t.Fatalf("upload may hold %d chunk buffers, want %d", got, tc.want)
+			}
+		})
 	}
 }

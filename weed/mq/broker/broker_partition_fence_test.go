@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/seaweedfs/seaweedfs/weed/cluster/lock_manager"
+	"github.com/seaweedfs/seaweedfs/weed/filer"
 	"github.com/seaweedfs/seaweedfs/weed/filer_client"
 	"github.com/seaweedfs/seaweedfs/weed/mq"
 	"github.com/seaweedfs/seaweedfs/weed/mq/pub_balancer"
@@ -328,7 +329,21 @@ func (f *fencingFiler) putLogFile(start time.Time, minOffset, maxOffset int64, f
 	return name
 }
 
+// listenGrpc listens on a free localhost port, dropping any cached gRPC
+// connection an earlier test left for that port.
+func listenGrpc(t *testing.T) net.Listener {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pb.InvalidateGrpcConnection(listener.Addr().String())
+	return listener
+}
+
 func newFencingFiler(t *testing.T) (*fencingFiler, *MessageQueueBroker) {
+	// decoded log chunks are cached by file id, which each fixture numbers anew
+	filer.ResetLogCacheForTesting()
 	f := &fencingFiler{entries: map[string]*filer_pb.Entry{}, outcome: map[string]*filer_pb.ObjectTransactionResponse{}, chunks: map[string][]byte{}}
 	f.volume = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
@@ -357,10 +372,7 @@ func newFencingFiler(t *testing.T) (*fencingFiler, *MessageQueueBroker) {
 	}))
 	t.Cleanup(f.volume.Close)
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := listenGrpc(t)
 	server := grpc.NewServer()
 	filer_pb.RegisterSeaweedFilerServer(server, f)
 	go server.Serve(listener)
@@ -369,11 +381,12 @@ func newFencingFiler(t *testing.T) (*fencingFiler, *MessageQueueBroker) {
 	flushCtx, flushCancel := context.WithCancel(context.Background())
 	t.Cleanup(flushCancel)
 	b := &MessageQueueBroker{
-		option:         &MessageQueueBrokerOption{Ip: "127.0.0.1", Port: 17777},
-		grpcDialOption: grpc.WithTransportCredentials(insecure.NewCredentials()),
-		currentFiler:   pb.NewServerAddressWithGrpcPort(listener.Addr().String(), listener.Addr().(*net.TCPAddr).Port),
-		flushCtx:       flushCtx,
-		topicCache:     map[string]*topicCacheEntry{},
+		option:            &MessageQueueBrokerOption{Ip: "127.0.0.1", Port: 17777},
+		grpcDialOption:    grpc.WithTransportCredentials(insecure.NewCredentials()),
+		currentFiler:      pb.NewServerAddressWithGrpcPort(listener.Addr().String(), listener.Addr().(*net.TCPAddr).Port),
+		flushCtx:          flushCtx,
+		topicCache:        map[string]*topicCacheEntry{},
+		localTopicManager: topic.NewLocalTopicManager(),
 	}
 	b.fca = &filer_client.FilerClientAccessor{
 		GetGrpcDialOption: b.GetGrpcDialOption,

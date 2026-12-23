@@ -3,6 +3,7 @@ package csi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -21,9 +22,18 @@ func NewDefaultNodeServerWithLookup(nodeID, iqnPrefix string, lookup PublishTarg
 }
 
 func NewDefaultNodeServerWithLookupAndEventReporter(nodeID, iqnPrefix string, lookup PublishTargetLookup, reporter EventReporter) *NodeServer {
+	return NewDefaultNodeServerWithState(nodeID, iqnPrefix, "", "", lookup, reporter)
+}
+
+// NewDefaultNodeServerWithState is the production node server: its records
+// of staged volumes are kept under stateDir, which must persist across
+// plugin restarts.
+func NewDefaultNodeServerWithState(nodeID, iqnPrefix, nqnPrefix, stateDir string, lookup PublishTargetLookup, reporter EventReporter) *NodeServer {
 	return NewNodeServer(NodeConfig{
 		NodeID:        nodeID,
 		IQNPrefix:     iqnPrefix,
+		NQNPrefix:     nqnPrefix,
+		StateDir:      stateDir,
 		ISCSIUtil:     &realISCSIUtil{},
 		NVMeUtil:      &realNVMeUtil{},
 		MountUtil:     &realMountUtil{},
@@ -272,6 +282,66 @@ func (r *realISCSIUtil) IsLoggedIn(ctx context.Context, iqn, portal string) (boo
 	return iscsiSessionContainsTarget(string(out), iqn, portal), nil
 }
 
+func (r *realISCSIUtil) SessionPortals(ctx context.Context, iqn string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "iscsiadm", "-m", "session", "-P", "1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		outStr := string(out)
+		if strings.Contains(outStr, "No active sessions") {
+			return nil, nil
+		}
+		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 21 {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("iscsiadm session: %s: %w", outStr, err)
+	}
+	return iscsiSessionPortals(string(out), iqn), nil
+}
+
+// iscsiSessionPortals parses `iscsiadm -m session -P 1` and returns one entry
+// per session (SID line) of target iqn: the session's portal (host:port) when
+// it is logged in, else "". A session whose portal or state cannot be read, and a
+// target block with no session, are kept as "", never dropped.
+func iscsiSessionPortals(out, iqn string) []string {
+	var portals []string
+	inTarget, sawSession := false, false
+	current, portal := -1, ""
+	closeTarget := func() {
+		if inTarget && !sawSession {
+			portals = append(portals, "")
+		}
+	}
+	for _, raw := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(raw)
+		switch {
+		case strings.HasPrefix(line, "Target:"):
+			closeTarget()
+			fields := strings.Fields(strings.TrimPrefix(line, "Target:"))
+			inTarget = len(fields) > 0 && fields[0] == iqn
+			sawSession, current, portal = false, -1, ""
+		case !inTarget:
+		case strings.HasPrefix(line, "Current Portal:"):
+			// Printed only when the portal changes: the sessions below it,
+			// one SID each, share it.
+			portal = strings.TrimSpace(strings.TrimPrefix(line, "Current Portal:"))
+			if k := strings.LastIndex(portal, ","); k >= 0 {
+				portal = portal[:k]
+			}
+		case strings.HasPrefix(line, "SID:"):
+			sawSession = true
+			portals = append(portals, "")
+			current = len(portals) - 1
+		case strings.HasPrefix(line, "iSCSI Session State:"):
+			state := strings.TrimSpace(strings.TrimPrefix(line, "iSCSI Session State:"))
+			if current >= 0 && portal != "" && state == "LOGGED_IN" {
+				portals[current] = portal
+			}
+		}
+	}
+	closeTarget()
+	return portals
+}
+
 func iscsiSessionContainsTarget(out, iqn, portal string) bool {
 	for _, line := range strings.Split(out, "\n") {
 		if !strings.Contains(line, iqn) {
@@ -304,7 +374,19 @@ func (r *realISCSIUtil) RescanDevice(ctx context.Context, iqn string) error {
 	return nil
 }
 
-type realNVMeUtil struct{}
+// realNVMeUtil reads the kernel's NVMe state under sysRoot ("/sys" when empty).
+// loadCore loads the nvme_core kernel module ("modprobe nvme_core" when nil).
+type realNVMeUtil struct {
+	sysRoot  string
+	loadCore func(ctx context.Context) error
+}
+
+func (r *realNVMeUtil) sys() string {
+	if r.sysRoot == "" {
+		return "/sys"
+	}
+	return r.sysRoot
+}
 
 func (r *realNVMeUtil) Connect(ctx context.Context, transport FrontendTransport, addr, nqn string) error {
 	transport = normalizeFrontendTransport(ProtocolNVMe, transport)
@@ -383,26 +465,155 @@ func (r *realNVMeUtil) ListPaths(ctx context.Context, nqn string) ([]NVMeConnect
 	return nvmeSubsystemPaths(doc, nqn), nil
 }
 
+// nvmeDeviceNotUniqueError refuses a volume whose NVMe device on this node is
+// not exactly one block device (INV-CSI-NVME-DEVICE-UNIQUE-001). With native
+// NVMe multipath off, each path to a subsystem is its own block device of the
+// same namespace: staging one would leave the others as unmounted aliases of
+// a mounted disk, with no failover between them.
+type nvmeDeviceNotUniqueError struct {
+	nqn   string
+	what  string // what there is more than one of
+	names []string
+}
+
+func (e *nvmeDeviceNotUniqueError) Error() string {
+	return fmt.Sprintf("NQN %s has %d %s on this node (%s); a volume's NVMe device must be exactly one block device: enable native NVMe multipath (nvme_core.multipath=Y) or connect a single path",
+		e.nqn, len(e.names), e.what, strings.Join(e.names, ", "))
+}
+
+// NativeMultipath reads nvme_core's multipath parameter. The parameter exists
+// in sysfs only once the nvme_core module is loaded: on a node where nothing
+// has loaded it yet, a missing parameter says nothing about the mode, so the
+// module is loaded first. A module that cannot be loaded leaves the mode
+// unknown (an error, with the reason). With the module loaded, a missing
+// parameter counts as off (nvmeNativeMultipath).
+func (r *realNVMeUtil) NativeMultipath(ctx context.Context) (bool, error) {
+	core := filepath.Join(r.sys(), "module", "nvme_core")
+	if _, err := os.Stat(core); errors.Is(err, os.ErrNotExist) {
+		load := r.loadCore
+		if load == nil {
+			load = modprobeNVMeCore
+		}
+		if err := load(ctx); err != nil {
+			return false, fmt.Errorf("the nvme_core kernel module is not loaded and could not be loaded: %w", err)
+		}
+		if _, err := os.Stat(core); err != nil {
+			return false, fmt.Errorf("the nvme_core kernel module is not loaded (%s is missing after the load)", core)
+		}
+	} else if err != nil {
+		return false, fmt.Errorf("the nvme_core kernel module's state cannot be read: %w", err)
+	}
+	return nvmeNativeMultipath(r.sys()), nil
+}
+
+// modprobeNVMeCore loads the nvme_core kernel module; loading a loaded module
+// changes nothing.
+func modprobeNVMeCore(ctx context.Context) error {
+	out, err := exec.CommandContext(ctx, "modprobe", "nvme_core").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("modprobe nvme_core: %s: %w", strings.TrimSpace(string(out)), err)
+	}
+	return nil
+}
+
+// GetDeviceByNQN waits for the one block device of the subsystem nqn. It
+// refuses at once, with nvmeDeviceNotUniqueError, when the kernel shows more
+// than one; what it cannot read yet it reads again until its bound.
 func (r *realNVMeUtil) GetDeviceByNQN(ctx context.Context, nqn string) (string, error) {
 	deadline := time.After(30 * time.Second)
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
+	var unread error
 	for {
 		select {
 		case <-ctx.Done():
+			if unread != nil {
+				return "", fmt.Errorf("%w: %v", ctx.Err(), unread)
+			}
 			return "", ctx.Err()
 		case <-deadline:
+			if unread != nil {
+				return "", fmt.Errorf("timeout waiting for NVMe namespace for NQN %s: %v", nqn, unread)
+			}
 			return "", fmt.Errorf("timeout waiting for NVMe namespace for NQN %s", nqn)
 		case <-ticker.C:
-			devices, err := nvmeNamespaceDevices(nqn)
-			if err != nil {
+			device, err := uniqueNVMeDevice(r.sys(), nqn)
+			var notUnique *nvmeDeviceNotUniqueError
+			if errors.As(err, &notUnique) {
+				return "", err
+			}
+			if unread = err; err != nil {
 				continue
 			}
-			if len(devices) > 0 {
-				return devices[0], nil
+			if device != "" {
+				return device, nil
 			}
 		}
 	}
+}
+
+// uniqueNVMeDevice reads the one block device of the subsystem nqn from
+// sysfs: "" when none has appeared. More than one device is refused. So are
+// several controllers (paths) of the subsystem without native NVMe multipath,
+// whatever devices show yet: the second path's namespace may not have
+// appeared. Anything it cannot read is an error, never "no device". That is
+// a cost for the whole node: one NVMe namespace or controller whose
+// subsystem cannot be read keeps every NVMe stage waiting until its bound.
+func uniqueNVMeDevice(sysRoot, nqn string) (string, error) {
+	controllers, err := nvmeControllers(sysRoot, nqn)
+	if err != nil {
+		return "", err
+	}
+	if len(controllers) > 1 && !nvmeNativeMultipath(sysRoot) {
+		return "", &nvmeDeviceNotUniqueError{nqn: nqn, what: "controllers (paths) without native NVMe multipath", names: controllers}
+	}
+	devices, err := nvmeNamespaceDevices(sysRoot, nqn)
+	if err != nil {
+		return "", err
+	}
+	switch len(devices) {
+	case 0:
+		return "", nil
+	case 1:
+		return devices[0], nil
+	}
+	return "", &nvmeDeviceNotUniqueError{nqn: nqn, what: "block devices", names: devices}
+}
+
+// nvmeNativeMultipath reports whether the kernel's native NVMe multipath is
+// on. A parameter that is missing, unreadable or not "Y" counts as off, so
+// the refusals that rest on it say "off or not available". This is a known
+// refusal: a kernel that has native multipath and does not expose the
+// parameter is treated as one without it (fail-safe; no such kernel's sysfs
+// layout has been measured).
+func nvmeNativeMultipath(sysRoot string) bool {
+	raw, err := os.ReadFile(filepath.Join(sysRoot, "module", "nvme_core", "parameters", "multipath"))
+	return err == nil && strings.TrimSpace(string(raw)) == "Y"
+}
+
+// nvmeControllers lists the controllers (paths) of the subsystem nqn:
+// class/nvme/nvmeX whose subsysnqn is nqn.
+func nvmeControllers(sysRoot, nqn string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(sysRoot, "class", "nvme"))
+	if err != nil {
+		return nil, err
+	}
+	ctrlPattern := regexp.MustCompile(`^nvme[0-9]+$`)
+	var controllers []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if !ctrlPattern.MatchString(name) {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(sysRoot, "class", "nvme", name, "subsysnqn"))
+		if err != nil {
+			return nil, fmt.Errorf("nvme controller %s: its subsystem cannot be read: %w", name, err)
+		}
+		if strings.TrimSpace(string(raw)) == nqn {
+			controllers = append(controllers, name)
+		}
+	}
+	return controllers, nil
 }
 
 func splitHostPort(addr string) (string, string, error) {
@@ -487,15 +698,16 @@ func nvmeSubsystemPaths(doc any, nqn string) []NVMeConnectedPath {
 			if fields["traddr"] != "" && fields["trsvcid"] != "" {
 				addr = fields["traddr"] + ":" + fields["trsvcid"]
 			}
+			// A path with neither address nor controller is kept, not
+			// dropped: callers that count paths must see it.
 			controller := nvmePathController(pathMap)
-			if addr == "" && controller == "" {
-				continue
-			}
 			pathTransport, _ := pathMap["Transport"].(string)
+			pathState, _ := pathMap["State"].(string)
 			out = append(out, NVMeConnectedPath{
 				Addr:       addr,
 				Controller: controller,
 				Transport:  FrontendTransport(strings.ToLower(pathTransport)),
+				State:      strings.ToLower(pathState),
 			})
 		}
 	}
@@ -550,28 +762,34 @@ func iterNVMeSubsystems(node any) []map[string]any {
 	return out
 }
 
-func nvmeNamespaceDevices(nqn string) ([]string, error) {
-	nqnFiles, err := filepath.Glob("/sys/class/nvme-subsystem/*/subsysnqn")
+// nvmeNamespaceDevices lists the block devices of the NVMe subsystem nqn,
+// read from sysfs under sysRoot. It asks each NVMe namespace block device for
+// its own subsystem (block/nvmeXnY/device/subsysnqn): that device is the
+// subsystem's head with native NVMe multipath on and the controller's
+// namespace with it off (nvme_core.multipath=N). The subsystem's class
+// directory lists a namespace only with multipath on, so it is not read. A
+// hidden path device (nvmeXcYnZ) is never returned. A namespace whose
+// subsystem cannot be read is an error: it may be one of this subsystem's.
+func nvmeNamespaceDevices(sysRoot, nqn string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(sysRoot, "block"))
 	if err != nil {
 		return nil, err
 	}
 	nsPattern := regexp.MustCompile(`^nvme[0-9]+n[0-9]+$`)
 	var devices []string
-	for _, nqnFile := range nqnFiles {
-		raw, err := os.ReadFile(nqnFile)
-		if err != nil || strings.TrimSpace(string(raw)) != nqn {
+	for _, entry := range entries {
+		name := entry.Name()
+		if !nsPattern.MatchString(name) {
 			continue
 		}
-		entries, err := os.ReadDir(filepath.Dir(nqnFile))
+		raw, err := os.ReadFile(filepath.Join(sysRoot, "block", name, "device", "subsysnqn"))
 		if err != nil {
+			return nil, fmt.Errorf("nvme namespace %s: its subsystem cannot be read: %w", name, err)
+		}
+		if strings.TrimSpace(string(raw)) != nqn {
 			continue
 		}
-		for _, entry := range entries {
-			name := entry.Name()
-			if nsPattern.MatchString(name) {
-				devices = append(devices, filepath.Join("/dev", name))
-			}
-		}
+		devices = append(devices, filepath.Join("/dev", name))
 	}
 	return devices, nil
 }
@@ -627,11 +845,7 @@ func (r *realMountUtil) Unmount(ctx context.Context, target string) error {
 }
 
 func (r *realMountUtil) IsMounted(ctx context.Context, target string) (bool, error) {
-	cmd := exec.CommandContext(ctx, "mountpoint", "-q", target)
-	if err := cmd.Run(); err != nil {
-		return false, nil
-	}
-	return true, nil
+	return mountedAt("/proc/self/mountinfo", target)
 }
 
 func (r *realMountUtil) isFormatted(ctx context.Context, device string) (bool, error) {
@@ -644,4 +858,99 @@ func (r *realMountUtil) isFormatted(ctx context.Context, device string) (bool, e
 		return false, fmt.Errorf("blkid: %s: %w", string(out), err)
 	}
 	return strings.Contains(string(out), "TYPE="), nil
+}
+
+// mountedAt reports whether target is a mount point per the mountinfo file:
+// a target that does not exist is not mounted; a mountinfo that cannot be
+// read, or a target whose path cannot be resolved, is an error, never "not
+// mounted".
+func mountedAt(mountinfoPath, target string) (bool, error) {
+	resolved, err := filepath.EvalSymlinks(target)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("resolve %s: %w", target, err)
+	}
+	mountinfo, err := os.ReadFile(mountinfoPath)
+	if err != nil {
+		return false, fmt.Errorf("read %s: %w", mountinfoPath, err)
+	}
+	resolved = filepath.Clean(resolved)
+	for _, line := range strings.Split(string(mountinfo), "\n") {
+		if f := strings.Fields(line); len(f) > 4 && unescapeMountinfo(f[4]) == resolved {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// unescapeMountinfo decodes the octal escapes (\040 space, \011 tab, \012
+// newline, \134 backslash) the kernel writes in mountinfo paths.
+func unescapeMountinfo(field string) string {
+	return strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`).Replace(field)
+}
+
+func (r *realMountUtil) DeviceMountPoints(ctx context.Context, device string) ([]string, error) {
+	dev, err := filepath.EvalSymlinks(device)
+	if err != nil {
+		return nil, err
+	}
+	mountinfo, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return nil, err
+	}
+	return deviceMountPoints("/sys/class/block", filepath.Base(dev), string(mountinfo))
+}
+
+// statPartitionMarker looks up a sysfs partition marker; tests replace it.
+var statPartitionMarker = os.Stat
+
+// deviceMountPoints lists the mount points (per mountinfo, matched by
+// major:minor) of block device name under sysBlock and of its partitions.
+// A device, partition marker or number that cannot be read, or a device or
+// partition held by another block device, is an error.
+func deviceMountPoints(sysBlock, name, mountinfo string) ([]string, error) {
+	dirs := []string{filepath.Join(sysBlock, name)}
+	entries, err := os.ReadDir(dirs[0])
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), name) {
+			continue
+		}
+		_, err := statPartitionMarker(filepath.Join(dirs[0], e.Name(), "partition"))
+		switch {
+		case err == nil:
+			dirs = append(dirs, filepath.Join(dirs[0], e.Name()))
+		case !errors.Is(err, os.ErrNotExist):
+			// Not knowing whether this is a partition is not "unmounted".
+			return nil, err
+		}
+	}
+	numbers := map[string]bool{}
+	for _, dir := range dirs {
+		number, err := os.ReadFile(filepath.Join(dir, "dev"))
+		if err != nil {
+			return nil, err
+		}
+		numbers[strings.TrimSpace(string(number))] = true
+		// A holder (a device mapper map, say) may be mounted under its own
+		// number, so a held device is not proven unmounted by this one.
+		holders, err := os.ReadDir(filepath.Join(dir, "holders"))
+		if err != nil {
+			return nil, err
+		}
+		if len(holders) > 0 {
+			return nil, fmt.Errorf("%s is held by %s", filepath.Base(dir), holders[0].Name())
+		}
+	}
+	var points []string
+	for _, line := range strings.Split(mountinfo, "\n") {
+		if f := strings.Fields(line); len(f) > 4 && numbers[f[2]] {
+			points = append(points, unescapeMountinfo(f[4]))
+		}
+	}
+	return points, nil
 }

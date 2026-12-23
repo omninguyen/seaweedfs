@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/seaweedfs/seaweedfs/weed/s3api/s3_constants"
 	"github.com/seaweedfs/seaweedfs/weed/util/constants"
 )
 
@@ -24,6 +25,7 @@ type RESTErrorResponse struct {
 	RequestID  string   `xml:"RequestId" json:"RequestId"`
 	Key        string   `xml:"Key,omitempty" json:"Key,omitempty"`
 	BucketName string   `xml:"BucketName,omitempty" json:"BucketName,omitempty"`
+	Region     string   `xml:"Region,omitempty" json:"Region,omitempty"`
 
 	// Underlying HTTP status code for the returned error
 	StatusCode int `xml:"-" json:"-"`
@@ -184,6 +186,12 @@ const (
 	// An AccessControlPolicy body that does not validate against the S3
 	// schema, such as a grant whose Permission is missing or unknown.
 	ErrMalformedACL
+	// An in-place update of an object met another write of it on every attempt.
+	ErrOperationAborted
+	// The SigV4 credential scope names a region other than the configured one.
+	ErrAuthorizationHeaderWrongRegion
+	ErrAuthorizationQueryWrongRegion
+	ErrMountFullUploadRequired
 )
 
 // Error message constants for checksum validation
@@ -619,6 +627,11 @@ var errorCodeResponse = map[ErrorCode]APIError{
 		Description:    "A header you provided implies functionality that is not implemented",
 		HTTPStatusCode: http.StatusNotImplemented,
 	},
+	ErrMountFullUploadRequired: {
+		Code:           s3_constants.MountSSES3FullRequired,
+		Description:    "The current expiration rule requires a full mount upload",
+		HTTPStatusCode: http.StatusPreconditionFailed,
+	},
 	ErrPreconditionFailed: {
 		Code:           "PreconditionFailed",
 		Description:    "At least one of the pre-conditions you specified did not hold",
@@ -627,6 +640,11 @@ var errorCodeResponse = map[ErrorCode]APIError{
 	ErrConditionalRequestConflict: {
 		Code:           "ConditionalRequestConflict",
 		Description:    "A conflicting conditional operation is currently in progress against this resource. Please try again.",
+		HTTPStatusCode: http.StatusConflict,
+	},
+	ErrOperationAborted: {
+		Code:           "OperationAborted",
+		Description:    "A conflicting conditional operation is currently in progress against this resource. Try again.",
 		HTTPStatusCode: http.StatusConflict,
 	},
 	ErrNotModified: {
@@ -791,6 +809,17 @@ var errorCodeResponse = map[ErrorCode]APIError{
 	ErrMalformedACL: {
 		Code:           "MalformedACLError",
 		Description:    "The XML you provided was not well-formed or did not validate against our published schema.",
+		HTTPStatusCode: http.StatusBadRequest,
+	},
+
+	ErrAuthorizationHeaderWrongRegion: {
+		Code:           "AuthorizationHeaderMalformed",
+		Description:    "The authorization header is malformed; the region is wrong",
+		HTTPStatusCode: http.StatusBadRequest,
+	},
+	ErrAuthorizationQueryWrongRegion: {
+		Code:           "AuthorizationQueryParametersError",
+		Description:    "Error parsing the X-Amz-Credential parameter; the region is wrong",
 		HTTPStatusCode: http.StatusBadRequest,
 	},
 }

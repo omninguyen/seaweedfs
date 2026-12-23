@@ -941,10 +941,10 @@ func TestNullVersionLockWritesToPlainEntry(t *testing.T) {
 	s3a := newRetentionTestServer(t, f)
 
 	retainUntil := time.Now().Add(24 * time.Hour).Truncate(time.Second)
-	err := s3a.setObjectRetention("b", "key", "null", &ObjectRetention{
+	_, _, err := s3a.setObjectRetention("b", "key", "null", &ObjectRetention{
 		Mode:            s3_constants.RetentionModeCompliance,
 		RetainUntilDate: &retainUntil,
-	}, false)
+	}, false, noEntryCheck)
 	if err != nil {
 		t.Fatalf("setObjectRetention: %v", err)
 	}
@@ -960,7 +960,7 @@ func TestNullVersionLockWritesToPlainEntry(t *testing.T) {
 	}
 
 	f.updates = nil
-	if err := s3a.setObjectLegalHold("b", "key", "null", &ObjectLegalHold{Status: "ON"}); err != nil {
+	if err := s3a.setObjectLegalHold("b", "key", "null", &ObjectLegalHold{Status: "ON"}, noEntryCheck); err != nil {
 		t.Fatalf("setObjectLegalHold: %v", err)
 	}
 	if len(f.updates) != 1 || f.updates[0] != "/buckets/b/key" {
@@ -1129,7 +1129,10 @@ func TestPutObjectLegalHoldMissingObjectIsNoSuchKey(t *testing.T) {
 		"/buckets/b": {
 			Name:        "b",
 			IsDirectory: true,
-			Extended:    map[string][]byte{s3_constants.ExtVersioningKey: []byte(s3_constants.VersioningEnabled)},
+			Extended: map[string][]byte{
+				s3_constants.ExtVersioningKey:        []byte(s3_constants.VersioningEnabled),
+				s3_constants.ExtObjectLockEnabledKey: []byte(s3_constants.ObjectLockEnabled),
+			},
 		},
 	}}
 	s3a := newRetentionTestServer(t, f)
@@ -1150,7 +1153,10 @@ func TestPutObjectLegalHoldFailedReadIsNotNoSuchKey(t *testing.T) {
 			"/buckets/b": {
 				Name:        "b",
 				IsDirectory: true,
-				Extended:    map[string][]byte{s3_constants.ExtVersioningKey: []byte(s3_constants.VersioningEnabled)},
+				Extended: map[string][]byte{
+					s3_constants.ExtVersioningKey:        []byte(s3_constants.VersioningEnabled),
+					s3_constants.ExtObjectLockEnabledKey: []byte(s3_constants.ObjectLockEnabled),
+				},
 			},
 		},
 		lookupErrs: map[string]error{
@@ -1159,12 +1165,55 @@ func TestPutObjectLegalHoldFailedReadIsNotNoSuchKey(t *testing.T) {
 	}
 	s3a := newRetentionTestServer(t, f)
 
-	err := s3a.setObjectLegalHold("b", "key", "v1", &ObjectLegalHold{Status: "ON"})
+	err := s3a.setObjectLegalHold("b", "key", "v1", &ObjectLegalHold{Status: "ON"}, noEntryCheck)
 	if err == nil || errors.Is(err, ErrVersionNotFound) {
 		t.Fatalf("failed read must not report ErrVersionNotFound, got: %v", err)
 	}
 	if got := putLegalHoldStatus(t, s3a, "key", "v1"); got != http.StatusInternalServerError {
 		t.Fatalf("PutObjectLegalHold on a failed read = %d, want 500", got)
+	}
+}
+
+// Versioning alone does not enable Object Lock: retention and legal hold are
+// refused there, since deletes would not honor them.
+func TestObjectLockWritesNeedObjectLockConfiguration(t *testing.T) {
+	f := &retentionTestFiler{entries: map[string]*filer_pb.Entry{
+		"/buckets/b": {
+			Name:        "b",
+			IsDirectory: true,
+			Extended:    map[string][]byte{s3_constants.ExtVersioningKey: []byte(s3_constants.VersioningEnabled)},
+		},
+		"/buckets/b/key.versions": {
+			Name:        "key.versions",
+			IsDirectory: true,
+			Extended: map[string][]byte{
+				s3_constants.ExtLatestVersionIdKey:       []byte("v1"),
+				s3_constants.ExtLatestVersionFileNameKey: []byte("v_v1"),
+			},
+		},
+		"/buckets/b/key.versions/v_v1": {
+			Name:     "v_v1",
+			Extended: map[string][]byte{s3_constants.ExtVersionIdKey: []byte("v1")},
+		},
+	}}
+	s3a := newRetentionTestServer(t, f)
+
+	if got := putLegalHoldStatus(t, s3a, "key", "v1"); got != http.StatusBadRequest {
+		t.Fatalf("PutObjectLegalHold without Object Lock = %d, want 400", got)
+	}
+
+	retainUntil := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	body := `<Retention xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Mode>COMPLIANCE</Mode><RetainUntilDate>` + retainUntil + `</RetainUntilDate></Retention>`
+	req := httptest.NewRequest(http.MethodPut, "http://localhost:8333/b/key?retention&versionId=v1", strings.NewReader(body))
+	req = mux.SetURLVars(req, map[string]string{"bucket": "b", "object": "key"})
+	rec := httptest.NewRecorder()
+	s3a.PutObjectRetentionHandler(rec, req)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Bucket is missing Object Lock Configuration") {
+		t.Fatalf("PutObjectRetention without Object Lock = %d %s, want 400 with the missing configuration message", rec.Code, rec.Body.String())
+	}
+
+	if len(f.updates) != 0 {
+		t.Fatalf("lock settings must not be written, got %v", f.updates)
 	}
 }
 
@@ -1180,7 +1229,10 @@ func deleteMarkerTestFiler(markerExtended map[string][]byte) *retentionTestFiler
 		"/buckets/b": {
 			Name:        "b",
 			IsDirectory: true,
-			Extended:    map[string][]byte{s3_constants.ExtVersioningKey: []byte(s3_constants.VersioningEnabled)},
+			Extended: map[string][]byte{
+				s3_constants.ExtVersioningKey:        []byte(s3_constants.VersioningEnabled),
+				s3_constants.ExtObjectLockEnabledKey: []byte(s3_constants.ObjectLockEnabled),
+			},
 		},
 		"/buckets/b/key.versions": {
 			Name:        "key.versions",
@@ -1219,7 +1271,7 @@ func TestLegalHoldOnDeleteMarkerIsNoSuchKey(t *testing.T) {
 	}
 
 	retainUntil := time.Now().Add(time.Hour)
-	err := s3a.setObjectRetention("b", "key", "", &ObjectRetention{Mode: s3_constants.RetentionModeGovernance, RetainUntilDate: &retainUntil}, false)
+	_, _, err := s3a.setObjectRetention("b", "key", "", &ObjectRetention{Mode: s3_constants.RetentionModeGovernance, RetainUntilDate: &retainUntil}, false, noEntryCheck)
 	if !errors.Is(err, ErrLatestVersionNotFound) {
 		t.Fatalf("setObjectRetention on a deleted key = %v, want ErrLatestVersionNotFound", err)
 	}
@@ -1339,5 +1391,47 @@ func TestPutDirectoryMarkerOverLockedMarkerFailsClosedOnLookupError(t *testing.T
 			require.Equal(t, "locked", string(entry.Content))
 			require.Equal(t, s3_constants.LegalHoldOn, string(entry.Extended[s3_constants.ExtLegalHoldKey]))
 		})
+	}
+}
+
+func TestHeadObjectLockHeadersNeedObjectLockConfiguration(t *testing.T) {
+	retainUntil := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
+	for _, locked := range []bool{false, true} {
+		bucketExt := map[string][]byte{s3_constants.ExtVersioningKey: []byte(s3_constants.VersioningEnabled)}
+		if locked {
+			bucketExt[s3_constants.ExtObjectLockEnabledKey] = []byte(s3_constants.ObjectLockEnabled)
+		}
+		f := &retentionTestFiler{entries: map[string]*filer_pb.Entry{
+			"/buckets/b": {Name: "b", IsDirectory: true, Extended: bucketExt},
+			"/buckets/b/key.versions": {
+				Name:        "key.versions",
+				IsDirectory: true,
+				Extended: map[string][]byte{
+					s3_constants.ExtLatestVersionIdKey:       []byte("v1"),
+					s3_constants.ExtLatestVersionFileNameKey: []byte("v_v1"),
+				},
+			},
+			"/buckets/b/key.versions/v_v1": {
+				Name:       "v_v1",
+				Attributes: &filer_pb.FuseAttributes{Mtime: time.Now().Unix()},
+				Extended: map[string][]byte{
+					s3_constants.ExtVersionIdKey:          []byte("v1"),
+					s3_constants.ExtObjectLockModeKey:     []byte(s3_constants.RetentionModeCompliance),
+					s3_constants.ExtRetentionUntilDateKey: []byte(retainUntil),
+				},
+			},
+		}}
+		s3a := newRetentionTestServer(t, f)
+
+		req := httptest.NewRequest(http.MethodHead, "http://localhost:8333/b/key?versionId=v1", nil)
+		req = mux.SetURLVars(req, map[string]string{"bucket": "b", "object": "key"})
+		rec := httptest.NewRecorder()
+		s3a.HeadObjectHandler(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("locked=%v: HeadObject = %d, want 200", locked, rec.Code)
+		}
+		if got := rec.Header().Get(s3_constants.AmzObjectLockMode) != ""; got != locked {
+			t.Fatalf("locked=%v: lock mode header present = %v", locked, got)
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package azuresink
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -128,6 +129,9 @@ func (g *AzureSink) CreateEntry(key string, entry *filer_pb.Entry, signatures []
 	if entry.IsDirectory {
 		return nil
 	}
+	if skip, err := repl_util.SkipRemoteOnly(key, entry); skip || err != nil {
+		return err
+	}
 
 	totalSize := filer.FileSize(entry)
 	chunkViews, err := filer.ViewFromChunks(context.Background(), g.filerSource.LookupFileId, entry.GetChunks(), 0, int64(totalSize))
@@ -184,29 +188,52 @@ func (g *AzureSink) CreateEntry(key string, entry *filer_pb.Entry, signatures []
 		return writeErr
 	}
 
-	writeFunc := func(data []byte) error {
+	appendBlock := func(data []byte) error {
 		ctxWrite, cancelWrite := context.WithTimeout(context.Background(), azure.DefaultAzureOpTimeout)
 		defer cancelWrite()
 		_, writeErr := appendBlobClient.AppendBlock(ctxWrite, streaming.NopCloser(bytes.NewReader(data)), &appendblob.AppendBlockOptions{})
 		return writeErr
 	}
 
-	if len(entry.Content) > 0 {
-		content, err := repl_util.MaybeDecryptContent(entry.Content, entry)
-		if err != nil {
-			return cleanupOnError(fmt.Errorf("decrypt inline SSE content: %w", err))
+	// Keep ordinary inline files on the single-append path. Coalesce
+	// trailing zeros just like chunk writes to stay within the block limit.
+	writeFunc := appendBlock
+	var blocks *bufio.Writer
+	if len(entry.Content) == 0 || entry.GetAttributes().GetFileSize() > uint64(len(entry.Content)) {
+		blocks = newAppendBlockWriter(appendBlock)
+		writeFunc = func(data []byte) error {
+			_, err := blocks.Write(data)
+			return err
 		}
-		if err := writeFunc(content); err != nil {
-			return cleanupOnError(err)
-		}
-		return nil
 	}
-
-	if err := repl_util.CopyFromChunkViews(chunkViews, g.filerSource, writeFunc, entry); err != nil {
+	if len(entry.Content) > 0 {
+		err = repl_util.CopyInlineContent(entry, writeFunc)
+	} else {
+		err = repl_util.CopyFromChunkViews(chunkViews, g.filerSource, writeFunc, entry)
+	}
+	if err == nil && blocks != nil {
+		err = blocks.Flush()
+	}
+	if err != nil {
 		return cleanupOnError(err)
 	}
 
 	return nil
+}
+
+type appendFunc func([]byte) error
+
+func (f appendFunc) Write(p []byte) (int, error) {
+	if err := f(p); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// newAppendBlockWriter coalesces writes into 4 MiB blocks: an append blob
+// holds at most 50,000 blocks, and chunk reads arrive in pieces of 256 KiB or less.
+func newAppendBlockWriter(appendBlock func([]byte) error) *bufio.Writer {
+	return bufio.NewWriterSize(appendFunc(appendBlock), 4*1024*1024)
 }
 
 // handleExistingBlob determines whether an existing blob needs to be overwritten and performs the overwrite if necessary.

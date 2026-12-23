@@ -880,6 +880,7 @@ func startSeaweedFSCluster(ctx context.Context, dataDir string) (*TestCluster, e
 		"-port", "8888",
 		"-master", "127.0.0.1:9333",
 		"-ip", "127.0.0.1",
+		"-defaultStoreDir", filerDir,
 	)
 	filerLogFile, err := os.Create(filepath.Join(filerDir, "filer.log"))
 	if err != nil {
@@ -1036,7 +1037,7 @@ func followMetadataSlowly(
 	option := &pb.MetadataFollowOption{
 		ClientName:     "slow_consumer_test",
 		ClientId:       util.RandomInt32(),
-		ClientEpoch:    int32(time.Now().Unix()),
+		ClientEpoch:    time.Now().Unix(),
 		PathPrefix:     pathPrefix,
 		StartTsNs:      sinceNs,
 		EventErrorType: pb.DontLogError,

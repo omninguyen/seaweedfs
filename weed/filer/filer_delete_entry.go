@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -117,6 +119,64 @@ func deleteEventEntry(ctx context.Context, entry *Entry) *Entry {
 type OnChunksFunc func([]*filer_pb.FileChunk) error
 
 func (f *Filer) DeleteEntryMetaAndData(ctx context.Context, p util.FullPath, isRecursive, ignoreRecursiveError, shouldDeleteChunks, isFromOtherCluster bool, signatures []int32, notModifiedAfter time.Time) (err error) {
+	return f.deleteEntryMetaAndData(ctx, p, isRecursive, ignoreRecursiveError, shouldDeleteChunks, isFromOtherCluster, signatures, notModifiedAfter, nil)
+}
+
+// ParseMultipartPartNumber accepts both numbered and suffixed attempt names.
+func ParseMultipartPartNumber(name string) (int, error) {
+	prefix, _, _ := strings.Cut(strings.TrimSuffix(name, ".part"), "_")
+	return strconv.Atoi(prefix)
+}
+
+// ParseSelectedMultipartParts validates selected part attempt names and maps
+// each part number to its chosen attempt name.
+func ParseSelectedMultipartParts(names []string) (map[int]string, error) {
+	selected := make(map[int]string, len(names))
+	for _, name := range names {
+		if !strings.HasSuffix(name, ".part") || strings.ContainsAny(name, "/\x00") {
+			return nil, fmt.Errorf("invalid multipart part name %q", name)
+		}
+		n, err := ParseMultipartPartNumber(name)
+		if err != nil {
+			return nil, err
+		}
+		if _, exists := selected[n]; exists {
+			return nil, fmt.Errorf("duplicate multipart part number %d", n)
+		}
+		selected[n] = name
+	}
+	return selected, nil
+}
+
+type multipartRemoval struct {
+	selected map[int]string
+	unused   []*Entry
+	removed  bool
+}
+
+// DeleteMultipartUpload removes upload metadata and returns cleanup for
+// superseded attempts of the requested parts. Run it after unlocking,
+// even on error: the children can be gone despite a failed parent delete.
+func (f *Filer) DeleteMultipartUpload(ctx context.Context, p util.FullPath, names []string, isFromOtherCluster bool, signatures []int32) (func(), error) {
+	selected, err := ParseSelectedMultipartParts(names)
+	if err != nil {
+		return nil, err
+	}
+	children := &multipartRemoval{selected: selected}
+	err = f.deleteEntryMetaAndData(ctx, p, true, false, false, isFromOtherCluster, signatures, time.Time{}, children)
+	if !children.removed || len(children.unused) == 0 {
+		return nil, err
+	}
+	return func() {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), collectionDeleteTimeout)
+		defer cancel()
+		for _, child := range children.unused {
+			f.DeleteChunks(cleanupCtx, child.FullPath, child.GetChunks())
+		}
+	}, err
+}
+
+func (f *Filer) deleteEntryMetaAndData(ctx context.Context, p util.FullPath, isRecursive, ignoreRecursiveError, shouldDeleteChunks, isFromOtherCluster bool, signatures []int32, notModifiedAfter time.Time, children *multipartRemoval) (err error) {
 	if p == "/" {
 		return nil
 	}
@@ -148,7 +208,7 @@ func (f *Filer) DeleteEntryMetaAndData(ctx context.Context, p util.FullPath, isR
 	dropsCollection := isDeleteCollection && collectionName != ""
 	if entry.IsDirectory() {
 		// delete the folder children, not including the folder itself
-		err = f.doBatchDeleteFolderMetaAndData(ctx, entry, isRecursive, ignoreRecursiveError, shouldDeleteChunks && !dropsCollection, isDeleteCollection && (dropsCollection || !shouldDeleteChunks), isFromOtherCluster, signatures)
+		err = f.doBatchDeleteFolderMetaAndData(ctx, entry, isRecursive, ignoreRecursiveError, shouldDeleteChunks && !dropsCollection, isDeleteCollection && (dropsCollection || !shouldDeleteChunks), isFromOtherCluster, signatures, children)
 		if err != nil {
 			glog.V(2).InfofCtx(ctx, "delete directory %s: %v", p, err)
 			if errors.Is(err, ErrNonEmptyFolder) {
@@ -159,9 +219,28 @@ func (f *Filer) DeleteEntryMetaAndData(ctx context.Context, p util.FullPath, isR
 	}
 
 	// delete the file or folder
-	err = f.doDeleteEntryMetaAndData(ctx, entry, shouldDeleteChunks, isFromOtherCluster, signatures)
-	if err != nil {
-		return fmt.Errorf("delete file %s: %v", p, err)
+	if children == nil && f.deletesInTransaction(ctx, entry) {
+		// the chunks deleted below are those of the entry the delete's own
+		// transaction read and removed, not of the one read above
+		if entry, err = f.deleteFileInTransaction(ctx, entry, shouldDeleteChunks, isFromOtherCluster, signatures, notModifiedAfter); err != nil || entry == nil {
+			return err
+		}
+	} else {
+		err = f.doDeleteEntryMetaAndData(ctx, entry, shouldDeleteChunks, isFromOtherCluster, signatures)
+		// The children are gone even if the directory marker survives.
+		// Announce them before the parent, never announce a failed delete.
+		if children != nil && entry.IsDirectory() {
+			children.removed = true
+			for _, child := range children.unused {
+				f.NotifyUpdateEvent(ctx, deleteEventEntry(ctx, child), nil, true, isFromOtherCluster, nil)
+			}
+			if err == nil {
+				f.NotifyUpdateEvent(ctx, deleteEventEntry(ctx, entry), nil, false, isFromOtherCluster, signatures)
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("delete file %s: %w", p, err)
+		}
 	}
 
 	if shouldDeleteChunks && !dropsCollection {
@@ -188,6 +267,78 @@ func (f *Filer) DeleteEntryMetaAndData(ctx context.Context, p util.FullPath, isR
 	return nil
 }
 
+// deletesInTransaction reports whether the delete of entry, a file, reads it
+// again and deletes it in one store transaction of its own: the store refuses
+// a commit over a change made since the transaction began, and its transaction
+// covers the entry. A caller's transaction already decides, and a file with a
+// remote object or under a remote mount keeps its path: a remote delete cannot
+// be rolled back.
+func (f *Filer) deletesInTransaction(ctx context.Context, entry *Entry) bool {
+	if entry.IsDirectory() || entry.Remote != nil || ctx.Value(storeTransactionKey{}) != nil {
+		return false
+	}
+	fsw, ok := f.Store.(*FilerStoreWrapper)
+	return ok && fsw.refusesConflictingCommits(ctx, entry.FullPath) && fsw.transactionCovers(entry.FullPath) &&
+		!f.IsUnderRemoteMount(entry.FullPath)
+}
+
+// deleteAttempts bounds how often a file's delete runs its transaction while
+// the store refuses the commit for a concurrent write to the file.
+const deleteAttempts = 5
+
+// deleteFileInTransaction reads the file at read's path again and deletes it
+// in one store transaction, run again while the store refuses the commit, and
+// returns the entry that transaction deleted: the one whose chunks the caller
+// may delete. Another filer may have renamed, replaced or deleted the file
+// since read; a file gone by then is filer_pb.ErrNotFound. A nil entry without
+// an error means the file was modified after notModifiedAfter and stays.
+func (f *Filer) deleteFileInTransaction(ctx context.Context, read *Entry, shouldDeleteChunks, isFromOtherCluster bool, signatures []int32, notModifiedAfter time.Time) (deleted *Entry, err error) {
+	p := read.FullPath
+	if len(read.HardLinkId) > 0 {
+		defer f.Store.(*FilerStoreWrapper).holdLinkRecord(read.HardLinkId)()
+	}
+	for attempt := 1; ; attempt++ {
+		txCtx, beginErr := f.BeginTransaction(ctx)
+		if beginErr != nil {
+			return nil, fmt.Errorf("delete file %s: %w", p, beginErr)
+		}
+		var refusal error
+		deleted, err = f.Store.FindEntry(txCtx, p)
+		if err == nil {
+			if !isFromOtherCluster {
+				refusal = CheckLockMark(ctx, deleted, nil)
+			}
+			switch {
+			case refusal != nil:
+			case deleted.IsDirectory() || deleted.Remote != nil:
+				err = fmt.Errorf("it became a directory or remote-backed while it was deleted")
+			case !notModifiedAfter.IsZero() && deleted.Attr.Mtime.After(notModifiedAfter):
+				f.RollbackTransaction(txCtx)
+				return nil, nil
+			default:
+				if err = f.deleteStoredEntry(txCtx, deleted); err != nil {
+					err = fmt.Errorf("filer store delete: %w", err)
+				} else if err = f.CommitTransaction(txCtx); err == nil {
+					f.NotifyUpdateEvent(ctx, deleteEventEntry(ctx, deleted), nil, shouldDeleteChunks, isFromOtherCluster, signatures)
+					return deleted, nil
+				}
+			}
+		}
+		f.RollbackTransaction(txCtx)
+		if refusal != nil {
+			return nil, refusal
+		}
+		if errors.Is(err, filer_pb.ErrNotFound) {
+			return nil, filer_pb.ErrNotFound
+		}
+		if !errors.Is(err, ErrTransactionConflict) || attempt == deleteAttempts {
+			return nil, fmt.Errorf("delete file %s: %w", p, err)
+		}
+		glog.V(1).InfofCtx(ctx, "delete %s: running it again (%d of %d) after a concurrent write: %v", p, attempt+1, deleteAttempts, err)
+		time.Sleep(time.Duration(attempt) * 10 * time.Millisecond)
+	}
+}
+
 // AnnounceDeletedEntry finishes a delete that ran inside a store transaction
 // with its event suppressed and its chunks kept: once the commit is through, it
 // announces entry and deletes its chunks unless another hard link reads them.
@@ -206,7 +357,74 @@ func (f *Filer) deleteUnlinkedChunks(ctx context.Context, p util.FullPath, entry
 	}
 }
 
-func (f *Filer) doBatchDeleteFolderMetaAndData(ctx context.Context, entry *Entry, isRecursive, ignoreRecursiveError, shouldDeleteChunks, isDeletingBucket, isFromOtherCluster bool, signatures []int32) (err error) {
+// chunkOwner is a child of a folder being deleted and the chunks to delete with it.
+type chunkOwner struct {
+	path   util.FullPath
+	chunks []*filer_pb.FileChunk
+	fsync  bool
+}
+
+// deleteChunksOfRemovedChildren deletes the chunks of the owners that the store
+// no longer lists in dir. A store that removes a folder's children in several
+// transactions has dropped some of them when it fails, and a retried delete
+// lists only the survivors, so nothing else would free these chunks. An owner
+// that is still listed keeps its chunks for the delete that is still to come,
+// and so does a name written again meanwhile. If dir cannot be listed, nothing
+// is deleted: leaking chunks is better than deleting ones still referenced.
+//
+// The folder is listed again page by page rather than each owner looked up,
+// so a folder of many children costs a pass over its pages, not one round trip
+// per child.
+func (f *Filer) deleteChunksOfRemovedChildren(ctx context.Context, dir util.FullPath, owners []chunkOwner) {
+	if len(owners) == 0 {
+		return
+	}
+	// Inside the caller's store transaction the listing would show the
+	// transaction's own deletes, and its rollback brings the children back.
+	if ctx.Value(storeTransactionKey{}) != nil {
+		return
+	}
+	listed := make(map[util.FullPath]bool, len(owners))
+	for _, owner := range owners {
+		listed[owner.path] = false
+	}
+	lastFileName := ""
+	for {
+		count := 0
+		_, err := f.Store.ListDirectoryEntries(ctx, dir, lastFileName, false, PaginationSize, func(entry *Entry) (bool, error) {
+			count++
+			// the stored name: Name() replaces bytes that are not UTF-8, and a
+			// cursor of the replacement would list the same page again
+			_, lastFileName = path.Split(string(entry.FullPath))
+			if _, ok := listed[entry.FullPath]; ok {
+				listed[entry.FullPath] = true
+			}
+			return true, nil
+		})
+		if err != nil {
+			glog.WarningfCtx(ctx, "list folder %s after a failed delete, keeping the chunks of its removed children: %v", dir, err)
+			return
+		}
+		if count < PaginationSize {
+			break
+		}
+	}
+	var chunks, fsyncChunks []*filer_pb.FileChunk
+	for _, owner := range owners {
+		if listed[owner.path] {
+			continue
+		}
+		if owner.fsync {
+			fsyncChunks = append(fsyncChunks, owner.chunks...)
+		} else {
+			chunks = append(chunks, owner.chunks...)
+		}
+	}
+	f.doDeleteChunks(ctx, chunks, false)
+	f.doDeleteChunks(ctx, fsyncChunks, true)
+}
+
+func (f *Filer) doBatchDeleteFolderMetaAndData(ctx context.Context, entry *Entry, isRecursive, ignoreRecursiveError, shouldDeleteChunks, isDeletingBucket, isFromOtherCluster bool, signatures []int32, children *multipartRemoval) (err error) {
 
 	var dirTombstoneTs int64
 	if isRecursive && !keepsRemoteObject(ctx) {
@@ -219,6 +437,8 @@ func (f *Filer) doBatchDeleteFolderMetaAndData(ctx context.Context, entry *Entry
 
 	//collect all the chunks of this layer and delete them together at the end
 	var chunksToDelete, fsyncChunksToDelete []*filer_pb.FileChunk
+	// the children behind those chunks, for a store that fails half way
+	var chunkOwners []chunkOwner
 	lastFileName := ""
 	includeLastFile := false
 	// A store that keeps each bucket apart drops a deleted bucket whole, so
@@ -242,13 +462,13 @@ func (f *Filer) doBatchDeleteFolderMetaAndData(ctx context.Context, entry *Entry
 			}
 
 			for _, sub := range entries {
-				lastFileName = sub.Name()
+				_, lastFileName = path.Split(string(sub.FullPath))
 				if !keepsRemoteObject(ctx) {
 					f.noteRemoteDeletion(sub.FullPath, sub.IsDirectory(), time.Now().UnixNano())
 				}
 				if sub.IsDirectory() {
 					subIsDeletingBucket := f.IsBucket(sub)
-					err = f.doBatchDeleteFolderMetaAndData(ctx, sub, isRecursive, ignoreRecursiveError, shouldDeleteChunks, subIsDeletingBucket, isFromOtherCluster, nil)
+					err = f.doBatchDeleteFolderMetaAndData(ctx, sub, isRecursive, ignoreRecursiveError, shouldDeleteChunks, subIsDeletingBucket, isFromOtherCluster, nil, nil)
 				} else {
 					if !isFromOtherCluster && !keepsRemoteObject(ctx) {
 						if _, remoteErr := f.maybeDeleteFromRemote(ctx, sub); remoteErr != nil {
@@ -260,6 +480,19 @@ func (f *Filer) doBatchDeleteFolderMetaAndData(ctx context.Context, entry *Entry
 					}
 					if err != nil && !ignoreRecursiveError {
 						return err
+					}
+					if children != nil && len(sub.HardLinkId) == 0 {
+						// Match the stored name, not its UTF-8 replacement in the listing.
+						_, name := path.Split(string(sub.FullPath))
+						n, parseErr := ParseMultipartPartNumber(name)
+						if keep, ok := children.selected[n]; parseErr == nil && ok && keep != name && strings.HasSuffix(name, ".part") {
+							children.unused = append(children.unused, sub)
+							// The batch replaces individual deletes; honor a child's fsync rule.
+							if !SyncWrite(ctx) {
+								ctx = f.syncWriteContext(ctx, sub.FullPath)
+							}
+							continue
+						}
 					}
 					f.NotifyUpdateEvent(ctx, deleteEventEntry(ctx, sub), nil, shouldDeleteChunks, isFromOtherCluster, nil)
 					subRule := f.FilerConf.MatchStorageRule(string(sub.FullPath))
@@ -274,6 +507,7 @@ func (f *Filer) doBatchDeleteFolderMetaAndData(ctx context.Context, entry *Entry
 					} else {
 						if shouldDeleteChunks && !subRule.DisableChunkDeletion {
 							*subChunksToDelete = append(*subChunksToDelete, sub.GetChunks()...)
+							chunkOwners = append(chunkOwners, chunkOwner{sub.FullPath, sub.GetChunks(), subRule.GetFsync()})
 						}
 					}
 				}
@@ -294,11 +528,16 @@ func (f *Filer) doBatchDeleteFolderMetaAndData(ctx context.Context, entry *Entry
 	// free an empty bucket the store keeps apart
 	if isRecursive || dropsWholeBucket {
 		if storeDeletionErr := f.Store.DeleteFolderChildren(ctx, entry.FullPath); storeDeletionErr != nil {
+			if !f.FilerConf.MatchStorageRule(string(entry.FullPath)).DisableChunkDeletion {
+				f.deleteChunksOfRemovedChildren(ctx, entry.FullPath, chunkOwners)
+			}
 			return fmt.Errorf("filer store delete: %w", storeDeletionErr)
 		}
 	}
 
-	f.NotifyUpdateEvent(ctx, deleteEventEntry(ctx, entry), nil, shouldDeleteChunks, isFromOtherCluster, signatures)
+	if children == nil {
+		f.NotifyUpdateEvent(ctx, deleteEventEntry(ctx, entry), nil, shouldDeleteChunks, isFromOtherCluster, signatures)
+	}
 	if !f.FilerConf.MatchStorageRule(string(entry.FullPath)).DisableChunkDeletion {
 		// a child's own path decides fsync, as when it is deleted alone
 		f.doDeleteChunks(ctx, chunksToDelete, false)

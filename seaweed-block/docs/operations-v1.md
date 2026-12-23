@@ -114,6 +114,48 @@ daemon set "sw-block-csi-node" successfully rolled out
 block.csi.seaweedfs.com
 ```
 
+### CSI Node Records
+
+The CSI node plugin keeps one record per staged volume in its state directory on the host (`--state-dir`, chart
+value `csiNode.stateDir`, default `/var/lib/sw-block-csi`, mode 0700; its parent directory must exist). The parent and every
+directory above it, including any a symlink in the path resolves to, must be writable only by root. It must be a
+`hostPath`, never an `emptyDir`, on a host filesystem that survives a reboot. An existing state directory must be a
+directory owned by the plugin's user and not writable by others, and its `staged` directory mode 0700; otherwise the
+plugin refuses to use it.
+If the plugin cannot open the directory, it logs `node state directory: ...` at start and every stage, publish and
+unstage on that node fails. The plugin checks the directory only at start: repair it, then restart the node plugin
+pod on that node (`kubectl -n kube-system delete pod <sw-block-csi-node pod on the node>`) before retrying.
+
+A record that cannot be read fails the operations that read it with `volume <id>: the node's record of it cannot be
+used (<file>: <cause>); nothing was changed`, and every new stage on that node fails with `node record <file> (volume
+"<id>") cannot be used: <cause>` until it is cleared. `<file>` is `<state-dir>/staged/<name>.json`, where `<name>` is the
+volume id in unpadded URL-safe base64 (`printf %s '<id>' | basenc --base64url -w 0 | tr -d =`: `-w 0` keeps a long id on one line). To clear it on that node, as
+root:
+
+1. Stop the workloads using volume `<id>` on the node.
+2. Find the volume's device. iSCSI: while `iscsiadm -m session` lists `<IQN>`, `readlink -f
+   /dev/disk/by-path/*<IQN>-lun-*` (for example `/dev/sdc`). NVMe, with native NVMe multipath on or off, in bash:
+
+   ```bash
+   for b in /sys/block/nvme*; do
+     [[ ${b##*/} =~ ^nvme[0-9]+n[0-9]+$ ]] || continue   # a namespace, not a hidden path device (nvme0c0n1)
+     read -r n < "$b/device/subsysnqn" || { echo "STOP: the subsystem of ${b##*/} cannot be read"; continue; }
+     [ "$n" != '<NQN>' ] || echo "/dev/${b##*/}"
+   done
+   ```
+
+   It prints the volume's namespace (for example `/dev/nvme1n1`). If it prints `STOP`, the list may be incomplete: go
+   no further, because step 4 disconnects every device of the NQN. If a session or controller exists but no device is
+   found, or more than one is, stop.
+   With host multipath (iSCSI, `stage2Multipath`) the volume has several sessions and the staging mount is on the
+   device-mapper map: `ls /sys/block/<sdX>/holders/` for each of its disks names the map (for example `dm-0`); run
+   step 3 on `/dev/<dm-N>` as well as on each disk.
+3. `findmnt -S <device>` lists the staging mount and every bind mount of the device; unmount each listed target
+   (`umount <target>`) and run it again: it must print nothing. The mount paths do not contain the volume id, so a
+   name search is no proof.
+4. Disconnect its target: `nvme disconnect -n <NQN>` or `iscsiadm -m node -T <IQN> --logout`.
+5. Remove `<file>`, the record named in the error. kubelet then stages the volume again when a workload needs it.
+
 ### Same-Node Placement Control
 
 The alpha iSCSI frontend is loopback by default:
@@ -133,6 +175,12 @@ explicitly:
 export SW_BLOCK_ALPHA_NODE_NAME=m02
 bash scripts/install-k8s-alpha.sh "$PWD"
 ```
+
+**Before either demo or the restart wrapper**, use an isolated, disposable
+cluster with no Seaweed Block holders other than the ones the demo creates. On
+its normal completion path the demo deletes every generated holder Deployment in
+`kube-system` by the label `app=sw-blockvolume`, not only the demo PVC's, so on a
+cluster with other Seaweed Block volumes it removes their holders too.
 
 For the demo, the app node defaults to the same value:
 
@@ -155,7 +203,8 @@ The fastest full check is the demo script:
 bash scripts/run-alpha-app-demo.sh "$PWD"
 ```
 
-Expected final line:
+Expected PASS marker in `run.log` (the run logs an `artifacts=` line after it,
+so it is not the last line):
 
 ```text
 [app-demo] PASS: app pod wrote data, replacement app pod read it back through the same PVC, cleanup complete
@@ -195,7 +244,8 @@ export SW_BLOCK_LAUNCHER_STATE_HOSTPATH="/var/lib/sw-block/testops-${RUN_ID}-res
 bash scripts/run-k8s-blockvolume-restart.sh "$PWD"
 ```
 
-Expected final line:
+Expected PASS marker in `run.log` (the run logs an `artifacts=` line after it,
+so it is not the last line):
 
 ```text
 [app-demo] PASS: app pod wrote data, replacement app pod read it back through the same PVC, cleanup complete
@@ -234,8 +284,17 @@ Useful restart artifacts:
 - `blockvolume-generated.after-restart.log`
 - `lifecycle-volumes.after-blockvolume-restart.json`
 
-For a support bundle after the restart, run inventory while the cluster is
-still reachable:
+The wrapper already captured inventory before its cleanup (when inventory
+collection is on): inspect that capture in `$ARTIFACT_DIR` first. For a later
+support bundle, run inventory while the cluster is still reachable, into a
+separate output directory.
+
+blockmaster requires a client certificate, and a port-forward does not supply
+one. In the terminal that runs `sw-block ops`, set the TLS variables to the
+`operator-status` certificate the installer issued, in `$SW_BLOCK_TLS_DIR` when
+it was set, otherwise `${XDG_STATE_HOME:-$HOME/.local/state}/sw-block-alpha-tls`
+(do not copy the key into a report or artifact directory). Set `ARTIFACT_DIR` in that terminal
+too. First port-forward:
 
 ```bash
 kubectl -n kube-system port-forward svc/blockmaster 9333:9333
@@ -244,32 +303,38 @@ kubectl -n kube-system port-forward svc/blockmaster 9333:9333
 In another terminal:
 
 ```bash
+ARTIFACT_DIR="$(ls -td /tmp/sw-block-app-demo-* | head -1)"   # the run's artifact directory
+TLS_DIR="${SW_BLOCK_TLS_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/sw-block-alpha-tls}"
+export SW_BLOCK_TLS_CERT="$TLS_DIR/operator-status.crt"
+export SW_BLOCK_TLS_KEY="$TLS_DIR/operator-status.key"
+export SW_BLOCK_TLS_CA="$TLS_DIR/ca.crt"
 sw-block ops inventory \
   --namespace default \
   --master 127.0.0.1:9333 \
-  --out "$ARTIFACT_DIR/ops-inventory-after-restart"
+  --out "$ARTIFACT_DIR/ops-inventory-later"
 
-cat "$ARTIFACT_DIR/ops-inventory-after-restart/volume-inventory-summary.txt"
+cat "$ARTIFACT_DIR/ops-inventory-later/volume-inventory-summary.txt"
 ```
 
 If inventory records a `support_bundle=volumes/<volume>/<replica>` path, inspect
 the nested durable status summary:
 
 ```bash
-cat "$ARTIFACT_DIR/ops-inventory-after-restart/volumes/<volume>/<replica>/volume-status-summary.txt"
+cat "$ARTIFACT_DIR/ops-inventory-later/volumes/<volume>/<replica>/volume-status-summary.txt"
 ```
 
 Cleanup semantics:
 
-- Run-scoped paths under `/var/lib/sw-block/testops-*` are treated as test-owned
-  and are removed by the restart wrapper cleanup.
+- Run-scoped paths under `/var/lib/sw-block/testops-*` are treated as test-owned.
+  The restart wrapper's cleanup only attempts to remove them (a failure is
+  logged in `cleanup.log`, not reported): check on the node that the path is
+  gone.
 - A stable host path such as `/var/lib/sw-block/sw-block-alpha-restart` is
   treated as user-owned retained data. Remove it only when you intentionally
-  want a clean lab:
-
-```bash
-sudo rm -rf -- "$SW_BLOCK_LAUNCHER_STATE_HOSTPATH"
-```
+  want a clean lab, on the node that holds it, and only after
+  `kubectl -n kube-system get deploy,pods -l app=sw-blockvolume` succeeds and
+  lists no holder Deployment or Pod that uses it. Check the path itself before
+  removing it; never remove a shared parent such as `/var/lib/sw-block`.
 
 Do not point `SW_BLOCK_LAUNCHER_STATE_HOSTPATH` at a shared or production data
 directory in this alpha path. This is a restart durability proof, not upgrade,
@@ -277,15 +342,25 @@ node-loss, backup, or restore safety.
 
 ## 6. Inspect Cluster Inventory
 
+blockmaster requires a client certificate, and a port-forward does not supply
+one. In the terminal that runs `sw-block ops`, set the TLS variables to the
+`operator-status` certificate the installer issued, in `$SW_BLOCK_TLS_DIR` when
+it was set, otherwise `${XDG_STATE_HOME:-$HOME/.local/state}/sw-block-alpha-tls`
+(do not copy the key into a report or artifact directory).
+
 Port-forward blockmaster:
 
 ```bash
 kubectl -n kube-system port-forward svc/blockmaster 9333:9333
 ```
 
-In another terminal:
+In another terminal, set the TLS variables, then run inventory:
 
 ```bash
+TLS_DIR="${SW_BLOCK_TLS_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/sw-block-alpha-tls}"
+export SW_BLOCK_TLS_CERT="$TLS_DIR/operator-status.crt"
+export SW_BLOCK_TLS_KEY="$TLS_DIR/operator-status.key"
+export SW_BLOCK_TLS_CA="$TLS_DIR/ca.crt"
 sw-block ops inventory \
   --namespace default \
   --master 127.0.0.1:9333 \
@@ -298,7 +373,7 @@ Read the summary:
 cat /tmp/sw-block-inventory/volume-inventory-summary.txt
 ```
 
-Healthy one-volume shape:
+Healthy one-volume shape (see the namespace note below):
 
 ```text
 inventory_status: ok
@@ -307,6 +382,19 @@ volume: id=pvc-... namespace=default pvc=sw-block-demo-pvc pv=pvc-... rf=1 desir
 replica: volume=pvc-... replica=r1 ... observed=true status=ok lifecycle_owner=pvc-owner-ref owner_ref=PersistentVolumeClaim/default/sw-block-demo-pvc ... support_bundle=volumes/pvc-.../r1
 issues: none
 ```
+
+The inventory looks for generated holder Deployments in its `--namespace` and
+in the holder namespace, `--holder-namespace`. The default is the nonblank value
+of `SW_BLOCK_HELM_NAMESPACE` after trimming whitespace, or `kube-system` if
+unset or blank; the demo's holders are in `kube-system`. The inventory needs
+permission to list Deployments in both.
+
+v1.1.4 and earlier look only in `--namespace` and do not have that flag. When
+the holders run in a different namespace, as with the `--namespace default`
+shown here, they list a serving volume with `generated_deployment_missing` and
+`observed_replicas=0`, and without a per-replica support bundle. With those
+versions, use `sw-block ops cluster` (below) for the control plane's view of the
+replicas.
 
 The per-replica status bundle is under:
 
@@ -329,7 +417,8 @@ product-owned cluster snapshot and timeline that a user, support engineer,
 dashboard, CI job, or AI assistant can read without reconstructing events from
 TestOps logs.
 
-Port-forward the running `blockmaster` Deployment:
+Port-forward the running `blockmaster` Deployment (with the TLS variables of
+section 6 set in the shell that runs `sw-block ops`):
 
 ```bash
 kubectl -n kube-system port-forward deploy/sw-blockmaster 9333:9333
@@ -477,16 +566,23 @@ and the CSI delete answers `delete pending: blockmaster keeps the volume (the vo
 it; ...): <blockmaster's reason>` (FailedPrecondition; `kubectl describe pv` shows it). The PV stays.
 Where the volume's data is decides how long it stays:
 
-- With the default restart persistence (`hostpath`, from v1.1.1), it is
-  `<restartPersistence.stateHostPath>/<replica>/<volume>-<id>/` on the node (by default under
-  `/var/lib/sw-block/k8s/volumes`) and stays there.
+- With the default restart persistence (`hostpath`, from v1.1.1), it is a directory
+  `<replica>/<volume>-<id>/` under the holder's host path, on the holder's node, and stays there.
+  `restartPersistence.stateHostPath` is empty by default and the launcher derives the path, so read the
+  host path and node from the generated holder Deployment instead of assuming one:
+  `kubectl -n kube-system get deploy <holder> -o jsonpath='{.spec.template.spec.volumes[*].hostPath.path} {.spec.template.spec.nodeSelector}'`.
 - With the opt-in `ephemeral` restart persistence (`blockmaster.stateHostPath: ""`), the generated pod's state
-  directory is an emptyDir: the data lives only as long as that pod. Deleting the generated Deployment
-  (`helm uninstall`), a node drain or a reschedule removes it.
+  directory is an emptyDir: the data lives only as long as that pod. A container restart in the same pod keeps
+  it; removing or replacing the pod (deleting the generated Deployment, a node drain, a reschedule) loses it.
+
+Before any manual cleanup of a node's data, check that the holder Deployment and its Pods are gone:
+`kubectl -n kube-system get deploy,pods -l app=sw-blockvolume` must succeed and list none of them.
+`helm uninstall` returning is not that check.
 
 Removing such a volume comes with v1.2.
 
-Run inventory again. Empty cluster is a valid result:
+Run inventory again. Empty cluster is a valid result, unless a volume's delete is still pending (above): then
+its PV and data remain, whatever the inventory lists:
 
 ```text
 inventory_status: ok
@@ -495,12 +591,14 @@ issues: none
 ```
 
 Do not use broad cleanup such as `kubectl delete deploy -A -l
-app=sw-blockvolume` in a shared cluster. Product-owned cleanup and PVC
+app=sw-blockvolume` in a shared cluster (the demo's own cleanup is that broad
+within `kube-system`; see the isolated-cluster requirement in section 3). Product-owned cleanup and PVC
 owner-reference cleanup should only affect matching Seaweed Block workloads.
 
 ## 8. Failure Collection
 
-If the PVC or generated `blockvolume` exists, collect inventory first:
+If the PVC or generated `blockvolume` exists, collect inventory first, with
+blockmaster port-forwarded and the TLS variables of section 6 set:
 
 ```bash
 sw-block ops inventory \
@@ -523,12 +621,22 @@ generated_deployment_missing
 observed_replicas=0 desired_replicas=2
 replica_slot_missing=unknown
 orphan-blockvolume-deploy=<deployment>
+pv_claim_mismatch=<pv>
+holder-claim-unresolved=<deployment>
 blockvolume-process-without-placement=<server>
 status_endpoint_unavailable
 status_endpoint_unreachable=<addr>
 unsupported_cross_node_loopback_attach
 ops_status=unhealthy reason=authority_not_assigned ...
 ```
+
+`pv_claim_mismatch` is on a PVC whose `spec.volumeName` names a PV with
+another claim, for example the claim of an earlier PVC with the same name.
+`holder-claim-unresolved` is on that volume's holder. A holder in the holder
+namespace whose PV claims and annotation all name other namespaces is not
+listed here; run the inventory of that other namespace to see it. For either
+issue, establish which claim owns the volume before taking action. Neither issue
+establishes that a holder can be removed.
 
 ### Mounted Recovery ACK Profiles
 
@@ -542,16 +650,34 @@ when reporting results or setting user expectations.
 
 Stage 1 recovery still uses CSI/node reattach through pod recreate. It does not
 claim transparent in-place I/O continuation. Transparent host-path switching
-requires the later multipath line: iSCSI ALUA plus dm-multipath, or NVMe ANA
-plus native multipath.
+for replicated volumes is withdrawn in v1.1.4 (see below).
 
 Reserved Stage 2 claim profile:
 
 | Profile | Claim label | Validation status |
 | --- | --- | --- |
-| RF=3 `sync-quorum` + iSCSI ALUA | `stage2-iscsi-alua-multipath` | Reserved for the dm-multipath path where the mounted workload stays in place and recovery is proven through ALUA path-state evidence plus a post-failure data check. It is not valid with `best-effort`; the close gate must prove it before it becomes an external recovery claim. |
+| RF=3 `sync-quorum` + iSCSI ALUA | `stage2-iscsi-alua-multipath` | Withdrawn in v1.1.4 (see below). Was reserved for the dm-multipath path where the mounted workload stays in place and recovery is proven through ALUA path-state evidence plus a post-failure data check. It is not valid with `best-effort`; the close gate must prove it before it becomes an external recovery claim. |
 
-#### Stage 2 iSCSI ALUA / dm-multipath Mounted Failover
+#### Stage 2 iSCSI ALUA / dm-multipath Mounted Failover (withdrawn in v1.1.4)
+
+**Withdrawn for replicated volumes in v1.1.4.** After an unplanned failover, a guest that continues on the promoted
+replica can silently lose writes it saw complete after its last flush: under `best_effort` always, under the sync
+modes a small in-flight window. Do not rely on mounted failover for unplanned loss: stop the workload and let the
+filesystem recover. The CSI driver refuses `--stage2-multipath` and skips `--nvme-reconnect-owner` for volumes whose
+`replicationFactor` is not 1; the chart refuses `stage2Multipath.enabled` and `csiNode.nvmeReconnect.enabled` with
+`storageClass.replicationFactor` above 1; `sw-block ops generate-helm-values` refuses `--stage2-multipath` with
+`--replication-factor` above 1. Do not build host multipath across a volume's replica targets by hand either: every
+replica presents the same device identity, so the host joins them as one disk. A host-built NVMe/RDMA session that
+stays connected reopens the promoted replica's backend within about 5 s and continues without an error to the guest;
+disconnect it after an unplanned failover. The CSI driver never logs out or disconnects a replicated volume's
+sessions or paths when it stages one, also not after a failed stage. A fresh stage reuses one to exactly the
+published address and fails with `FailedPrecondition` beside any other until you stop what uses it and disconnect it
+(`nvme disconnect -n <NQN>` or `iscsiadm -m node -T <IQN> --logout`); kubelet then retries the stage. A stage retry
+on a volume that is already mounted checks the target it was staged with, not the new published address: with one
+live path to the old replica it succeeds, so it does not tell you the volume moved. A volume whose
+context has no `replicationFactor` (created before the CSI driver wrote that key) is treated as replicated and refused
+multipath. Planned mounted moves for replicated volumes return in v1.2. The rest of
+this section describes the withdrawn lab contract.
 
 Stage 2 is the transparent mounted-host-path recovery line. It is different
 from Stage 1: the workload pod is not recreated, CSI does not re-stage the
@@ -802,20 +928,23 @@ install, PVC binding, or blockvolume generation rather than replica status.
 
 ### Replacing A Replica
 
-A brand-new replica added to a volume that holds data (a lost node replaced)
-is rebuilt from the primary and heals.
+In v1.1.4, a replica whose missed writes are still in the primary's log can be
+caught up, when the gap is detected and the catch-up is not interrupted (a
+catch-up cut short can leave the replica not ready, a
+[v1.1.4 known issue](releases/v1.1.4.md#known-issue-a-replica-whose-catch-up-was-cut-short-can-stay-not-ready-replicated-volumes-preview)). Past that it needs a rebuild, and the default recovery mode refuses
+rebuilds: the replica stays degraded (`RebuildRefused: "legacy_rebuild_refused"`
+in the primary's `/status/peers`). Replace a replica only with the workload
+stopped and `--recovery-mode dual-lane` on the primary and its replicas, by the
+[replacement procedure](releases/v1.1.4.md#known-issue-replacing-a-replica-replicated-volumes-preview),
+including its single-block trigger. A dual-lane rebuild connects to each
+replica's data port + 1, so the primary must reach that port as well as the
+data port. A replica whose data differs from the
+primary's is not recovered in this release: keep its data directory and report
+it.
 
-A replica removed and added back with its older data directory does not heal
-in v1: its store still holds the earlier rebuild's base, and the next rebuild
-is refused. The replica reports it on its heartbeat slot, named, and stays
-ineligible:
-
-```text
-unhealthy_reason=rebuild_retained_base
-```
-
-To recover it: stop that replica, wipe its data directory, and add it back as
-a new replica. It is then rebuilt from the primary.
+Through v1.1.3, a replica removed and added back with its older data directory
+reported `unhealthy_reason=rebuild_retained_base` and was recovered by wiping
+its data directory and adding it back. That is not a procedure for v1.1.4.
 
 ## 9. Retry After Interruption
 

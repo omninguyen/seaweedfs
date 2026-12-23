@@ -1,8 +1,8 @@
 # Standalone deployment (systemd)
 
 **Use this when:** you run `blockmaster` and `blockvolume` directly on a Linux
-host, outside Kubernetes, for example as a local disk for VMs or for the agent
-workspace proof of concept.
+host, outside Kubernetes, for example as a local disk for VMs or for agent
+workspace disks.
 
 **Source of truth:** the flag definitions in `cmd/blockmaster/main.go`
 (`parseFlags`), `cmd/blockvolume/main.go` (`parseFlags`) and
@@ -28,16 +28,22 @@ From v1.0.0 to v1.0.1, follow [Upgrade from v1.0.0 to v1.0.1](upgrade-v1.0.1.md)
 The unit and settings files must come from the same commit as your
 binaries. Always pin a full commit id (or a release tag once one exists),
 never a branch name such as `main`. Run every command on this page from the
-root of that checkout:
+`seaweed-block` directory of that checkout:
 
 ```bash
-git clone https://github.com/seaweedfs/seaweed-block && cd seaweed-block
+git clone https://github.com/seaweedfs/seaweedfs && cd seaweedfs/seaweed-block
 git checkout <commit>   # the commit your binaries come from
 ```
 
+That is the SeaweedFS repository, which holds Seaweed Block from v1.1.2. For
+binaries from v1.1.1 or earlier (a commit of the standalone repository), use
+`git clone https://github.com/seaweedfs/seaweed-block && cd seaweed-block`
+instead, and `https://raw.githubusercontent.com/seaweedfs/seaweed-block/<full-commit-id>/`
+for the downloads below.
+
 `<commit>` is the commit in your image tag (`sha-<commit>`) or the one you
 built. Without git, download the same paths from
-`https://raw.githubusercontent.com/seaweedfs/seaweed-block/<full-commit-id>/`
+`https://raw.githubusercontent.com/seaweedfs/seaweedfs/<full-commit-id>/seaweed-block/`
 into a directory with the same layout (`deploy/config/`, `deploy/systemd/`)
 and run from there, with the binaries in that directory too. If your image's
 commit has no `deploy/` directory (images published before these files were
@@ -186,9 +192,12 @@ Do these steps before you start blockvolume:
    ```
 
    **Replicated volumes in this release** are a preview: under a writing guest
-   a replica that misses writes is not caught up by itself, a durability
-   shortfall is an immediate I/O error, and `sync-all` refuses writes while any
-   replica is down (see
+   a replica that misses writes is caught up only while the primary's log
+   still holds them (past that, the default recovery mode refuses the rebuild;
+   see the
+   [replacement procedure](releases/v1.1.4.md#known-issue-replacing-a-replica-replicated-volumes-preview)), a durability
+   shortfall becomes an I/O error once the host's retries run out, and
+   `sync-all` refuses writes while any replica is down (see
    [replicated volumes (preview)](operator-guide.md#replicated-volumes-preview)).
    - **One replicated factor per cluster.** `--expected-slots-per-volume` is one
      number for the whole cluster, and blockmaster decides only replicated
@@ -221,11 +230,9 @@ Do these steps before you start blockvolume:
      - With `best-effort` (the default of `--replication-ack`) a write is
        acknowledged after the primary's own sync, with no replica, so
        blockmaster does not replace a lost primary by itself: the volume
-       waits and is shown as `best_effort_no_automatic_failover`. Only the
-       operator's failover changes its primary, and it can lose the writes
-       acknowledged last; an old primary that is only partitioned keeps
-       accepting writes that the new primary never sees. For a replicated
-       volume whose acknowledged writes must survive a failover, set
+       waits and is shown as `best_effort_no_automatic_failover`, and
+       `sw-block ops failover` refuses it. For a replicated volume whose
+       acknowledged writes must survive the loss of its primary, set
        `--replication-ack` to `sync-quorum` (or `sync-all`).
      - A volume whose replicas answer with no profile, or with another one
        than blockmaster's `--launcher-replication-ack`, is not replaced by
@@ -236,9 +243,11 @@ Do these steps before you start blockvolume:
        is unknown, not failed: it is not replaced by itself. Nor is a
        restarted primary inside its start grace.
      - When the round cannot decide (too few replicas answer), the volume
-       waits and is shown as `fence_round_incomplete`. The operator then
-       powers the old node off or cuts it from its clients, and runs
-       `sw-block ops failover` with `--confirm-old-node-off`.
+       waits and is shown as `fence_round_incomplete` until enough replicas
+       answer. The operator's failover runs the same round, so it is refused
+       too while they stay silent. Enough answers do not end the wait by
+       themselves: a ready replica must hold the highest fenced end;
+       otherwise the volume waits and is shown as `highest_end_not_ready`.
      - On a static `--topology` nothing is replaced by itself: the operator's
        failover is the only way.
      - The operator's failover needs blockmaster started with
@@ -250,9 +259,10 @@ Do these steps before you start blockvolume:
      but still reachable by its clients can serve reads of its old data until
      the partition ends. With `sync-quorum` or `sync-all` its writes are
      refused, because the replicas it replicates to are fenced at the new
-     epoch; with `best-effort` it keeps accepting them (above). The same holds
-     after the operator's failover. Power the old node off or cut it from its clients to
-     end this window.
+     epoch; with `best-effort` nothing fences it, so it keeps accepting them,
+     and blockmaster does not replace it. With `sync-quorum` or `sync-all` the
+     same holds after the operator's failover. Power the old node off or cut it
+     from its clients to end this window.
 
 3. **Start blockvolume with the identity of one slot.** `--volume-id`,
    `--replica-id` and `--server-id` (`SWB_VOLUME_ID`, `SWB_REPLICA_ID`,
@@ -393,7 +403,7 @@ volume or prove frontend readiness.
 | `SWB_MASTER_EXPECTED_SLOTS` | `--expected-slots-per-volume` | `3` | Replica slots per volume; `1` for a single replica |
 | `SWB_MASTER_FRESHNESS_WINDOW` | `--freshness-window` | `30s` | How long a heartbeat stays fresh |
 | `SWB_MASTER_PENDING_GRACE` | `--pending-grace` | `1s` | Startup grace before a missing observation is unsupported |
-| `SWB_MASTER_WORKSPACE_RPC` | `--workspace-rpc` | `false` | Workspace lease, revocation and move RPCs; HEAD is read through the layout catalog (`--chunk-filer`, `--chunk-path` in `SWB_MASTER_EXTRA_ARGS`) |
+| `SWB_MASTER_WORKSPACE_RPC` | `--workspace-rpc` | `false` | Workspace lease, revocation and move RPCs; HEAD is read through the layout catalog (`--chunk-filer`, `--chunk-path`, and for SeaweedFS gRPC TLS `--chunk-tls-cert`, `--chunk-tls-key`, `--chunk-ca`, in `SWB_MASTER_EXTRA_ARGS`) |
 | `SWB_MASTER_WORKSPACE_MAX_CLOCK_SKEW` | `--workspace-max-clock-skew` | `20s` | Clock-skew bound for workspace leases and forced moves; must be >10.1s and <60s so half-skew exceeds the configured fence-exit budget, assuming normal scheduling |
 | `SWB_MASTER_EXTRA_ARGS` | any | empty | Other flags; the Kubernetes `--launcher-*` and `--lifecycle-*` flags are set by the Helm chart |
 
@@ -408,7 +418,7 @@ volume or prove frontend readiness.
 | `SWB_HEARTBEAT_INTERVAL` | `--heartbeat-interval` | `2s` | Heartbeat interval |
 | `SWB_RECOVER_TIMEOUT` | `--recover-timeout` | `30s` | Time without completed recovery work before reporting `recovery_stalled` (paused while awaiting master authority) |
 | `SWB_DURABLE_ROOT` | `--durable-root` | empty (in memory, not durable) | Storage directory; writable by the service user |
-| `SWB_DURABLE_IMPL` | `--durable-impl` | empty (auto) | Auto creates new volumes as `walstore`, opens existing ones with their on-disk format, and refuses a `walstore-chunk` root; so does every explicit value other than `walstore-chunk` (a chunk root holds data that may live only in the remote HEAD: open it with `--durable-impl=walstore-chunk` and its remote configuration). Explicit: `walstore`, `walstore-chunk` (workspace, proof of concept). The removed experimental engines (`smartwal`, `parallel-walstore`) are refused. The examples set `walstore`. |
+| `SWB_DURABLE_IMPL` | `--durable-impl` | empty (auto) | Auto creates new volumes as `walstore`, opens existing ones with their on-disk format, and refuses a `walstore-chunk` root; so does every explicit value other than `walstore-chunk` (a chunk root holds data that may live only in the remote HEAD: open it with `--durable-impl=walstore-chunk` and its remote configuration). Explicit: `walstore`, `walstore-chunk` (checkpointed mode). The removed experimental engines (`smartwal`, `parallel-walstore`) are refused. The examples set `walstore`. |
 | `SWB_DURABLE_BLOCKS` | `--durable-blocks` | `2048` | Blocks on first create |
 | `SWB_DURABLE_BLOCKSIZE` | `--durable-blocksize` | `4096` | Block size on first create |
 | `SWB_NVME_LISTEN` | `--nvme-listen` | empty (off) | NVMe/TCP target; loopback only, no authentication |
@@ -426,7 +436,7 @@ volume or prove frontend readiness.
 | `SW_BLOCK_ISCSI_CHAP_USERNAME`, `SW_BLOCK_ISCSI_CHAP_SECRET` | `--iscsi-chap-username`, `--iscsi-chap-secret` | empty | Target-side CHAP; requires `--iscsi-listen` |
 | `SWB_REPLICATION_ACK` | `--replication-ack` | `best-effort` | `best-effort`, `sync-quorum` or `sync-all` |
 | `SWB_WAL_RETENTION_LSNS` | `--wal-retention-lsns` | `0` | walstore: WAL kept past the checkpoint for catch-up |
-| `SWB_RECOVERY_MODE` | `--recovery-mode` | `legacy` | `legacy` or `dual-lane` rebuild |
+| `SWB_RECOVERY_MODE` | `--recovery-mode` | `legacy` | `dual-lane` rebuilds a replica that fell behind the primary's WAL; `legacy` refuses that rebuild and the replica stays degraded (`legacy_rebuild_refused`). Set `dual-lane` on the primary and on its replicas: a dual-lane replica also listens on its data port + 1, which the primary must reach. Only the sending primary refuses: a replica still accepts a legacy rebuild from a primary not yet upgraded, so upgrade primaries first. Until both ends run `dual-lane`, a lagging replica stays degraded: a `legacy` primary refuses the rebuild, and a `dual-lane` primary cannot reach a replica that does not listen on port + 1 |
 | `SWB_DEGRADED_PROBE_INTERVAL` | `--degraded-probe-interval` | `0` (off) | Degraded-peer probe interval |
 | `SWB_DEGRADED_PROBE_COOLDOWN_BASE` / `_CAP` | `--degraded-probe-cooldown-base` / `-cap` | `5s` / `60s` | Per-peer probe backoff |
 | `SWB_CHUNK_FILER` | `--chunk-filer` | empty | SeaweedFS filer gRPC address; required with `walstore-chunk` |
@@ -437,7 +447,7 @@ volume or prove frontend readiness.
 | `SWB_CHUNK_UPLOAD_CONCURRENCY` | `--chunk-upload-concurrency` | `8` | Parallel chunk uploads (1..64) |
 | `SWB_CHUNK_CONTROL_ENDPOINT` | `--chunk-control-endpoint` | `false` | `/chunk/*` routes on the status listener |
 | `SWB_WORKSPACE_LEASE` | `--workspace-lease` | `false` | Required for walstore-chunk: require a master lease; fail closed without one |
-| `SWB_VOLUME_EXTRA_ARGS` | any | empty | Other flags (Kubernetes gate and source-gated flags) |
+| `SWB_VOLUME_EXTRA_ARGS` | any | empty | Other flags (Kubernetes gate and source-gated flags; SeaweedFS gRPC TLS: `--chunk-tls-cert`, `--chunk-tls-key`, `--chunk-ca`) |
 
 The `--chunk-*` and `--workspace-lease` flags are refused unless
 `--durable-impl=walstore-chunk`; leave them at their defaults otherwise.
@@ -463,17 +473,26 @@ are not qualified here, and a master lacking the report is refused at the bound.
   authentication. Keep them on loopback or a trusted network.
 - A volume's geometry is fixed when it is created. Changing
   `SWB_DURABLE_BLOCKS` later has no effect on an existing volume.
-- **Put `SWB_DURABLE_ROOT` on low-latency storage (NVMe or equivalent).**
-  - **Why:** the root holds the volume's WAL, and every guest flush is acknowledged only after an fsync there. The root's fsync latency is therefore the floor of the guest's flush latency, at all times.
+- <a id="durable-root-storage"></a>**Put the durable root (`SWB_DURABLE_ROOT`, `--durable-root`), which holds the WAL, on low-latency local storage (NVMe or equivalent).** Guest flush latency depends on the durable root's sync latency when writes need syncing. Snapshots and cuts that sync the store can also take longer on slower storage.
+  - **Why:** the root holds the volume's WAL. blockvolume acknowledges a flush that covers unsynced writes only after a sync there that covers them has completed. A flush that finds every write already synced may be answered without a new one.
   - **Attach shows it too:** attaching or taking over a volume runs synchronous writes on the root (the store open and recovery, then the HEAD claim's local seed: an fsync and a checkpoint publish).
     - **Measured on one host,** with its root on another disk (not NVMe), in half of the attaches: that fsync took 158-171 ms and the checkpoint publish 0.5-1.0 s.
     - **On an NVMe root,** and in that disk's other attaches: the fsync took 50-75 microseconds and the publish 2-3 milliseconds.
     - **Cause:** not yet established.
   - **Check the device:** `lsblk -d -o NAME,ROTA,TRAN,MODEL`, and the line blockvolume logs at start, `storage: WAL/extent sync=... file=... reason=...`, whose reason names the root's device.
-- **NVMe/TCP needs native NVMe multipath on the host (`nvme_core multipath=Y`, the Ubuntu default).**
-  The device lookup below, and the CSI node plugin's, find the namespace as an `nvmeXnY` entry under
-  `/sys/class/nvme-subsystem/nvme-subsysN/`; with multipath off that directory holds no namespace entry and
-  neither finds the device. Check: `cat /sys/module/nvme_core/parameters/multipath` must print `Y`.
+  - **Nothing checks it for you, and the defaults do not choose a disk:** blockvolume does not check the disk's latency or media type. The shipped units and `sw-block volume start` put the root under `/var/lib/sw-block-volume`, and the ublk unit (`sw-blockvolume-ublk.service`) under `/var/lib/sw-block-volume-ublk`. The units use `ProtectSystem=strict` and grant persistent volume storage under their own `StateDirectory`; changing the durable root alone does not grant write access to another disk. Keep the path and mount the disk there or above it, before the volume is created: a disk mounted over an existing root hides the local data already there. With the Helm chart the root inside the pod is under `blockmaster.durableRoot`, `/var/lib/sw-block` by default. With the chart's default values, the node directory behind it is `/var/lib/sw-block/k8s/volumes`; for other values see [where volume data lives](../charts/seaweed-block/README.md#where-volume-data-lives). All these defaults are on the host's root disk unless another filesystem is mounted there.
+- **The device lookups work with native NVMe multipath on or off** (`nvme_core.multipath`; `Y` is the Ubuntu
+  default). The lookup below, and the CSI node plugin's, ask each `/sys/block/nvmeXnY` for its subsystem
+  (`device/subsysnqn`), which is there in both modes. With multipath off the namespace is not listed under
+  `/sys/class/nvme-subsystem/nvme-subsysN/`, so do not look for it there. To see the mode:
+  `cat /sys/module/nvme_core/parameters/multipath`. With multipath off, connect one path only: each further path
+  is another block device of the same disk. The CSI node plugin refuses a volume published with several portals on
+  such a node before it connects anything, and one that shows more than one device. Under a mount it adds or
+  replaces no path there: a volume whose published portal changes, or whose path is lost, must be unstaged and
+  staged again. It attempts to load `nvme_core` when the module is absent, leaves the mode unknown when that
+  fails, and treats a kernel that does not show the parameter as one without native multipath. It also stages no
+  NVMe volume on a node while any NVMe namespace or controller there cannot be read in sysfs (each stage waits
+  30 s and names the entry). The other steps of this page were measured with multipath on.
 - **A partition longer than `--ctrl-loss-tmo` less about 50 s (about 130 s with the 180 s in the commands on this
   page) removes the disk from the guest:** the holder serves again about 50 s after the link is back, and by then
   the host has given up on the controller and the namespace's device has gone. A longer value, or
@@ -512,7 +531,7 @@ mini uses the commands of the sections below; the steps there remain the way to 
 
 `sw-block volume start` and `sw-block volume stop` run one volume as an instance of the template unit `sw-blockvolume@<volume>.service` (`deploy/systemd/sw-blockvolume@.service`). Each is one command for the whole job; each prints every step before it runs it and stops at the first step that answers otherwise than expected, saying how to go on. Both need root (`sudo`): they write under `/etc/sw-block` and run `systemctl`.
 
-**`sudo sw-block volume start <volume> --server-id S --replica-id R --data-addr A --ctrl-addr A --status-addr 127.0.0.1:P --size 1GiB --nvme-listen A [--chunk-filer F]`**
+**`sudo sw-block volume start <volume> --server-id S --replica-id R --data-addr A --ctrl-addr A --status-addr 127.0.0.1:P --size 1GiB --nvme-listen A [--chunk-filer F [--chunk-tls-cert C --chunk-tls-key K --chunk-ca CA]]`**
 - It starts an **existing volume**: one already in blockmaster's cluster spec. Creating a volume from this command comes later; until then, for a new volume add it to the cluster spec and restart blockmaster (see "Required setup" above), then run `volume start`.
 - It writes `/etc/sw-block/volumes/<volume>.env` (the keys of `deploy/config/blockvolume.env`), resolves the volume's layout id at `--master` (with `--chunk-filer`: walstore-chunk), runs `systemctl enable --now`, waits until `/status` reports the volume Healthy (`--wait`, default 2m), and prints the connect command.
 - The unit's volume id is its instance name; the local data goes to `/var/lib/sw-block-volume/<volume>` unless `--durable-root` says otherwise.
@@ -577,31 +596,66 @@ device; it only creates local backing files, a topology file and logs under
 [write test (scratch host only)](#write-test-scratch-host-only).
 
 Needs Linux, bash, `nvme-cli`, `ss` (iproute2), `lsblk`, `curl`, `sudo`, and
-the binaries from [Install](../README.md#install) in the current directory.
+the binaries from the [quick start's download](../README.md#quick-start-explained) in the current directory.
 Paste the blocks into one bash shell. A failed check returns an error instead
 of exiting your shell.
 
+This trial runs `blockvolume` as your own user. The service's volume lock
+directory (`/run/sw-block/locks`) belongs to the `sw-block` user with mode
+0700, so an ordinary user cannot use it; do not change its permissions. Like
+`sw-block mini`, the trial keeps its volume lock in a private directory of its
+own (`--volume-lock-dir-test-only ./locks`, which `blockvolume` creates; refused
+under systemd). That lock does not see a unit's or another mini's lock, so it
+does not keep them out: run the trial only on a host where no
+`sw-blockvolume@v1` unit, mini or other process serves volume `v1`.
+
+Start from a new, empty directory: the block below fails if `swb` exists or
+cannot be set up, and `swb_start` then refuses to run.
+
 ```bash
 NQN=nqn.2026-05.io.seaweedfs:v1
-sudo modprobe nvme_tcp
-mkdir -p swb/master swb/vol && cd swb
-printf 'volumes:\n  - volume_id: v1\n    slots:\n      - replica_id: r1\n        server_id: s1\n' > topology.yaml
+SWB_SETUP=
+sudo modprobe nvme_tcp &&
+  mkdir swb && mkdir swb/master swb/vol && cd swb &&
+  printf 'volumes:\n  - volume_id: v1\n    slots:\n      - replica_id: r1\n        server_id: s1\n' > topology.yaml &&
+  SWB_SETUP=1 ||
+  { echo "STOP: swb exists or could not be set up"; false; }
 
 swb_alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
 swb_owns()  { ss -ltnpH "sport = :$1" | grep -q "pid=$2,"; }   # port $1 held by pid $2
+swb_nqn() {   # prints connected or absent; fails when a subsystem record cannot be read
+  local s n subs st=absent
+  { [ -d /sys/class/nvme-subsystem ] && [ -x /sys/class/nvme-subsystem ] && subs=$(ls -A /sys/class/nvme-subsystem); } || { echo "STOP: the NVMe subsystem list cannot be searched or read" >&2; return 1; }
+  for s in $subs; do   # names from the listing above; every subsystem record must be readable
+    case "$s" in nvme-subsys*) ;; *) continue ;; esac
+    read -r n < "/sys/class/nvme-subsystem/$s/subsysnqn" || { echo "STOP: $s cannot be read" >&2; return 1; }
+    [ "$n" != "$NQN" ] || st=connected
+  done
+  echo "$st"
+}
 swb_stop() {   # idempotent: undoes only what swb_start did; safe to run again
-  [ -n "$SWB_OWN_NQN" ] && grep -qsx "$NQN" /sys/class/nvme-subsystem/nvme-subsys*/subsysnqn &&
-    sudo nvme disconnect -n "$NQN" >/dev/null
-  local p
+  local p st
+  if [ -n "$SWB_OWN_NQN" ]; then
+    st=$(swb_nqn) || { echo "cannot tell whether $NQN is connected: nothing stopped"; return 1; }
+    if [ "$st" = connected ]; then
+      sudo nvme disconnect -n "$NQN" >/dev/null && st=$(swb_nqn) && [ "$st" = absent ] ||
+        { echo "nvme disconnect failed: $NQN may still be connected; nothing stopped"; return 1; }
+    fi
+  fi
   for p in $VPID $MPID; do swb_alive "$p" && kill "$p"; done
   [ -n "$VPID$MPID" ] && wait $VPID $MPID 2>/dev/null
+  for p in $VPID $MPID; do
+    swb_alive "$p" && { echo "process $p still runs: run swb_stop again"; return 1; }
+  done
   SWB_OWN_NQN= VPID= MPID=
-  return 0
+  echo stopped
 }
 swb_start() {
+  [ "$SWB_SETUP" = 1 ] || { echo "refusing: the setup block did not succeed"; return 1; }
   [ -z "$VPID$MPID" ] || { echo "refusing: run swb_stop first"; return 1; }
-  grep -qsx "$NQN" /sys/class/nvme-subsystem/nvme-subsys*/subsysnqn &&
-    { echo "refusing: $NQN is already connected"; return 1; }
+  local st
+  st=$(swb_nqn) || { echo "refusing: cannot tell whether $NQN is connected"; return 1; }
+  [ "$st" = absent ] || { echo "refusing: $NQN is already connected"; return 1; }
   SWB_OWN_NQN=1   # from here on, a connection with this NQN is this run's
   ../blockmaster --authority-store ./master --listen 127.0.0.1:9180 \
     --topology ./topology.yaml --expected-slots-per-volume 1 > master.log 2>&1 &
@@ -610,7 +664,8 @@ swb_start() {
   ../blockvolume --master 127.0.0.1:9180 --server-id s1 --volume-id v1 --replica-id r1 \
     --data-addr 127.0.0.1:9201 --ctrl-addr 127.0.0.1:9202 --status-addr 127.0.0.1:9203 \
     --durable-root ./vol --durable-impl walstore --durable-blocks 65536 \
-    --nvme-listen 127.0.0.1:4420 --nvme-subsysnqn "$NQN" > volume.log 2>&1 &
+    --nvme-listen 127.0.0.1:4420 --nvme-subsysnqn "$NQN" \
+    --volume-lock-dir-test-only ./locks > volume.log 2>&1 &
   VPID=$!
   # Ready within 30 s: both processes alive, port 9180 held by our blockmaster
   # and port 4420 by our blockvolume.
@@ -627,13 +682,11 @@ swb_start() {
     { echo "nvme connect failed"; swb_stop; return 1; }
 }
 swb_show() {   # read-only: the namespace under our NQN, then the volume status
-  local s b found=
-  for s in /sys/class/nvme-subsystem/nvme-subsys*; do
-    [ "$(cat "$s/subsysnqn" 2>/dev/null)" = "$NQN" ] || continue
-    for b in "$s"/nvme*n*; do
-      [ -e "/sys/block/${b##*/}" ] || continue
-      ls -l "/dev/${b##*/}"; lsblk "/dev/${b##*/}"; found=1
-    done
+  local b found=
+  for b in /sys/block/nvme*n*; do
+    [[ ${b##*/} =~ ^nvme[0-9]+n[0-9]+$ ]] || continue   # a namespace, not a hidden path device (nvme0c0n1)
+    [ "$(cat "$b/device/subsysnqn" 2>/dev/null)" = "$NQN" ] && [ -b "/dev/${b##*/}" ] || continue
+    ls -l "/dev/${b##*/}"; lsblk "/dev/${b##*/}"; found=1
   done
   [ -n "$found" ] || echo "no namespace for $NQN yet"
   curl -s 'http://127.0.0.1:9203/status?volume=v1'; echo
@@ -653,10 +706,17 @@ swb_stop
 If you interrupt a step (Ctrl-C) or one fails midway, run `swb_stop` again.
 It disconnects the NQN only if this run connected it, and stops only the two
 recorded processes that are still alive, so repeating it is safe. If the shell
-itself was closed, the recorded PIDs are gone: find the processes with
-`pgrep -af 'blockvolume --master 127.0.0.1:9180'` and
-`pgrep -af 'blockmaster --authority-store ./master'`, stop them, and run
-`sudo nvme disconnect -n nqn.2026-05.io.seaweedfs:v1` if it is still listed.
+itself was closed, the recorded PIDs and the record of whether this run
+connected the NQN are gone. Continue only if you can confirm that the NQN
+connection and both processes belong to this trial and that nothing uses the
+device (no mount); a matching NQN or `pgrep` line alone does not show that.
+If unsure, stop, leave everything running, and report it.
+Disconnect first, as `swb_stop` does: in a new bash shell, set `NQN=nqn.2026-05.io.seaweedfs:v1` and define
+`swb_nqn` again from the block above. If `swb_nqn` prints `connected`, run
+`sudo nvme disconnect -n "$NQN"`. Continue only when `swb_nqn` then prints
+`absent`; otherwise stop and leave both processes running. Then find the
+processes with `pgrep -af 'blockvolume --master 127.0.0.1:9180'` and
+`pgrep -af 'blockmaster --authority-store ./master'`, and stop them.
 
 For a same-host device without NVMe/TCP, use ublk instead (needs root and the
 `ublk_drv` kernel module). In `swb_start`: refuse if `/dev/ublkb0` already
@@ -671,15 +731,18 @@ and `lsblk`, and stop it with `sudo kill $VPID`, since it runs as root.
 > VM that has no data you need and no other Seaweed Block NVMe target
 > connected.
 
-Use the self-checking script from a checkout, at the repository root, instead
-of typing destructive commands by hand:
+Use the self-checking script from a checkout, in its `seaweed-block` directory,
+instead of typing destructive commands by hand:
 
 ```bash
 SW_BLOCK_DURABLE_IMPL=walstore bash scripts/run-nvme-os-smoke.sh "$PWD"
 ```
 
 `scripts/run-nvme-os-smoke.sh` runs under `set -euo pipefail`, so any failed
-step stops it. In order, it:
+step stops it. It starts `blockvolume` as the calling user with the service's
+lock directory, so run it as a user that can write `/run/sw-block/locks`
+(provisioned by the shipped tmpfiles entry for the `sw-block` user), on a host
+where nothing else serves its volume. In order, it:
 
 - builds `blockmaster` and `blockvolume` into its work directory
   (`SW_BLOCK_NVME_WORK_DIR`, default `/tmp/sw-block-nvme-os`), unless binaries
@@ -783,6 +846,13 @@ retries or polls automatically.
 
 **Consistency.** A snapshot is crash-consistent:
 - it holds every write the volume acknowledged up to the cut;
+- that holds while the holder keeps running from the request to the cut. A write can be acknowledged before it is
+  durable. If the holder crashes before the write is flushed, the recovered volume and a snapshot completed by
+  retrying with the same request ID may omit that write. When the snapshot must hold a particular write, flush it
+  first. A flush that succeeds after the write and before the snapshot request, with the same holder serving
+  throughout, makes the write durable on local storage. If that storage is lost, recovery uses the last published
+  cut. Writes that cut did not include may be missing from the recovered volume and a snapshot completed by retrying
+  the request;
 - a guest file system restored from it replays its journal;
 - data an application had not fsynced may be missing.
 

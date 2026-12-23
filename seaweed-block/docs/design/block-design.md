@@ -7,7 +7,7 @@ The design is split into three documents: this shared core and one document per 
 | Document | Covers |
 |---|---|
 | Core design (this document) | **Part 1**, the core block service: frontends and the Backend contract, walstore, the removed experimental engines, durability and `Sync`, the authority model, the replication engine, recovery. **Part 2**, verification, lessons and known issues across the codebase. |
-| [Agent workspace design](agent-workspace-design.md) | Agent workspace disks (proof of concept): a frontend, local walstore and a SeaweedFS chunk backend; one replica per workspace with durability from snapshots; the cut, the two-level manifest, snapshots, forks, GC, leases and host moves; the security model. |
+| [Agent workspace design](agent-workspace-design.md) | Agent workspace disks (checkpointed mode): a frontend, local walstore and a SeaweedFS chunk backend; one replica per workspace with durability from snapshots; the cut, the two-level manifest, snapshots, forks, GC, leases and host moves; the security model. |
 | [Kubernetes block design](kubernetes-block-design.md) | Kubernetes block volumes (alpha): the CSI driver, Helm and the operator controllers, RF=2/3 replication and failover from the product view, iSCSI ALUA, multipath and NVMe/TCP ANA, authority promotion, readiness, the operation layer. |
 
 Code references name a file and a function, not a line number, so they stay valid as the code changes. Test references name the test function and its file. "Model-checked" means the protocol was specified in TLA+ and checked exhaustively with TLC at small scale. The specifications are in [`docs/spec/`](../spec/README.md); Go regression tests are the in-repo evidence for every counterexample found that way.
@@ -231,7 +231,7 @@ stateDiagram-v2
 | Each move request id gets exactly one epoch | `workspace.go` `MoveWorkspace`, `sameWorkspaceRequest` | `TestWorkspaceForcedMoveRequiresExplicitForceAndLeaseExpiry` (`core/authority/workspace_test.go`) | yes |
 | A deleted volume id is never created again | `core/host/master/services.go` (deletion reservations) | `TestMarkVolumeDeleting_ReservesUnknownIdsAndSurvivesDeleteAndRestart` (`core/host/master/volume_deleting_test.go`) | yes |
 
-**Review directions.** Any new way to publish an assignment must go through the publisher's epoch rule; nothing else may construct an epoch. The control plane has no authentication today (see Known issues), so every destructive RPC is reachable by anyone who can reach the port.
+**Review directions.** Any new way to publish an assignment must go through the publisher's epoch rule; nothing else may construct an epoch. Without authentication, blockmaster gRPC is restricted to loopback and does not authenticate callers (see Known issues). Authenticated startup requires mutual TLS, a role file and an audit log; incomplete settings are refused. With mutual TLS, the role file maps client certificates to the roles used to authorize RPCs.
 
 ## 1.6 Replication and failover
 
@@ -248,7 +248,7 @@ This section is the replication engine as a core component. Kubernetes volumes u
 
 **Catch-up and rebuild.** The engine decides per peer (`core/engine/state.go` `RecoveryDecision`):
 - **catch-up** when the gap is still in the primary's WAL: replay WAL entries;
-- **rebuild** when it is not: a dual-lane session copies the base image while also feeding live WAL entries, and the receiver arbitrates per LBA with a bitmap ("WAL has won base") (`core/recovery/doc.go`). While a rebuild is active, the primary's checkpoint is clamped to the session's pin floor so the WAL it needs is retained (`walstore.go` `persistCheckpointReleasing`).
+- **rebuild** when it is not: a dual-lane session copies the base image while also feeding live WAL entries, and the receiver arbitrates per LBA with a bitmap ("WAL has won base") (`core/recovery/doc.go`). After the base lane finishes, the seal before the barrier sends every write readable in the primary's store, or refuses and fails the session, and the barrier's close takes that sealed cut as its witness (`core/transport/wal_shipper.go` `SealSession`). While a rebuild is active, the primary's checkpoint is clamped to the session's pin floor so the WAL it needs is retained (`walstore.go` `persistCheckpointReleasing`).
 
 **Promotion.** A replica is promotion-ready only if it is a member, reachable, caught up, has completed its fence at the current epoch, and has delivered the post-rebuild durable acknowledgement (`core/engine/promotion_ready.go` `BuildPromotionReadyFact`).
 
@@ -257,22 +257,24 @@ stateDiagram-v2
   [*] --> Unknown
   Unknown --> Healthy: probe, then a barrier whose (last data epoch, end) the primary's epoch table finds in sync
   Healthy --> Degraded: barrier or ship failure
+  Healthy --> Degraded: peer queue saturated, an enqueue to a full queue saw no job taken or frame written for 10 s
   Healthy --> NeedsRebuild: seed barrier finds diverged history (another epoch at the same LSNs, or a tail above the frontier), via Degraded
-  Degraded --> CatchingUp: gap within the primary's WAL
+  Degraded --> CatchingUp: next LSN R + 1 at or above the WAL's first LSN S
   CatchingUp --> CatchingUp: identical recovery facts retain the prepared session
   CatchingUp --> CatchingUp: active session refuses promotion readiness
   Healthy --> Healthy: delayed probe retains completed durable R
   Healthy --> Healthy: completed recovery certifies P, prune version suffix
+  Healthy --> Healthy: live ship moves the shipper cursor only over an LSN written or acknowledged
   CatchingUp --> Healthy: caught up to the target and reconciled in sync by (epoch, LSN)
   CatchingUp --> Degraded: catch-up fails
-  Degraded --> Healthy: recovers and reconciles in sync by (epoch, LSN), never by length
+  Degraded --> Healthy: recovers and reconciles in sync by (epoch, LSN), never by length, with no degrade since the heal began
   Degraded --> NeedsRebuild: a heal's reconciliation finds diverged history
-  Degraded --> NeedsRebuild: gap beyond WAL retention or retries exhausted
+  Degraded --> NeedsRebuild: R + 1 below S (beyond WAL retention) or retries exhausted
   CatchingUp --> NeedsRebuild: WAL recycled
   NeedsRebuild --> [*]: terminal for this peer
 ```
 
-(Peer states and allowed transitions are in `core/replication/peer.go` `ReplicaState`, `replicaStateTransitionAllowed`. Every route to `Healthy` from a recovery verdict goes through `ReplicaPeer.HealIfInSync`: a barrier in this session whose (last data epoch, end) the primary's epoch table (`core/transport/epoch_table.go`, `SharedEnd`) finds in sync; diverged history goes to `NeedsRebuild` and is never counted. `NeedsRebuild` is terminal in this state machine; the rebuild itself runs as a separate dual-lane session, and the Kubernetes line drives it through an opt-in operator path, see the [Kubernetes block design](kubernetes-block-design.md#4-replication-and-failover).)
+(Peer states and allowed transitions are in `core/replication/peer.go` `ReplicaState`, `replicaStateTransitionAllowed`. Every route to `Healthy` from a recovery verdict goes through `ReplicaPeer.HealIfInSync`: a barrier in this session whose (last data epoch, end) the primary's epoch table (`core/transport/epoch_table.go`, `SharedEnd`) finds in sync, and no degrade, new recovery session, divergence or rebuild refusal reached the peer after the heal began (`INV-REPL-HEAL-NOT-STALE-001`); diverged history goes to `NeedsRebuild` and is never counted. `NeedsRebuild` is terminal in this state machine; the rebuild itself runs as a separate dual-lane session, and the Kubernetes line drives it through an opt-in operator path, see the [Kubernetes block design](kubernetes-block-design.md#4-replication-and-failover).)
 
 **Epoch table** (`core/transport/epoch_table.go`): each volume's durable record of the first LSN of every epoch it holds data from; an entry's identity is (epoch, LSN). A recovery ships history whose epochs arrive only at its end, so the table is invalid from before its first byte until that end, under a random token held by the newest recovery.
 
@@ -281,7 +283,7 @@ stateDiagram-v2
   [*] --> Valid
   Valid --> Valid: live entry of a new epoch, row noted before the apply; primary role adopted at the next LSN; load drops rows above the next LSN
   Valid --> Invalid: catch-up lane start, rebuild's first base byte, or dual-lane SessionStart (Invalidate, new token)
-  Invalid --> Invalid: another recovery starts (new token takes the mark, marked "took over invalid"); a completion with another token, or a catch-up's that took over an invalid table, is refused
+  Invalid --> Invalid: another recovery starts (new token takes the mark, marked "took over invalid"); a completion with another token, a catch-up's that took over an invalid table, or a catch-up's final barrier without the primary's rows is refused (no ack)
   Invalid --> Valid: the token's recovery synced its data, then its final barrier or rebuild-done (dual-lane too) installs the primary's rows cut at its end
   Invalid --> Valid: primary role adopted over it: exactly [(epoch, next LSN)]
 ```
@@ -378,8 +380,8 @@ These are tracked for fixes. Most were raised by an independent review of this r
 - **fsync latency.** #173 removed the idle group-commit wait: a lone `Sync` no longer waits out the collection delay, and guest `fsync` fell from about 5.5 ms to a median of 3.23 ms against 2.74 ms local (ublk; see [workspace measurements](../workspace-measurements.md)). Remaining lead: the checkpoint superblock `fsync` runs under the exclusive store lock, stalling reads and writes each flush cycle.
 - **Forged records in user data.** WAL records are not bound to a store incarnation or lap, so bytes inside user data that happen to decode as a valid record could be replayed by the defensive scan. **Planned:** an incarnation nonce and lap in the next format, plus a clean-shutdown marker in the meantime.
 - **Mid-history WAL corruption only warns** (§1.2 step 2). Fixing it needs the synced watermark in the next format.
-- **No authentication** on the control plane, the replication channel or the filer client. Frontends bind to loopback by default. **Planned:** mTLS and role checks for destructive operations.
-- **blockmaster is a single instance.** There is no master high availability. A master outage longer than the lease stops I/O on every workspace, and recovery is then a forced move; Kubernetes volumes cannot fail over while it is down.
+- **Authentication is partial.** blockmaster's control API authenticates callers with mutual TLS and checks roles when its TLS, role and audit flags are set, and otherwise accepts only loopback connections (Network trust, [operations manual §1](../operations-manual.md#1-install-the-binaries-and-units)). The replication channel and the volume host's status and chunk control endpoints have no authentication, and the filer client uses mutual TLS only when SeaweedFS's gRPC has TLS on and sw-block is given all three of its chunk TLS files (`--chunk-tls-cert`, `--chunk-tls-key` and `--chunk-ca`; a partial set is refused); chunk data goes to the volume servers over plain HTTP, stored unencrypted. Frontends bind to loopback by default.
+- **blockmaster is a single instance.** There is no master high availability. A master outage longer than the lease stops I/O on every workspace: each holder exits when its lease runs out. Once blockmaster is back, the same recorded holder restarted by its unit can resume from its local data as soon as its lease is renewed or re-granted. Renewal may be immediate; an expired lease at blockmaster must wait for the applicable re-grant barrier. If a revocation or move was pending, see [after a crash](../volume-lifecycle.md#after-a-crash). A forced move instead can lose writes after the last published HEAD; Kubernetes volumes cannot fail over while it is down.
 - **Formats are exact-version.** The superblock, HEAD and segment formats are checked exactly and fail closed; the walstore superblock has no CRC. A format change needs a dual-reader release.
 
 ### WAL admission order

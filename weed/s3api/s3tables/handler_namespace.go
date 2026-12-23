@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,7 +25,13 @@ var errOwnerlessBucket = fmt.Errorf("table bucket has no owner metadata")
 // that state: the admin or a trusted internal handler. hasAdminAction also
 // answers s3tables:*, an operation grant, not administrator status.
 func (h *S3TablesHandler) mayRepairOwnerlessBucket(r *http.Request) bool {
-	if h.trusted || h.getAccountID(r) == s3_constants.AccountAdminId {
+	if h.trusted {
+		return true
+	}
+	if boundary := h.actionBoundaryFor(r); len(boundary) > 0 && !slices.Contains(boundary, s3_constants.ACTION_ADMIN) {
+		return false
+	}
+	if h.getAccountID(r) == s3_constants.AccountAdminId {
 		return true
 	}
 	for _, action := range getIdentityActions(r) {
@@ -73,18 +80,14 @@ func (h *S3TablesHandler) handleCreateNamespace(w http.ResponseWriter, r *http.R
 	var bucketTags map[string]string
 	ownerAccountID := h.getAccountID(r)
 	err = filerClient.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
-		data, err := h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyMetadata)
+		bucket, err := h.lookupEntry(r.Context(), client, bucketPath)
+		if err != nil {
+			return err
+		}
+		data, err := extendedAttr(bucket, ExtendedKeyMetadata)
 		if err != nil {
 			if errors.Is(err, ErrAttributeNotFound) {
-				dir, name := splitPath(bucketPath)
-				entryResp, lookupErr := filer_pb.LookupEntry(r.Context(), client, &filer_pb.LookupDirectoryEntryRequest{
-					Directory: dir,
-					Name:      name,
-				})
-				if lookupErr != nil {
-					return lookupErr
-				}
-				if entryResp.Entry == nil || !IsTableBucketEntry(entryResp.Entry) {
+				if !IsTableBucketEntry(bucket) {
 					return filer_pb.ErrNotFound
 				}
 				if !h.mayRepairOwnerlessBucket(r) {
@@ -93,8 +96,9 @@ func (h *S3TablesHandler) handleCreateNamespace(w http.ResponseWriter, r *http.R
 				// Repair the marker-only entry under the entry lock so a
 				// creator finishing its own create in the meantime keeps its
 				// owner: adopt whatever metadata is there, write only when it
-				// is still absent.
+				// is still absent. The policy and tags are the repaired entry's.
 				if err := h.mutateEntryExtended(r.Context(), client, bucketPath, func(extended map[string][]byte) error {
+					bucket = &filer_pb.Entry{Extended: extended}
 					if data, ok := extended[ExtendedKeyMetadata]; ok {
 						return json.Unmarshal(data, &bucketMetadata)
 					}
@@ -119,19 +123,9 @@ func (h *S3TablesHandler) handleCreateNamespace(w http.ResponseWriter, r *http.R
 			return fmt.Errorf("failed to unmarshal bucket metadata: %w", err)
 		}
 
-		// Fetch bucket policy if it exists
-		policyData, err := h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyPolicy)
-		if err == nil {
-			bucketPolicy = string(policyData)
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch bucket policy: %v", err)
-		}
-		bucketTags, err = h.readTags(r.Context(), client, bucketPath)
-		if err != nil {
-			return err
-		}
-
-		return nil
+		bucketPolicy = policyFromEntry(bucket)
+		bucketTags, err = tagsFromEntry(bucket)
+		return err
 	})
 
 	if err != nil {
@@ -169,6 +163,8 @@ func (h *S3TablesHandler) handleCreateNamespace(w http.ResponseWriter, r *http.R
 		TableBucketTags:  bucketTags,
 		ResourceTags:     bucketTags,
 		IdentityActions:  identityActions,
+		ActionBoundary:   h.actionBoundaryFor(r),
+		IdentityPolicy:   h.identityPolicyFor(r),
 		DefaultAllow:     h.defaultAllowFor(r),
 	}) {
 		glog.Infof("S3Tables: Permission denied for CreateNamespace - principal=%s, owner=%s", principal, bucketMetadata.OwnerAccountID)
@@ -391,6 +387,8 @@ func (h *S3TablesHandler) handleGetNamespace(w http.ResponseWriter, r *http.Requ
 		TableBucketTags:  bucketTags,
 		ResourceTags:     bucketTags,
 		IdentityActions:  identityActions,
+		ActionBoundary:   h.actionBoundaryFor(r),
+		IdentityPolicy:   h.identityPolicyFor(r),
 		DefaultAllow:     h.defaultAllowFor(r),
 	}) {
 		h.writeError(w, http.StatusNotFound, ErrCodeNoSuchNamespace, fmt.Sprintf("namespace %s not found", flattenNamespace(req.Namespace)))
@@ -451,18 +449,13 @@ func (h *S3TablesHandler) handleUpdateNamespace(w http.ResponseWriter, r *http.R
 			return err
 		}
 
-		policyData, err := h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyPolicy)
-		if err == nil {
-			bucketPolicy = string(policyData)
-		} else if !errors.Is(err, ErrAttributeNotFound) {
+		bucket, err := h.lookupEntry(r.Context(), client, bucketPath)
+		if err != nil {
 			return fmt.Errorf("failed to fetch bucket policy: %v", err)
 		}
-		bucketTags, err = h.readTags(r.Context(), client, bucketPath)
-		if err != nil {
-			return err
-		}
-
-		return nil
+		bucketPolicy = policyFromEntry(bucket)
+		bucketTags, err = tagsFromEntry(bucket)
+		return err
 	})
 
 	if err != nil {
@@ -486,6 +479,8 @@ func (h *S3TablesHandler) handleUpdateNamespace(w http.ResponseWriter, r *http.R
 		TableBucketTags:  bucketTags,
 		ResourceTags:     bucketTags,
 		IdentityActions:  identityActions,
+		ActionBoundary:   h.actionBoundaryFor(r),
+		IdentityPolicy:   h.identityPolicyFor(r),
 		DefaultAllow:     h.defaultAllowFor(r),
 	}) {
 		h.writeError(w, http.StatusNotFound, ErrCodeNoSuchNamespace, fmt.Sprintf("namespace %s not found", flattenNamespace(req.Namespace)))
@@ -653,6 +648,8 @@ func (h *S3TablesHandler) handleListNamespaces(w http.ResponseWriter, r *http.Re
 		TableBucketTags:  bucketTags,
 		ResourceTags:     bucketTags,
 		IdentityActions:  identityActions,
+		ActionBoundary:   h.actionBoundaryFor(r),
+		IdentityPolicy:   h.identityPolicyFor(r),
 		DefaultAllow:     h.defaultAllowFor(r),
 	}) {
 		h.writeError(w, http.StatusNotFound, ErrCodeNoSuchBucket, fmt.Sprintf("table bucket %s not found", bucketName))
@@ -808,8 +805,8 @@ func (h *S3TablesHandler) handleDeleteNamespace(w http.ResponseWriter, r *http.R
 		}
 		// Checked after the namespace read: a bucket created again holds only
 		// namespaces of its own, and the claim below is bound to this one.
+		bucket, err := h.lookupEntry(r.Context(), client, bucketPath)
 		if createdAt, bound := boundTableBucket(r.Context()); bound {
-			bucket, err := h.lookupEntry(r.Context(), client, bucketPath)
 			if err != nil {
 				return err
 			}
@@ -817,20 +814,12 @@ func (h *S3TablesHandler) handleDeleteNamespace(w http.ResponseWriter, r *http.R
 				return filer_pb.ErrNotFound
 			}
 		}
-
-		// Fetch bucket policy if it exists
-		policyData, err := h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyPolicy)
-		if err == nil {
-			bucketPolicy = string(policyData)
-		} else if !errors.Is(err, ErrAttributeNotFound) {
+		if err != nil {
 			return fmt.Errorf("failed to fetch bucket policy: %v", err)
 		}
-		bucketTags, err = h.readTags(r.Context(), client, bucketPath)
-		if err != nil {
-			return err
-		}
-
-		return nil
+		bucketPolicy = policyFromEntry(bucket)
+		bucketTags, err = tagsFromEntry(bucket)
+		return err
 	})
 
 	if err != nil {
@@ -854,6 +843,8 @@ func (h *S3TablesHandler) handleDeleteNamespace(w http.ResponseWriter, r *http.R
 		TableBucketTags:  bucketTags,
 		ResourceTags:     bucketTags,
 		IdentityActions:  identityActions,
+		ActionBoundary:   h.actionBoundaryFor(r),
+		IdentityPolicy:   h.identityPolicyFor(r),
 		DefaultAllow:     h.defaultAllowFor(r),
 	}) {
 		h.writeError(w, http.StatusNotFound, ErrCodeNoSuchNamespace, fmt.Sprintf("namespace %s not found", flattenNamespace(req.Namespace)))

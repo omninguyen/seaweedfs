@@ -15,6 +15,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,7 +26,9 @@ import (
 	"github.com/seaweedfs/seaweedfs/weed/pb"
 	"github.com/seaweedfs/seaweedfs/weed/pb/filer_pb"
 	"github.com/seaweedfs/seaweedfs/weed/pb/s3_pb"
+	"github.com/seaweedfs/seaweedfs/weed/s3api/mount_write"
 	"github.com/seaweedfs/seaweedfs/weed/s3api/s3_constants"
+	"github.com/seaweedfs/seaweedfs/weed/s3api/s3_sse"
 	"github.com/seaweedfs/seaweedfs/weed/s3api/s3err"
 	"github.com/seaweedfs/seaweedfs/weed/s3api/s3notification"
 	"github.com/seaweedfs/seaweedfs/weed/security"
@@ -35,6 +38,7 @@ import (
 	"github.com/seaweedfs/seaweedfs/weed/util/constants"
 	util_http "github.com/seaweedfs/seaweedfs/weed/util/http"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
@@ -194,7 +198,7 @@ func (s3a *S3ApiServer) PutObjectHandler(w http.ResponseWriter, r *http.Request)
 	objectContentType := r.Header.Get("Content-Type")
 	var eventETag, eventVersionID string
 	isDirectoryMarker := strings.HasSuffix(object, "/")
-	if isDirectoryMarker && directoryMarkerBodySize(r) > maxDirectoryMarkerContentSize {
+	if isDirectoryMarker && putObjectBodySize(r) > maxDirectoryMarkerContentSize {
 		// Past what a marker holds, only a versioned write keeps the key whole.
 		// Otherwise the body is refused before any of it is read; one of unknown
 		// length is checked as it is read, below.
@@ -301,33 +305,14 @@ func (s3a *S3ApiServer) PutObjectHandler(w http.ResponseWriter, r *http.Request)
 			s3err.WriteErrorResponse(w, r, scCode)
 			return
 		}
-		// mkdir replaces this entry outright, so a lock recorded on the entry itself
-		// is what stands in the way -- not the latest version, which a versioned
-		// write of the same key is free to add to. Check it under the same lock the
-		// marker delete takes, so the entry cannot change in between.
+		// The marker replaces the entry at the path, which is checked under the
+		// same lock the marker delete takes.
 		markerCode := s3a.withObjectWriteLock(bucket, object, func() s3err.ErrorCode {
-			if !objectLockEnabled {
-				return s3err.ErrNone
-			}
-			// mkdir replaces the entry on the default filer, so the lock check
-			// must read there too — a routed read can miss a marker the owner
-			// has not received yet.
-			existing, existErr := s3a.getEntry(fullDirPath, entryName)
-			if errors.Is(existErr, filer_pb.ErrNotFound) {
-				return s3err.ErrNone
-			}
-			if existErr != nil {
-				glog.Errorf("PutObjectHandler: cannot read existing marker %s/%s: %v", bucket, object, existErr)
-				return s3err.ErrInternalError
-			}
-			if lockErr := s3a.enforceObjectLockOnEntry(existing, bucket, object, "", s3a.evaluateGovernanceBypassRequest(r, bucket, object)); lockErr != nil {
-				glog.V(2).Infof("PutObjectHandler: object lock permissions check failed for %s/%s: %v", bucket, object, lockErr)
-				return s3err.ErrAccessDenied
-			}
-			return s3err.ErrNone
+			return s3a.checkDirectoryMarkerWrite(r, bucket, object, fullDirPath, entryName, objectLockEnabled)
 		}, func() s3err.ErrorCode {
-			if err := s3a.mkdir(
-				fullDirPath, entryName,
+			var sent []*filer_pb.Entry
+			if err := s3a.mkdirIf(
+				fullDirPath, entryName, s3a.directoryMarkerCondition(r, bucket, object, objectLockEnabled),
 				func(entry *filer_pb.Entry) {
 					if objectContentType == "" {
 						objectContentType = s3_constants.FolderMimeType
@@ -359,8 +344,9 @@ func (s3a *S3ApiServer) PutObjectHandler(w http.ResponseWriter, r *http.Request)
 					if lockErr := s3a.extractObjectLockMetadataFromRequest(r, entry); lockErr != nil {
 						glog.Errorf("PutObjectHandler: failed to extract object lock metadata for %s/%s: %v", bucket, object, lockErr)
 					}
+					sent = append(sent, entry)
 				}); err != nil {
-				return filerErrorToS3Error(err)
+				return s3a.directoryMarkerWriteError(r, err, bucket, object, fullDirPath, entryName, objectLockEnabled, sent)
 			}
 			return s3err.ErrNone
 		})
@@ -417,6 +403,10 @@ func (s3a *S3ApiServer) PutObjectHandler(w http.ResponseWriter, r *http.Request)
 
 		versioningEnabled := (versioningState == s3_constants.VersioningEnabled)
 		versioningConfigured := (versioningState != "")
+		if mountSSES3Collection(r.Context()) != "" && versioningConfigured {
+			s3err.WriteErrorResponse(w, r, s3err.ErrNotImplemented)
+			return
+		}
 
 		glog.V(3).Infof("PutObjectHandler: bucket=%s, object=%s, versioningState='%s', versioningEnabled=%v, versioningConfigured=%v", bucket, object, versioningState, versioningEnabled, versioningConfigured)
 
@@ -495,11 +485,11 @@ func (s3a *S3ApiServer) PutObjectHandler(w http.ResponseWriter, r *http.Request)
 		default:
 			// Handle regular PUT (never configured versioning)
 			filePath := s3a.toFilerPath(bucket, object)
-			if objectContentType == "" {
+			if objectContentType == "" && !(r.Method == http.MethodPost && r.Header.Get("If-Match") != "" && r.Context().Value(mountSSES3CollectionKey{}) != nil) {
 				dataReader = mimeDetect(r, dataReader)
 			}
 
-			ttlSec := s3a.lifecycleTTLForObjectWrite(bucket, object, r.ContentLength)
+			ttlSec := s3a.lifecycleTTLForObjectWrite(bucket, object, putObjectBodySize(r))
 			etag, errCode, sseMetadata := s3a.putToFiler(r, filePath, dataReader, bucket, object, 1, ttlSec, nil, false, "")
 
 			if errCode != s3err.ErrNone {
@@ -534,10 +524,10 @@ func (s3a *S3ApiServer) PutObjectHandler(w http.ResponseWriter, r *http.Request)
 // would land on the object "dir/dir".
 const maxDirectoryMarkerContentSize = 1024
 
-// directoryMarkerBodySize is the length the body of a "dir/" PUT declares, or -1
+// putObjectBodySize is the length the body of a PUT declares, or -1
 // when it declares none. An aws-chunked body counts by its decoded length, which
 // getRequestDataReader holds it to, never by the encoded Content-Length.
-func directoryMarkerBodySize(r *http.Request) int64 {
+func putObjectBodySize(r *http.Request) int64 {
 	if isAwsChunkedUpload(r) {
 		if decoded, ok := decodedContentLength(r); ok {
 			return decoded
@@ -587,13 +577,13 @@ func (s3a *S3ApiServer) withObjectWriteLock(bucket, object string, preconditionF
 }
 
 // putFinalize folds an object write's finalize into its create. On the routed
-// path its mutations ride in the entry's PUT transaction under lockKey, committing
-// atomically (e.g. the .versions pointer flip); off the ring afterCreate does the
-// equivalent under the object write lock. A finalize with no routed form (suspended
-// IsLatest fixups) carries no mutations and runs only via afterCreate.
+// path the mutations it builds at commit time ride in the entry's PUT transaction
+// under lockKey, committing atomically (e.g. the .versions pointer flip); off the
+// ring afterCreate does the equivalent under the object write lock. A finalize
+// with no mutations runs only via afterCreate.
 type putFinalize struct {
 	lockKey     string
-	mutations   []*filer_pb.ObjectMutation
+	mutations   func() []*filer_pb.ObjectMutation
 	afterCreate func(entry *filer_pb.Entry) s3err.ErrorCode
 	// conditionAltKey names the entry a routed WriteCondition falls back to
 	// when the write path is absent — a suspended-versioning write points it
@@ -709,6 +699,50 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 	if !s3_constants.IsValidBucketName(bucket) || (object != "" && !s3_constants.IsValidObjectKey(object)) {
 		return "", s3err.ErrInvalidRequest, SSEResponseMetadata{}
 	}
+	expectedCollection := mountSSES3Collection(r.Context())
+	var mountBase *filer_pb.Entry
+	var ranges mount_write.Ranges
+	var mountRanges, trackLayout bool
+	if expectedCollection != "" && r.Header.Get("If-Match") != "" {
+		var baseErr error
+		mountBase, baseErr = s3a.getObjectEntryRoutedByKey(bucket, object)
+		if errors.Is(baseErr, filer_pb.ErrNotFound) {
+			return "", s3err.ErrPreconditionFailed, SSEResponseMetadata{}
+		}
+		if baseErr != nil {
+			return "", s3err.ErrInternalError, SSEResponseMetadata{}
+		}
+		expectedInode, _ := r.Context().Value(mountSSES3InodeKey{}).(uint64)
+		revision := r.URL.Query().Get(s3_constants.MountSSES3RevisionQuery)
+		if revision != strconv.FormatInt(mountBase.GetCommitTsNs(), 10) || !regularMountSSES3Base(mountBase) || objectETag(mountBase) != r.Header.Get("If-Match") ||
+			expectedInode != mountBase.GetAttributes().GetInode() {
+			return "", s3err.ErrPreconditionFailed, SSEResponseMetadata{}
+		}
+		if wire := r.URL.Query().Get(s3_constants.MountSSES3RangesQuery); wire != "" {
+			mountRanges = true
+			trackLayout = lifecycleTTLSec == 0
+			if wire != s3_constants.MountSSES3Full {
+				// Check tag-conditioned read grants against the very entry
+				// that will be compared under the Filer path lock.
+				if code := s3a.recheckMountRead(r, bucket, object, mountBase.Extended); code != s3err.ErrNone {
+					return "", code, SSEResponseMetadata{}
+				}
+				if !mount_write.Eligible(mountBase, expectedCollection) {
+					return "", s3err.ErrPreconditionFailed, SSEResponseMetadata{}
+				}
+				ranges = mount_write.Parse(wire, r.ContentLength, mountBase)
+				if ranges == nil || !ranges.FitsFlat(mountBase.Chunks) {
+					return "", s3err.ErrInvalidRequest, SSEResponseMetadata{}
+				}
+				// Size filters apply to the resulting object, not the packed body.
+				size := max(mountBase.Attributes.FileSize, uint64(ranges[len(ranges)-1].End))
+				if s3a.lifecycleTTLForObjectWrite(bucket, object, int64(size)) != 0 {
+					return "", s3err.ErrMountFullUploadRequired, SSEResponseMetadata{}
+				}
+				lifecycleTTLSec, trackLayout = 0, true
+			}
+		}
+	}
 	stages := newPutStages(r)
 	defer stages.record()
 
@@ -726,8 +760,9 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 	// NEW OPTIMIZATION: Write directly to volume servers, bypassing filer proxy
 	// This eliminates the filer proxy overhead for PUT operations
 	// Note: filePath is now passed directly instead of URL (no parsing needed)
-	// For SSE, encrypt with offset=0 for all parts
-	// Each part is encrypted independently, then decrypted using metadata during GET
+	// Each part is encrypted independently from offset 0 and decrypted from its
+	// per-chunk metadata on GET. SSE-KMS gives every part its own DEK and SSE-S3
+	// its own random IV, so no two parts share a CTR keystream.
 	partOffset := int64(0)
 
 	plaintextHash := util.NewMd5()
@@ -836,7 +871,7 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 	// Step 1 & 2: Use auto-chunking to handle large files without OOM
 	// Chunk size and inline limit are set in newPutChunkedUploadOption.
 	collection := ""
-	if s3a.option.FilerGroup != "" {
+	if expectedCollection == "" && s3a.option.FilerGroup != "" {
 		collection = s3a.getCollectionName(bucket)
 	}
 
@@ -846,8 +881,11 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 	}
 
 	// Create assign function for chunked upload
+	// A later range write retains these chunks, so a full publication marks
+	// its layout only if no chunk was assigned under a TTL path rule.
+	var assignedTTL atomic.Bool
 	assignFunc := func(ctx context.Context, count int, expectedDataSize uint64) (*operation.VolumeAssignRequest, *operation.AssignResult, error) {
-		assignResult, err := s3a.assignUploadVolume(ctx, &filer_pb.AssignVolumeRequest{
+		assignReq := &filer_pb.AssignVolumeRequest{
 			Count:            int32(count),
 			Replication:      "",
 			Collection:       collection,
@@ -856,11 +894,24 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 			Path:             assignPath,
 			ExpectedDataSize: expectedDataSize,
 			TtlSec:           lifecycleTTLSec,
-		})
+			RequireNoTtl:     ranges != nil || trackLayout && !assignedTTL.Load(),
+		}
+		assignResult, err := s3a.assignUploadVolume(ctx, assignReq)
+		if ranges == nil && assignReq.RequireNoTtl && errors.Is(err, filer_pb.ErrTtlNotAllowed) {
+			assignedTTL.Store(true)
+			assignReq.RequireNoTtl = false
+			assignResult, err = s3a.assignUploadVolume(ctx, assignReq)
+		}
 		if err != nil {
 			return nil, nil, err
 		}
 
+		// This is an assertion, not a placement override: the Filer chooses
+		// the collection using the server's path rules. Do not upload a
+		// chunk if the rule is missing or disagrees with the mount.
+		if err := verifyMountSSES3Collection(expectedCollection, assignResult.GetCollection()); err != nil {
+			return nil, nil, err
+		}
 		// Convert filer_pb.AssignVolumeResponse to operation.AssignResult
 		result := &operation.AssignResult{
 			Fid:       assignResult.FileId,
@@ -868,7 +919,7 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 			PublicUrl: assignResult.Location.PublicUrl,
 			Count:     uint64(count),
 			Auth:      security.EncodedJwt(assignResult.Auth),
-			Fsync:     assignResult.Fsync,
+			Fsync:     assignResult.Fsync || expectedCollection != "",
 		}
 		for _, replica := range assignResult.Replicas {
 			result.Replicas = append(result.Replicas, operation.Location{
@@ -886,7 +937,10 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 	// metadata commit later run on context.Background(), so an aborted upload
 	// still has its already-written chunks deleted and a commit in flight is
 	// never cut short.
-	chunkResult, err := stages.upload(r.Context(), dataReader, s3a.newPutChunkedUploadOption(r, bucket, object, collection, assignFunc))
+	if mountRanges && (sseS3Key == nil || checksumHeaderName != s3_constants.AmzChecksumSHA256) {
+		return "", s3err.ErrInvalidRequest, SSEResponseMetadata{}
+	}
+	chunkResult, err := stages.uploadRanges(r.Context(), dataReader, s3a.newPutChunkedUploadOption(r, bucket, object, collection, assignFunc), ranges)
 	if err != nil {
 		if errors.Is(r.Context().Err(), context.Canceled) {
 			glog.V(1).Infof("putToFiler: chunked upload stopped, client gone: %v", err)
@@ -894,16 +948,29 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 			glog.Errorf("putToFiler: chunked upload failed: %v", err)
 		}
 
-		// CRITICAL: Cleanup orphaned chunks before returning error
-		// UploadReaderInChunks now returns partial results even on error,
-		// allowing us to cleanup any chunks that were successfully uploaded
-		// before the failure occurred
+		// UploadReaderInChunks returns the chunks that landed before the
+		// failure. Delete them after answering: under load the volumes take
+		// seconds per delete, and a client that waits for them as well as for
+		// the failed upload gives up before it is told to slow down.
 		if chunkResult != nil && len(chunkResult.FileChunks) > 0 {
-			glog.Warningf("putToFiler: Upload failed, attempting to cleanup %d orphaned chunks", len(chunkResult.FileChunks))
-			s3a.deleteOrphanedChunks(context.Background(), chunkResult.FileChunks)
+			glog.Warningf("putToFiler: Upload failed, cleaning up %d orphaned chunks after the answer", len(chunkResult.FileChunks))
+			s3a.deleteOrphanedChunksAfterAnswer(chunkResult.FileChunks)
 		}
 
 		return "", mapChunkedUploadErrorToS3Error(r.Context(), err), SSEResponseMetadata{}
+	}
+	// A 0-byte upload creates no chunks, so UploadReaderInChunks never invokes
+	// assignFunc. Still verify the Filer's path placement rule before creating
+	// or replacing the entry.
+	if expectedCollection != "" && len(chunkResult.FileChunks) == 0 {
+		ctx := metadata.AppendToOutgoingContext(r.Context(), filer_pb.PlacementOnlyKey, "true")
+		placement, assignErr := s3a.assignUploadVolume(ctx, &filer_pb.AssignVolumeRequest{Count: 1, Path: assignPath, DataCenter: s3a.option.DataCenter, TtlSec: lifecycleTTLSec})
+		if assignErr == nil {
+			assignErr = verifyMountSSES3Collection(expectedCollection, placement.GetCollection())
+		}
+		if assignErr != nil {
+			return "", mapChunkedUploadErrorToS3Error(r.Context(), assignErr), SSEResponseMetadata{}
+		}
 	}
 
 	// Step 3: Calculate MD5 hash and add SSE metadata to chunks
@@ -913,12 +980,12 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 		expectedMd5, err := base64.StdEncoding.DecodeString(contentMd5)
 		if err != nil {
 			glog.Errorf("putToFiler: Invalid Content-Md5 header: %v, attempting to cleanup %d orphaned chunks", err, len(chunkResult.FileChunks))
-			s3a.deleteOrphanedChunks(context.Background(), chunkResult.FileChunks)
+			s3a.deleteOrphanedChunksAfterAnswer(chunkResult.FileChunks)
 			return "", s3err.ErrInvalidDigest, SSEResponseMetadata{}
 		}
 		if !contentMd5Matches(util.BodyMd5(md5Sum, contentMd5Hash), expectedMd5) {
 			glog.Warningf("putToFiler: Checksum verification failed, attempting to cleanup %d orphaned chunks", len(chunkResult.FileChunks))
-			s3a.deleteOrphanedChunks(context.Background(), chunkResult.FileChunks)
+			s3a.deleteOrphanedChunksAfterAnswer(chunkResult.FileChunks)
 			return "", s3err.ErrBadDigest, SSEResponseMetadata{}
 		}
 	}
@@ -962,8 +1029,6 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 		case sseKMSKey != nil:
 			// SSE-KMS: Create per-chunk metadata with chunk-specific offsets
 			// Each chunk needs its own metadata with ChunkOffset set for proper IV calculation during decryption
-			chunk.SseType = filer_pb.SSEType_SSE_KMS
-
 			// Create a copy of the SSE-KMS key with chunk-specific offset
 			chunkSSEKey := &SSEKMSKey{
 				KeyID:             sseKMSKey.KeyID,
@@ -972,35 +1037,24 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 				BucketKeyEnabled:  sseKMSKey.BucketKeyEnabled,
 				IV:                sseKMSKey.IV,
 				ChunkOffset:       chunk.Offset, // Set chunk-specific offset for IV calculation
+				KeyCommitment:     sseKMSKey.KeyCommitment,
 			}
 
 			// Serialize per-chunk metadata
-			if chunkMetadata, serErr := SerializeSSEKMSMetadata(chunkSSEKey); serErr == nil {
-				chunk.SseMetadata = chunkMetadata
-			} else {
+			if serErr := s3_sse.StampChunkSSEKMS(chunk, chunkSSEKey); serErr != nil {
 				glog.Errorf("Failed to serialize SSE-KMS metadata for chunk at offset %d: %v", chunk.Offset, serErr)
 			}
 		case sseS3Key != nil:
 			// SSE-S3: Create per-chunk metadata with chunk-specific IVs
 			// Each chunk needs its own IV calculated from the base IV + chunk offset
-			chunk.SseType = filer_pb.SSEType_SSE_S3
+			chunkSSEKey := s3_sse.SSES3ChunkKey(sseS3Key, sseS3Key.IV, chunk.Offset)
 
-			// Calculate chunk-specific IV using base IV and chunk offset
-			chunkIV, _ := calculateIVWithOffset(sseS3Key.IV, chunk.Offset)
-
-			// Create a copy of the SSE-S3 key with chunk-specific IV
-			chunkSSEKey := &SSES3Key{
-				Key:       sseS3Key.Key,
-				KeyID:     sseS3Key.KeyID,
-				Algorithm: sseS3Key.Algorithm,
-				IV:        chunkIV, // Use chunk-specific IV
-			}
-
-			// Serialize per-chunk metadata
-			if chunkMetadata, serErr := SerializeSSES3Metadata(chunkSSEKey); serErr == nil {
-				chunk.SseMetadata = chunkMetadata
-			} else {
+			// Only this metadata records the part's random IV, so a chunk
+			// stored without it could not be decrypted.
+			if serErr := s3_sse.StampChunkSSES3(chunk, chunkSSEKey); serErr != nil {
 				glog.Errorf("Failed to serialize SSE-S3 metadata for chunk at offset %d: %v", chunk.Offset, serErr)
+				s3a.deleteOrphanedChunks(context.Background(), chunkResult.FileChunks)
+				return "", s3err.ErrInternalError, SSEResponseMetadata{}
 			}
 		}
 	}
@@ -1031,16 +1085,26 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 		Extended: make(map[string][]byte),
 	}
 
-	// Always set Md5 attribute for regular object uploads (PutObject)
-	// This ensures the ETag is a pure MD5 hash, which AWS S3 SDKs expect
-	// for PutObject responses. The composite "md5-count" format is only
-	// used for multipart upload completion (CompleteMultipartUpload API),
-	// not for regular PutObject even if the file is internally auto-chunked.
-	entry.Attributes.Md5 = md5Sum
-
-	// Calculate ETag - with Md5 set, this returns the pure MD5 hash
-	etag = filer.ETag(entry)
-	glog.V(4).Infof("putToFiler: Calculated ETag=%s for %d chunks", etag, len(chunkResult.FileChunks))
+	// Only a complete body has a plaintext object MD5. A range POST gets
+	// an opaque validator over the resulting layout, including fresh FIDs.
+	if ranges != nil {
+		merged, ok := spliceMountChunks(mountBase.Chunks, chunkResult.FileChunks, ranges)
+		if !ok {
+			s3a.deleteOrphanedChunksAfterAnswer(chunkResult.FileChunks)
+			return "", s3err.ErrInternalError, SSEResponseMetadata{}
+		}
+		entry.Chunks = merged
+		entry.Attributes.FileSize = max(mountBase.Attributes.FileSize, uint64(ranges[len(ranges)-1].End))
+	}
+	if trackLayout && !assignedTTL.Load() && len(entry.Chunks) > 0 {
+		entry.Extended[s3_constants.MountSSES3LayoutKey] = mount_write.Layout(expectedCollection, entry.Chunks)
+	}
+	if ranges == nil {
+		entry.Attributes.Md5 = md5Sum
+		etag = filer.ETag(entry)
+	} else {
+		etag = fmt.Sprintf("%s-%d", entry.Extended[s3_constants.MountSSES3LayoutKey], len(entry.Chunks))
+	}
 
 	// Store ETag in Extended attribute for future retrieval (e.g. multipart parts)
 	entry.Extended[s3_constants.ExtETagKey] = []byte(etag)
@@ -1059,17 +1123,20 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 		if expectedChecksum := lookupHeaderOrQuery(r, requestQuery, checksumHeaderName); expectedChecksum != "" {
 			if expectedChecksum != checksumBase64 {
 				glog.Warningf("putToFiler: checksum mismatch for %s: expected %s, got %s", checksumHeaderName, expectedChecksum, checksumBase64)
-				s3a.deleteOrphanedChunks(context.Background(), chunkResult.FileChunks)
+				s3a.deleteOrphanedChunksAfterAnswer(chunkResult.FileChunks)
 				return "", s3err.ErrBadDigest, SSEResponseMetadata{}
 			}
 		}
-		entry.Extended[s3_constants.ExtChecksumAlgorithm] = []byte(checksumHeaderName)
-		entry.Extended[s3_constants.ExtChecksumValue] = []byte(checksumBase64)
-		if !isMultipartPartRequest(r) {
-			// A single PUT's checksum covers the whole object, whatever the algorithm.
-			entry.Extended[s3_constants.ExtChecksumType] = []byte(s3_constants.ChecksumTypeFullObject)
+		// A patch checksum authenticates only the request body.
+		if ranges == nil {
+			entry.Extended[s3_constants.ExtChecksumAlgorithm] = []byte(checksumHeaderName)
+			entry.Extended[s3_constants.ExtChecksumValue] = []byte(checksumBase64)
+			if !isMultipartPartRequest(r) {
+				// A single PUT's checksum covers the whole object, whatever the algorithm.
+				entry.Extended[s3_constants.ExtChecksumType] = []byte(s3_constants.ChecksumTypeFullObject)
+			}
+			glog.V(3).Infof("putToFiler: stored checksum %s=%s for %s", checksumHeaderName, checksumBase64, filePath)
 		}
-		glog.V(3).Infof("putToFiler: stored checksum %s=%s for %s", checksumHeaderName, checksumBase64, filePath)
 	}
 
 	// Set object owner according to bucket ownership settings.
@@ -1081,7 +1148,7 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 	if versionIdHeader := r.Header.Get(s3_constants.ExtVersionIdKey); versionIdHeader != "" {
 		if !isValidVersionID(versionIdHeader) {
 			glog.Warningf("putToFiler: rejecting invalid version ID %q for object %s", versionIdHeader, filePath)
-			s3a.deleteOrphanedChunks(context.Background(), chunkResult.FileChunks)
+			s3a.deleteOrphanedChunksAfterAnswer(chunkResult.FileChunks)
 			return "", s3err.ErrInvalidRequest, SSEResponseMetadata{}
 		}
 		entry.Extended[s3_constants.ExtVersionIdKey] = []byte(versionIdHeader)
@@ -1141,10 +1208,22 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 	}
 
 	storeSSEMetadata(entry, sseResult)
+	if mountBase != nil {
+		entry.Attributes.MtimeNs = int32(now.Nanosecond())
+		preserveMountSSES3Attributes(r.Header, entry, mountBase)
+		preserveMountResponseMetadata(r, entry, mountBase)
+		if stamp, ok := r.Context().Value(mountSSES3MtimeKey{}).(time.Time); ok {
+			entry.Attributes.Mtime, entry.Attributes.MtimeNs = stamp.Unix(), int32(stamp.Nanosecond())
+		}
+		if id := r.URL.Query().Get(s3_constants.MountSSES3UploadQuery); id != "" {
+			entry.Extended[s3_constants.MountSSES3UploadKey] = []byte(id)
+		}
+	}
 
-	// Parts (object == "") stay flat: completion rebases chunk offsets, which
-	// manifest chunks cannot express.
-	if object != "" {
+	// Parts stay flat because completion rebases their offsets. A mount
+	// write also stays flat: the default manifest uploader independently
+	// assigns to the bucket collection and cannot honor the assertion.
+	if object != "" && expectedCollection == "" {
 		entry.Chunks = s3a.manifestizeChunks(filePath, bucket, lifecycleTTLSec, entry.GetChunks())
 	}
 
@@ -1157,6 +1236,7 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 	var createCond *filer_pb.WriteCondition
 	var rollbackErr error
 	entryCreated := false
+	createSubmitted := false
 	var commitLogTsNs int64
 	var owner pb.ServerAddress
 	preconditionFn := func() s3err.ErrorCode {
@@ -1169,16 +1249,20 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 		createCond = cond
 		create := func(client filer_pb.SeaweedFilerClient) error {
 			req := &filer_pb.CreateEntryRequest{
-				Directory: path.Dir(filePath),
-				Entry:     entry,
-				Condition: cond,
+				Directory:          path.Dir(filePath),
+				Entry:              entry,
+				Condition:          cond,
+				Fsync:              expectedCollection != "",
+				ExpectedCollection: expectedCollection,
+				RequireNoTtl:       ranges != nil,
 			}
 			glog.V(3).Infof("putToFiler: Calling CreateEntry for %s", filePath)
+			createSubmitted = true
 			resp, err := filer_pb.CreateEntryWithResponse(context.Background(), client, req)
 			// A verification key in a table bucket never becomes a prefix
 			// object: the directory it meets is a namespace, created after the
 			// handler looked.
-			if errors.Is(err, filer_pb.ErrExistingIsDirectory) && !isReservedDirectoryName(entry.Name) &&
+			if expectedCollection == "" && errors.Is(err, filer_pb.ErrExistingIsDirectory) && !isReservedDirectoryName(entry.Name) &&
 				!(isVolumeVerifyKey(object) && s3a.isTableBucket(bucket)) {
 				// Other keys are nested under this one. S3 keys are flat, so the key is
 				// stored on the directory they live under rather than refused.
@@ -1190,6 +1274,9 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 				return err
 			}
 			commitLogTsNs = resp.LogTsNs
+			if expectedCollection != "" {
+				commitLogTsNs = mountCommitTime(resp)
+			}
 			return nil
 		}
 		// A conditional create must not be replayed once possibly sent: a lost
@@ -1246,13 +1333,15 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 			filePath = finalize.newVersion(entry)
 		}
 	}
-	if owner = s3a.routableWriteOwner(bucket, object); owner != "" {
+	// ObjectTransaction has no fsync flag. Mount writes use the conditional
+	// CreateEntry path below, preserving owner routing and the entry guard.
+	if owner = s3a.routableWriteOwner(bucket, object); owner != "" && expectedCollection == "" {
 		if cond, ok := routeWriteCondition(r, uniqueWritePath && condAltKey == ""); ok {
 			// Routed mutations ride in the PUT's transaction (committing atomically),
 			// so lockKey is the object path they carry, not the version file path.
 			lockKey, finalizeMutations := filePath, []*filer_pb.ObjectMutation(nil)
-			if finalize != nil && len(finalize.mutations) > 0 {
-				lockKey, finalizeMutations = finalize.lockKey, finalize.mutations
+			if finalize != nil && finalize.mutations != nil {
+				lockKey, finalizeMutations = finalize.lockKey, finalize.mutations()
 			}
 			routeKey := s3a.objectRouteKey(bucket, object)
 			remintVersion()
@@ -1305,6 +1394,7 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 		// which the create's own path cannot express.
 		if object != "" && condAltKey == "" && !routedAmbiguous {
 			lockCond, _ = routeWriteCondition(r, uniqueWritePath)
+			lockCond = withMountSSES3Precondition(lockCond, mountBase)
 		}
 		createFn := func() s3err.ErrorCode {
 			remintVersion()
@@ -1323,7 +1413,11 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 		}
 
 		// If the entry was never created, the uploaded chunks are orphaned and must be deleted.
-		if !entryCreated {
+		if !entryCreated && expectedCollection != "" && !createSubmitted {
+			// A peer may already occupy the name. No metadata RPC could
+			// have referenced these freshly assigned file IDs.
+			s3a.deleteOrphanedChunksAfterAnswer(chunkResult.FileChunks)
+		} else if !entryCreated {
 			// A failed create does not prove the entry is absent: a lost response
 			// can hide a commit (issue #11366) and the filer can fail after
 			// inserting the entry (issue #11387), so the entry's presence — not
@@ -1332,13 +1426,19 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 			if upload, ok := multipartPartUpload(r); ok {
 				routeObject = upload.object
 			}
-			landed, absent, landedTsNs := s3a.confirmCreateLanded(filePath, bucket, object, routeObject, entry, chunkResult.FileChunks, finalize)
+			expectedChunks := chunkResult.FileChunks
+			if ranges != nil {
+				expectedChunks = entry.Chunks
+			}
+			landed, absent, landedTsNs := s3a.confirmCreateLanded(filePath, bucket, object, routeObject, entry, expectedChunks, finalize)
 			if landed {
 				createCode, commitLogTsNs = s3err.ErrNone, landedTsNs
 			}
 			// The filer forwards a conditional create to its ring owner, which
 			// the lookups may not reach; only a refusal proves it never committed.
-			refused := lockCond != nil && errors.Is(createErr, filer_pb.ErrPreconditionFailed)
+			// The name is refused before anything is stored.
+			refused := lockCond != nil && (errors.Is(createErr, filer_pb.ErrPreconditionFailed) ||
+				expectedCollection != "" && mountCreateRefused(createErr)) || errors.Is(createErr, filer_pb.ErrEntryNameTooLong)
 			reclaim := createCond == nil || createErr == nil || refused
 			if createCode != s3err.ErrNone && (refused || absent && reclaim) {
 				orphaned := chunkResult.FileChunks
@@ -1347,7 +1447,7 @@ func (s3a *S3ApiServer) putToFiler(r *http.Request, filePath string, dataReader 
 				}
 				if len(orphaned) > 0 {
 					glog.Warningf("putToFiler: finalization failed, attempting to cleanup %d orphaned chunks", len(orphaned))
-					s3a.deleteOrphanedChunks(context.Background(), orphaned)
+					s3a.deleteOrphanedChunksAfterAnswer(orphaned)
 				}
 			}
 		}
@@ -1971,6 +2071,8 @@ func filerErrorToS3Error(err error) s3err.ErrorCode {
 
 	// Filer sentinel errors — matched via errors.Is() after crossing gRPC boundary
 	switch {
+	case errors.Is(err, filer_pb.ErrTtlNotAllowed):
+		return s3err.ErrMountFullUploadRequired
 	case errors.Is(err, filer_pb.ErrEntryNameTooLong):
 		return s3err.ErrKeyTooLongError
 	case errors.Is(err, filer_pb.ErrParentIsFile), errors.Is(err, filer_pb.ErrExistingIsFile):
@@ -2020,10 +2122,10 @@ func (s3a *S3ApiServer) assignUploadVolume(ctx context.Context, req *filer_pb.As
 	err := s3a.withFilerClient(assignCtx, false, func(client filer_pb.SeaweedFilerClient) error {
 		resp, err := client.AssignVolume(assignCtx, req)
 		if err != nil {
-			return fmt.Errorf("assign volume: %w", err)
+			return assignVolumeError(err)
 		}
 		if err := filer_pb.AssignVolumeResponseError(resp); err != nil {
-			return fmt.Errorf("assign volume: %w", err)
+			return assignVolumeError(err)
 		}
 		assignResult = resp
 		return nil
@@ -2058,7 +2160,9 @@ func mapChunkedUploadErrorToS3Error(reqCtx context.Context, err error) s3err.Err
 	switch {
 	case errors.Is(reqCtx.Err(), context.Canceled):
 		return s3err.ErrClientDisconnected
-	case errors.Is(err, weed_server.ErrReadOnly):
+	case errors.Is(err, filer_pb.ErrTtlNotAllowed):
+		return s3err.ErrMountFullUploadRequired
+	case errors.Is(err, weed_server.ErrReadOnly), errors.Is(err, errMountSSES3Placement):
 		return s3err.ErrAccessDenied
 	case strings.Contains(err.Error(), s3err.ErrMsgContentSha256Mismatch):
 		return s3err.ErrContentSHA256Mismatch
@@ -2066,7 +2170,7 @@ func mapChunkedUploadErrorToS3Error(reqCtx context.Context, err error) s3err.Err
 		return s3err.ErrInvalidDigest
 	case strings.Contains(err.Error(), s3err.ErrMsgChunkSignatureMismatch):
 		return s3err.ErrSignatureDoesNotMatch
-	case errors.Is(err, operation.ErrTruncatedBody):
+	case errors.Is(err, operation.ErrTruncatedBody), errors.Is(err, errDecodedLengthShort):
 		return s3err.ErrIncompleteBody
 	case errors.Is(err, errDecodedLengthExceeded), errors.Is(err, errTrailerTooLong):
 		return s3err.ErrInvalidRequest
@@ -2074,10 +2178,64 @@ func mapChunkedUploadErrorToS3Error(reqCtx context.Context, err error) s3err.Err
 		// The volumes are short of upload budget, or a stalled write used up
 		// its retries: load the client should back off from, not a fault.
 		return s3err.ErrTooManyRequest
+	case isVolumeReadRefused(err):
+		// A part copy's source volumes refused the read for load.
+		return s3err.ErrTooManyRequest
+	case isAssignOutOfCapacity(err):
+		// The master had no writable volume for the whole assign wait: writes
+		// are filling volumes faster than new ones are created. Like a volume
+		// short of upload budget, that is load to back off from.
+		return s3err.ErrTooManyRequest
 	default:
 		// A part copy's source can fail to decrypt mid-stream.
 		return MapKMSErrorToS3Error(err)
 	}
+}
+
+// errAssignOutOfCapacity marks a volume assign that failed because the
+// cluster had no writable volume to offer in time.
+var errAssignOutOfCapacity = errors.New("no writable volume in time")
+
+// assignCapacityError is an assign failure that also matches
+// errAssignOutOfCapacity, keeping the failure's own text.
+type assignCapacityError struct{ error }
+
+func (e assignCapacityError) Unwrap() []error { return []error{e.error, errAssignOutOfCapacity} }
+
+// assignVolumeError wraps the failure of one AssignVolume call, marked when
+// the cluster had no writable volume to offer in time. Only the assign's own
+// failure is judged here: an upload error it is later joined with, such as
+// the deadline of the write that led to a reassign, must not count.
+func assignVolumeError(err error) error {
+	wrapped := fmt.Errorf("assign volume: %w", err)
+	if assignOutOfCapacity(err) {
+		return assignCapacityError{wrapped}
+	}
+	return wrapped
+}
+
+// assignOutOfCapacity reports whether an assign failed for lack of a writable
+// volume: the master's own verdict (ResourceExhausted, "no writable volumes
+// ... volume growth in progress"), or the assign deadline passing while the
+// filer was still retrying it.
+func assignOutOfCapacity(err error) bool {
+	switch status.Code(err) {
+	case codes.ResourceExhausted, codes.DeadlineExceeded:
+		return true
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	// A filer reports its own assign failure as text in the response, so the
+	// master's verdict and the filer's deadline arrive without a type.
+	text := err.Error()
+	return strings.Contains(text, "no writable volumes") || strings.Contains(text, context.DeadlineExceeded.Error())
+}
+
+// isAssignOutOfCapacity reports whether err carries an assign that failed for
+// lack of a writable volume, as assignVolumeError marked it.
+func isAssignOutOfCapacity(err error) bool {
+	return errors.Is(err, errAssignOutOfCapacity)
 }
 
 // setObjectOwnerFromRequest sets the object owner metadata based on the bucket ownership policy.
@@ -2206,12 +2364,11 @@ func (s3a *S3ApiServer) putSuspendedVersioningObject(r *http.Request, bucket, ob
 
 	// Versioned/suspended bucket → resolver returns 0; pass it directly.
 	// afterCreate retires the null delete marker a preceding DELETE left, clears the
-	// prior latest pointer and stamps the displaced version with NoncurrentSinceNs —
-	// off-ring under the write lock, routed off-lock after the PUT. Only once the write
-	// has committed: retiring the marker for a write that then fails leaves the pointer
-	// naming a marker that is gone, and the read path heals that by promoting an older
-	// version, republishing the deleted key. Best-effort, as a stale flag self-heals on
-	// the next list.
+	// prior latest pointer and stamps the displaced version with NoncurrentSinceNs
+	// off-ring under the write lock; routed, the same writes ride in the PUT's
+	// transaction. Only once the write has committed: retiring the marker for a write
+	// that then fails leaves the pointer naming a marker that is gone, and the read
+	// path heals that by promoting an older version, republishing the deleted key.
 	// A conditional suspended write checks "the null slot if present, else the
 	// latest version". Naming the pointed-at version as the fallback lets the
 	// routed transaction evaluate that rule under the filer lock instead of
@@ -2225,6 +2382,10 @@ func (s3a *S3ApiServer) putSuspendedVersioningObject(r *http.Request, bucket, ob
 	}
 	etag, errCode, sseMetadata = s3a.putToFiler(r, filePath, body, bucket, normalizedObject, 1, 0, &putFinalize{
 		conditionAltKey: conditionAltKey,
+		lockKey:         filePath,
+		mutations: func() []*filer_pb.ObjectMutation {
+			return s3a.suspendedNullFinalize(bucket, normalizedObject)
+		},
 		afterCreate: func(entry *filer_pb.Entry) s3err.ErrorCode {
 			writtenETag := string(entry.Extended[s3_constants.ExtETagKey])
 			if err := s3a.finalizeSuspendedNullWrite("", bucket, normalizedObject, s3_constants.ExtETagKey, writtenETag); err != nil {
@@ -3017,12 +3178,8 @@ func ObjectETag(entry *filer_pb.Entry) string {
 func objectETag(entry *filer_pb.Entry) string {
 	// Try to get ETag from Extended attributes first
 	if etagBytes, hasETag := entry.Extended[s3_constants.ExtETagKey]; hasETag {
-		etag := string(etagBytes)
-		if len(etag) > 0 {
-			if !strings.HasPrefix(etag, "\"") {
-				return "\"" + etag + "\""
-			}
-			return etag
+		if len(etagBytes) > 0 {
+			return quoteETag(string(etagBytes))
 		}
 		// Empty stored ETag — fall through to Md5/chunk-based calculation
 	}
@@ -3329,6 +3486,23 @@ func (s3a *S3ApiServer) lookupVolumeJwt(ctx context.Context, fileId string) secu
 		return ""
 	}
 	return operation.LookupJwt(ctx, s3a.masterClient.GetMaster(ctx), s3a.option.GrpcDialOption, fileId)
+}
+
+// orphanCleanupTimeout bounds a cleanup that runs after the answer, so one
+// stuck volume cannot keep its goroutines.
+const orphanCleanupTimeout = time.Minute
+
+// deleteOrphanedChunksAfterAnswer deletes chunks a failed write left behind
+// without holding the request; s3a.orphanCleanups counts the ones running.
+func (s3a *S3ApiServer) deleteOrphanedChunksAfterAnswer(chunks []*filer_pb.FileChunk) {
+	if len(chunks) == 0 {
+		return
+	}
+	s3a.orphanCleanups.Go(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), orphanCleanupTimeout)
+		defer cancel()
+		s3a.deleteOrphanedChunks(ctx, chunks)
+	})
 }
 
 // deleteOrphanedChunks attempts to delete chunks that were uploaded but whose entry creation failed

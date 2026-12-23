@@ -656,6 +656,11 @@ func (i *InodeToPath) ShouldReadDirectoryDirect(fullpath util.FullPath) bool {
 	return d.readDirDirect
 }
 
+// MarkDirectoryRefreshed ends the read-through mode of a directory whose
+// listing was read from the filer to its end, so the next listing tries to
+// cache it again. It leaves the expiry alone: a listing the local store
+// refused to hold is read through as well, and that says nothing about the
+// expired listing the directory may still carry.
 func (i *InodeToPath) MarkDirectoryRefreshed(fullpath util.FullPath, now time.Time) {
 	i.Lock()
 	defer i.Unlock()
@@ -666,9 +671,6 @@ func (i *InodeToPath) MarkDirectoryRefreshed(fullpath util.FullPath, now time.Ti
 	d.lastRefresh = now
 	d.lastAccess = now
 	d.readDirDirect = false
-	if i.cacheMetaTtlSec > 0 {
-		d.cachedExpiresTime = now.Add(i.cacheMetaTtlSec)
-	}
 }
 
 func (i *InodeToPath) CollectEvictableDirs(now time.Time, idle time.Duration) []util.FullPath {
@@ -824,12 +826,7 @@ func (i *InodeToPath) MovePath(sourcePath, targetPath util.FullPath, fileInode u
 		// outside this lock would race a concurrent move to the same target.
 		return 0, 0
 	}
-	targetInode, targetFound := i.path2inode[targetPath]
-	if targetFound {
-		i.removePathFromInode2Path(targetInode, targetPath)
-		delete(i.path2inode, targetPath)
-		i.dropDirPath(targetInode)
-	}
+	targetInode = i.dropMovedOver(targetPath)
 	if !sourceFound {
 		return 0, targetInode
 	}
@@ -855,6 +852,32 @@ func (i *InodeToPath) MovePath(sourcePath, targetPath util.FullPath, fileInode u
 		glog.Errorf("MovePath %s to %s: sourceInode %d not found", sourcePath, targetPath, sourceInode)
 	}
 	return
+}
+
+// MoveForgotten moves the retained path of fileInode, forgotten at sourcePath,
+// to targetPath, as MovePath does for a source the table no longer maps. A
+// name the table maps at sourcePath stays, whatever its number.
+func (i *InodeToPath) MoveForgotten(sourcePath, targetPath util.FullPath, fileInode uint64) bool {
+	i.Lock()
+	defer i.Unlock()
+	if _, live := i.path2inode[sourcePath]; live || fileInode == 0 || !i.moveForgotten(sourcePath, targetPath, fileInode) {
+		return false
+	}
+	i.dropMovedOver(targetPath)
+	return true
+}
+
+// dropMovedOver drops the name a rename moved over, returning its inode, 0 if
+// the table did not map it. Requires the table lock.
+func (i *InodeToPath) dropMovedOver(targetPath util.FullPath) uint64 {
+	targetInode, targetFound := i.path2inode[targetPath]
+	if !targetFound {
+		return 0
+	}
+	i.removePathFromInode2Path(targetInode, targetPath)
+	delete(i.path2inode, targetPath)
+	i.dropDirPath(targetInode)
+	return targetInode
 }
 
 // Forget drops nlookup references. onRelease, if given, runs at the moment the

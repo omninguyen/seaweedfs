@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -32,6 +33,9 @@ When creating a link:
 
 /** Create a hard link to a file */
 func (wfs *WFS) Link(cancel <-chan struct{}, in *fuse.LinkIn, name string, out *fuse.EntryOut) (code fuse.Status) {
+	if wfs.option.SSES3CSIWrite {
+		return fuse.ENOTSUP
+	}
 	if wfs.IsOverQuotaWithUncommitted() {
 		return fuse.Status(syscall.ENOSPC)
 	}
@@ -161,9 +165,8 @@ func (wfs *WFS) Link(cancel <-chan struct{}, in *fuse.LinkIn, name string, out *
 	}
 
 	// CreateLink 1.2 : update new file to hardlink mode
+	// link(2) changes the file's ctime, not its mtime
 	linkNow := time.Now()
-	oldEntry.Attributes.Mtime = linkNow.Unix()
-	oldEntry.Attributes.MtimeNs = int32(linkNow.Nanosecond())
 	oldEntry.Attributes.Ctime = linkNow.Unix()
 	oldEntry.Attributes.CtimeNs = int32(linkNow.Nanosecond())
 	request := &filer_pb.CreateEntryRequest{
@@ -181,6 +184,11 @@ func (wfs *WFS) Link(cancel <-chan struct{}, in *fuse.LinkIn, name string, out *
 		},
 		Signatures:               []int32{wfs.signature},
 		SkipCheckParentDirectory: true,
+		// link(2) fails on a name that exists. Without OExcl the filer stores
+		// a duplicate as an update: a file another mount created there, which
+		// this mount has not seen yet, would become the link, and the filer
+		// would delete the file's data.
+		OExcl: true,
 	}
 
 	// apply changes to the filer, and also apply to local metaCache
@@ -193,18 +201,28 @@ func (wfs *WFS) Link(cancel <-chan struct{}, in *fuse.LinkIn, name string, out *
 	} else {
 		// The file's first link, under a link id made up here. Another client
 		// may have linked the file since the entry was read, and the filer
-		// refuses the file a second id. The stream reduces that refusal to
-		// EIO; the unary RPC keeps it apart from an I/O failure.
+		// refuses the file a second id. The unary RPC carries that refusal in
+		// its status; over the stream the code is only recovered from text.
 		update := func() error {
-			return wfs.withFilerClient(context.Background(), false, wfs.filerRPCWait(), func(ctx context.Context, client filer_pb.SeaweedFilerClient) error {
+			var refused error
+			err := wfs.withFilerClient(context.Background(), false, wfs.filerRPCWait(), func(ctx context.Context, client filer_pb.SeaweedFilerClient) error {
 				var updateErr error
 				updateResp, updateErr = client.UpdateEntry(ctx, updateOldEntryRequest)
-				if grpcstatus.Code(updateErr) == codes.FailedPrecondition {
+				switch grpcstatus.Code(updateErr) {
+				case codes.FailedPrecondition:
 					// the filer's verdict: no other filer's error replaces it
 					return errors.Join(filer_pb.ErrPreconditionFailed, updateErr)
+				case codes.PermissionDenied:
+					// every filer refuses it alike; end the walk on this answer
+					refused = updateErr
+					return nil
 				}
 				return updateErr
 			})
+			if refused != nil {
+				return refused
+			}
+			return err
 		}
 		if err = update(); errors.Is(err, filer_pb.ErrPreconditionFailed) {
 			// link under the id the file has by now
@@ -216,7 +234,6 @@ func (wfs *WFS) Link(cancel <-chan struct{}, in *fuse.LinkIn, name string, out *
 				// both writes carry the file as stored now, not as first read
 				oldEntry = stored
 				oldEntry.HardLinkCounter++
-				oldEntry.Attributes.Mtime, oldEntry.Attributes.MtimeNs = linkNow.Unix(), int32(linkNow.Nanosecond())
 				oldEntry.Attributes.Ctime, oldEntry.Attributes.CtimeNs = linkNow.Unix(), int32(linkNow.Nanosecond())
 				updateOldEntryRequest.Entry = oldEntry
 				request.Entry.Attributes, request.Entry.Chunks, request.Entry.Extended = oldEntry.Attributes, oldEntry.GetChunks(), oldEntry.Extended
@@ -227,65 +244,77 @@ func (wfs *WFS) Link(cancel <-chan struct{}, in *fuse.LinkIn, name string, out *
 		}
 	}
 	if err == nil {
-		updateEvent := updateResp.GetMetadataEvent()
-		if updateEvent == nil {
-			updateEvent = metadataUpdateEvent(oldParentPath, updateOldEntryRequest.Entry)
-			if updateEvent != nil {
-				updateEvent.TsNs = ackVersionTsNs(updateResp)
-			}
-		}
-		if applyErr := wfs.applyLocalMetadataEvent(context.Background(), updateEvent); applyErr != nil {
-			glog.Warningf("link %s: best-effort metadata apply failed: %v", oldEntryPath, applyErr)
-			wfs.inodeToPath.InvalidateChildrenCache(util.FullPath(oldParentPath))
-		}
+		wfs.applyLinkSourceUpdate(oldParentPath, updateOldEntryRequest.Entry, updateResp)
 	}
+	newEntryPath := newParentPath.Child(name)
 	var linkVersionTsNs int64
 	var linkSignature int32
 	var linkedEntry *filer_pb.Entry
 	if err == nil {
 		var createResp *filer_pb.CreateEntryResponse
-		createResp, err = wfs.streamCreateEntry(context.Background(), request)
-		if err != nil {
-			// Rollback: restore original HardLinkId/Counter on the source entry
-			oldEntry.HardLinkId = origHardLinkId
-			oldEntry.HardLinkCounter = origHardLinkCounter
-			rollbackReq := &filer_pb.UpdateEntryRequest{
-				Directory:  oldParentPath,
-				Entry:      oldEntry,
-				Signatures: []int32{wfs.signature},
-			}
-			if _, rollbackErr := wfs.streamUpdateEntry(context.Background(), rollbackReq); rollbackErr != nil {
-				glog.Warningf("link rollback %s: %v", oldEntryPath, rollbackErr)
-			}
-		} else {
+		var createEvent *filer_pb.SubscribeMetadataResponse
+		var answerLost atomic.Bool
+		createResp, err = wfs.streamCreateEntry(context.Background(), request, &answerLost)
+		if err == nil {
 			linkVersionTsNs = ackVersionTsNs(createResp)
 			linkSignature = createResp.GetLogSignature()
-			createEvent := createResp.GetMetadataEvent()
+			createEvent = createResp.GetMetadataEvent()
 			if createEvent == nil {
 				createEvent = metadataCreateEvent(string(newParentPath), request.Entry)
 				if createEvent != nil {
 					createEvent.TsNs = linkVersionTsNs
 				}
 			}
+		} else if stored, tsNs, signature, known := wfs.storedLink(newEntryPath, request.Entry.HardLinkId, err, answerLost.Load()); stored != nil {
+			// The create stored the link and its answer was lost: the retry
+			// was refused over the name it had stored, or nothing answered.
+			glog.V(0).Infof("Link %v -> %s: %v, but the name holds the link", oldEntryPath, newEntryPath, err)
+			err = nil
+			linkVersionTsNs, linkSignature = tsNs, signature
+			createEvent = metadataCreateEvent(string(newParentPath), stored)
+			if createEvent != nil {
+				createEvent.TsNs = tsNs
+			}
+		} else if !known {
+			// The source keeps the count that includes the name: one link too
+			// many keeps the data past the last unlink, one too few deletes it
+			// while the name still holds it.
+			glog.Warningf("Link %v -> %s: %v, and whether the name holds the link is unknown: the link count stays", oldEntryPath, newEntryPath, err)
+			err = fmt.Errorf("link %s: %v", newEntryPath, err)
+			// The name may hold the link: the next lookup asks the filer.
+			wfs.inodeToPath.InvalidateChildrenCache(newParentPath)
+		} else {
+			wfs.rollbackLinkSource(oldParentPath, oldEntryPath, oldEntry, origHardLinkId, origHardLinkCounter)
+		}
+		if err == nil {
 			if stored := createEvent.GetEventNotification().GetNewEntry(); stored != nil {
 				linkedEntry = proto.Clone(stored).(*filer_pb.Entry)
 				linkedEntry.Name = oldEntry.Name
 			}
 			if applyErr := wfs.applyLocalMetadataEvent(context.Background(), createEvent); applyErr != nil {
-				glog.Warningf("link %s: best-effort metadata apply failed: %v", newParentPath.Child(name), applyErr)
+				glog.Warningf("link %s: best-effort metadata apply failed: %v", newEntryPath, applyErr)
 				wfs.inodeToPath.InvalidateChildrenCache(newParentPath)
 			}
 			wfs.touchDirMtimeCtimeBest(newParentPath)
 		}
 	}
 
-	newEntryPath := newParentPath.Child(name)
-
 	// Map back to local uid/gid before writing attributes to the kernel.
 	wfs.mapPbIdFromFilerToLocal(request.Entry)
 
 	if err != nil {
 		glog.V(0).Infof("Link %v -> %s: %v", oldEntryPath, newEntryPath, err)
+		// A filer that does not let this client link the file (a scoped
+		// token never introduces a hard-link id) is a refusal, not an I/O
+		// failure: link(2) reports EPERM, and callers such as git and uv
+		// fall back to a copy or rename.
+		if grpcstatus.Code(err) == codes.PermissionDenied {
+			return fuse.EPERM
+		}
+		if errors.Is(err, filer_pb.ErrEntryAlreadyExists) {
+			// See Mkdir: the next lookup must fetch the entry holding the name.
+			wfs.inodeToPath.InvalidateChildrenCache(newParentPath)
+		}
 		return entryCreateErrorToFuseStatus(err)
 	}
 
@@ -304,6 +333,86 @@ func (wfs *WFS) Link(cancel <-chan struct{}, in *fuse.LinkIn, name string, out *
 	wfs.outputPbEntry(out, sourceInode, request.Entry)
 
 	return fuse.OK
+}
+
+// applyLinkSourceUpdate applies the filer's answer to an update of a link's
+// source to the local meta cache. The subscription skips the mount's own
+// events under -writebackCache.
+func (wfs *WFS) applyLinkSourceUpdate(dir string, entry *filer_pb.Entry, resp *filer_pb.UpdateEntryResponse) {
+	event := resp.GetMetadataEvent()
+	if event == nil {
+		event = metadataUpdateEvent(dir, entry)
+		if event != nil {
+			event.TsNs = ackVersionTsNs(resp)
+		}
+	}
+	if err := wfs.applyLocalMetadataEvent(context.Background(), event); err != nil {
+		glog.Warningf("link %s: best-effort metadata apply failed: %v", util.NewFullPath(dir, entry.GetName()), err)
+		wfs.inodeToPath.InvalidateChildrenCache(util.FullPath(dir))
+	}
+}
+
+// rollbackLinkSource puts the source's link id and count back after the
+// create of the new name failed. Only those change, over the entry the filer
+// holds now and on condition that it still holds it, so a write that reached
+// the file since the source update stays. A link or unlink of the file since
+// then leaves the count as it is: too high keeps the data.
+func (wfs *WFS) rollbackLinkSource(dir string, path util.FullPath, linked *filer_pb.Entry, hardLinkId []byte, counter int32) {
+	stored, _, _, err := filer_pb.GetEntry(context.Background(), wfs, path)
+	if err != nil || stored == nil || !bytes.Equal(stored.HardLinkId, linked.HardLinkId) || stored.HardLinkCounter != linked.HardLinkCounter {
+		glog.Warningf("link rollback %s: the source changed since the link, its count stays: %v", path, err)
+		return
+	}
+	expected := proto.Clone(stored).(*filer_pb.Entry)
+	stored.HardLinkId, stored.HardLinkCounter = hardLinkId, counter
+	request := &filer_pb.UpdateEntryRequest{
+		Directory:  dir,
+		Entry:      stored,
+		Signatures: []int32{wfs.signature},
+		Condition:  &filer_pb.WriteCondition{Clauses: []*filer_pb.WriteCondition_Clause{{Kind: filer_pb.WriteCondition_IF_ENTRY_EQUAL, ExpectedEntry: expected}}},
+	}
+	resp, err := wfs.streamUpdateEntry(context.Background(), request)
+	if err != nil {
+		glog.Warningf("link rollback %s: %v", path, err)
+		return
+	}
+	wfs.applyLinkSourceUpdate(dir, stored, resp)
+}
+
+// storedLink reads path back after the create of a hard link there, a name
+// for the file whose link id is hardLinkId, failed with createErr. A create
+// whose answer was lost may have stored the name: its retry is then refused
+// over that very name, or no attempt answers at all. A name that holds the
+// link id is returned, in filer ids, with its log position; known reports
+// whether the filer showed what the name holds. A refusal that leaves the
+// name as it was needs no read.
+//
+// A name that holds the link id is a name of this file, and this create's
+// own only if one of its sends may have stored it: answerLost says a send
+// ended without the filer's verdict. A create the filer refused on its only
+// send found the name there: another client linked the same file to it, and
+// link(2) fails on a name that exists, whatever it names. When an answer was
+// lost and another mount linked the same file to the same name meanwhile, the
+// two cannot be told apart; the link then succeeds on both, and the count
+// errs high, which keeps the data.
+func (wfs *WFS) storedLink(path util.FullPath, hardLinkId []byte, createErr error, answerLost bool) (stored *filer_pb.Entry, tsNs int64, signature int32, known bool) {
+	if len(hardLinkId) == 0 || (!errors.Is(createErr, filer_pb.ErrEntryAlreadyExists) && !isRetryableFilerError(createErr)) {
+		return nil, 0, 0, true
+	}
+	if errors.Is(createErr, filer_pb.ErrEntryAlreadyExists) && !answerLost {
+		return nil, 0, 0, true
+	}
+	// Not the request's context: an interrupted link still has to learn
+	// whether the source's count may go back.
+	entry, tsNs, signature, err := filer_pb.GetEntry(context.Background(), wfs, path)
+	if err != nil && !errors.Is(err, filer_pb.ErrNotFound) {
+		glog.V(0).Infof("link %s: read back: %v", path, err)
+		return nil, 0, 0, false
+	}
+	if entry == nil || !bytes.Equal(entry.GetHardLinkId(), hardLinkId) {
+		return nil, 0, 0, true
+	}
+	return entry, tsNs, signature, true
 }
 
 // cacheRemoteOnlyEntry has the filer download the remote object of the entry
@@ -434,6 +543,10 @@ func (wfs *WFS) syncHardLinkSiblings(ctx context.Context, inode uint64, authorit
 	for _, p := range skipPaths {
 		skip[p] = struct{}{}
 	}
+	var ctime time.Time
+	if attributes := authoritativeEntry.Attributes; attributes != nil {
+		ctime = time.Unix(attributes.Ctime, int64(attributes.CtimeNs))
+	}
 	// One overall deadline for the sequential sibling lookups: they run
 	// under the caller's exclusive hard-link lock, so a slow filer must not
 	// stall every other link operation on this group.
@@ -443,8 +556,7 @@ func (wfs *WFS) syncHardLinkSiblings(ctx context.Context, inode uint64, authorit
 		if _, skipped := skip[p]; skipped {
 			continue
 		}
-		sibling, siblingTsNs, err := wfs.metaCache.FindEntry(ctx, p)
-		if err != nil || sibling == nil {
+		if sibling, _, err := wfs.metaCache.FindEntry(ctx, p); err != nil || sibling == nil {
 			continue
 		}
 		// Refresh the sibling from the filer rather than stamping the cached
@@ -471,19 +583,12 @@ func (wfs *WFS) syncHardLinkSiblings(ctx context.Context, inode uint64, authorit
 			}
 			continue
 		}
-		// The fetch failed: patch the counter in place so the sibling is
-		// not left stale, but claim only the version its content already
-		// holds — a newer in-flight event still lands and corrects it,
-		// while a replayed older delete stays fenced instead of removing
-		// a live link.
-		if !bytes.Equal(sibling.HardLinkId, authoritativeEntry.HardLinkId) {
-			continue
-		}
-		sibling.HardLinkCounter = authoritativeEntry.HardLinkCounter
-		if authoritativeEntry.Attributes != nil {
-			sibling.Attr.Ctime = time.Unix(authoritativeEntry.Attributes.Ctime, int64(authoritativeEntry.Attributes.CtimeNs))
-		}
-		if err := wfs.metaCache.UpdateEntry(ctx, sibling, siblingTsNs); err != nil {
+		// The fetch failed: give the sibling the count alone, so it is not left
+		// stale. Its content can have changed since the look above, and it
+		// keeps its version — a newer in-flight event still lands and corrects
+		// it, while a replayed older delete stays fenced instead of removing a
+		// live link.
+		if err := wfs.metaCache.UpdateHardLinkCount(ctx, p, authoritativeEntry.HardLinkId, authoritativeEntry.HardLinkCounter, ctime, versionTsNs); err != nil {
 			glog.V(4).Infof("syncHardLinkSiblings update %s: %v", p, err)
 		}
 	}

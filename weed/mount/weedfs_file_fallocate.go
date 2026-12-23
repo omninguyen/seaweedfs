@@ -56,8 +56,9 @@ func (wfs *WFS) Fallocate(cancel <-chan struct{}, in *fuse.FallocateIn) (code fu
 		return fuse.EPERM
 	}
 
-	if fh.GetEntry().sseType() != filer_pb.SSEType_NONE {
-		// Plain zeros after an S3 object's ciphertext corrupt it.
+	if wfs.option.SSES3CSIWrite || fh.sseStage != nil || fh.GetEntry().sseType() != filer_pb.SSEType_NONE {
+		// Plain zeros after an S3 object's ciphertext corrupt it, and a
+		// staged handle's size is its stage's, as in resizeEntry.
 		return fuse.ENOTSUP
 	}
 
@@ -71,7 +72,8 @@ func (wfs *WFS) Fallocate(cancel <-chan struct{}, in *fuse.FallocateIn) (code fu
 		return writeErrorToFuseStatus(err)
 	}
 	entry.Attributes.FileSize = newFileSize
-	fh.GetEntry().ClearContentDigest()
+	// The size it sets is not a record: the flush is the ordinary one.
+	fh.nonAppendWrite = true
 	// The writes that fill the range will not grow the file, so they charge
 	// nothing; the growth is counted here or the quota never sees it.
 	wfs.AddUncommittedBytes(int64(newFileSize - oldFileSize))
@@ -80,6 +82,7 @@ func (wfs *WFS) Fallocate(cancel <-chan struct{}, in *fuse.FallocateIn) (code fu
 	entry.Attributes.MtimeNs = int32(now.Nanosecond())
 	entry.Attributes.Ctime = now.Unix()
 	entry.Attributes.CtimeNs = int32(now.Nanosecond())
+	fh.GetEntry().UpdateEntry(filer.ResetResizedDigest)
 
 	fh.dirtyMetadata = true
 	wfs.invalidateOpenMtimeCache(in.NodeId)

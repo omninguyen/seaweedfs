@@ -1,14 +1,20 @@
 package sub_coordinator
 
 import (
+	"context"
 	"sort"
 	"sync"
+	"time"
+
+	"github.com/seaweedfs/seaweedfs/weed/util"
 )
 
 type InflightMessageTracker struct {
 	messages   map[string]int64
 	mu         sync.Mutex
 	timestamps *RingBuffer
+	// acked is broadcast whenever a message leaves the tracker
+	acked util.Signal
 }
 
 func NewInflightMessageTracker(capacity int) *InflightMessageTracker {
@@ -24,8 +30,9 @@ func (imt *InflightMessageTracker) EnflightMessage(key []byte, tsNs int64) {
 	// fmt.Printf("EnflightMessage(%s,%d)\n", string(key), tsNs)
 	imt.mu.Lock()
 	defer imt.mu.Unlock()
-	imt.messages[string(key)] = tsNs
-	imt.timestamps.EnflightTimestamp(tsNs)
+	k := string(key)
+	imt.messages[k] = tsNs
+	imt.timestamps.EnflightTimestamp(k, tsNs)
 }
 
 // AcknowledgeMessage acknowledges the message with the key and timestamp.
@@ -33,17 +40,44 @@ func (imt *InflightMessageTracker) AcknowledgeMessage(key []byte, tsNs int64) bo
 	// fmt.Printf("AcknowledgeMessage(%s,%d)\n", string(key), tsNs)
 	imt.mu.Lock()
 	defer imt.mu.Unlock()
-	timestamp, exists := imt.messages[string(key)]
+	k := string(key)
+	// A newer message with the key may have replaced this one after its wait timed out.
+	imt.timestamps.AckTimestamp(k, tsNs)
+	timestamp, exists := imt.messages[k]
 	if !exists || timestamp != tsNs {
 		return false
 	}
-	delete(imt.messages, string(key))
-	// Remove the specific timestamp from the ring buffer.
-	imt.timestamps.AckTimestamp(tsNs)
+	delete(imt.messages, k)
+	imt.acked.Broadcast()
 	return true
 }
 
+// WaitUntilAcked waits until no message with key is in flight, and reports
+// whether that happened before ctx ended or timeout passed.
+func (imt *InflightMessageTracker) WaitUntilAcked(ctx context.Context, key []byte, timeout time.Duration) bool {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		imt.mu.Lock()
+		_, found := imt.messages[string(key)]
+		acked := imt.acked.Wait()
+		imt.mu.Unlock()
+		if !found {
+			return true
+		}
+		select {
+		case <-acked:
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+			return false
+		}
+	}
+}
+
 func (imt *InflightMessageTracker) GetOldestAckedTimestamp() int64 {
+	imt.mu.Lock()
+	defer imt.mu.Unlock()
 	return imt.timestamps.OldestAckedTimestamp()
 }
 
@@ -63,10 +97,12 @@ func (imt *InflightMessageTracker) Cleanup() int {
 	count := len(imt.messages)
 	// Clear all in-flight messages
 	imt.messages = make(map[string]int64)
+	imt.acked.Broadcast()
 	return count
 }
 
 type TimestampStatus struct {
+	Key       string
 	Timestamp int64
 	Acked     bool
 }
@@ -82,6 +118,9 @@ type RingBuffer struct {
 
 // NewRingBuffer creates a new RingBuffer of the given capacity.
 func NewRingBuffer(capacity int) *RingBuffer {
+	if capacity <= 0 {
+		capacity = 1
+	}
 	return &RingBuffer{
 		buffer: newBuffer(capacity),
 	}
@@ -96,11 +135,24 @@ func newBuffer(capacity int) []*TimestampStatus {
 }
 
 // EnflightTimestamp adds a new timestamp to the ring buffer.
-func (rb *RingBuffer) EnflightTimestamp(timestamp int64) {
+func (rb *RingBuffer) EnflightTimestamp(key string, timestamp int64) {
+	// Only a backward seek rewinds the timestamps, and it sends the later messages again.
+	for rb.size > 0 {
+		last := (rb.head + len(rb.buffer) - 1) % len(rb.buffer)
+		if rb.buffer[last].Timestamp <= timestamp {
+			break
+		}
+		rb.head = last
+		rb.size--
+	}
 	if rb.size < len(rb.buffer) {
 		rb.size++
 	} else {
-		newBuf := newBuffer(2 * len(rb.buffer))
+		newCap := 2 * len(rb.buffer)
+		if newCap == 0 {
+			newCap = 1
+		}
+		newBuf := newBuffer(newCap)
 		for i := 0; i < rb.size; i++ {
 			newBuf[i] = rb.buffer[(rb.head+len(rb.buffer)-rb.size+i)%len(rb.buffer)]
 		}
@@ -109,6 +161,7 @@ func (rb *RingBuffer) EnflightTimestamp(timestamp int64) {
 		rb.size++
 	}
 	head := rb.buffer[rb.head]
+	head.Key = key
 	head.Timestamp = timestamp
 	head.Acked = false
 	rb.head = (rb.head + 1) % len(rb.buffer)
@@ -117,25 +170,49 @@ func (rb *RingBuffer) EnflightTimestamp(timestamp int64) {
 	}
 }
 
-// AckTimestamp removes the specified timestamp from the ring buffer.
-func (rb *RingBuffer) AckTimestamp(timestamp int64) {
-	// Perform binary search
-	index := sort.Search(rb.size, func(i int) bool {
-		return rb.buffer[(rb.head+len(rb.buffer)-rb.size+i)%len(rb.buffer)].Timestamp >= timestamp
-	})
-	actualIndex := (rb.head + len(rb.buffer) - rb.size + index) % len(rb.buffer)
+// AckTimestamp removes the message with the key and timestamp from the ring buffer.
+func (rb *RingBuffer) AckTimestamp(key string, timestamp int64) {
+	if rb.size == 0 {
+		return
+	}
+	bufLen := len(rb.buffer)
+	startPos := (rb.head + bufLen - rb.size) % bufLen
 
-	rb.buffer[actualIndex].Acked = true
+	slot := rb.findUnacked(startPos, key, timestamp)
+	if slot == nil {
+		return
+	}
+	slot.Acked = true
 
-	// Remove all the continuously acknowledged timestamps from the buffer
-	startPos := (rb.head + len(rb.buffer) - rb.size) % len(rb.buffer)
-	for i := 0; i < len(rb.buffer) && rb.buffer[(startPos+i)%len(rb.buffer)].Acked; i++ {
-		t := rb.buffer[(startPos+i)%len(rb.buffer)]
-		if rb.maxAllAckedTs < t.Timestamp {
-			rb.size--
+	// Remove all the continuously acknowledged timestamps from the buffer.
+	for rb.size > 0 {
+		t := rb.buffer[startPos]
+		if !t.Acked {
+			break
+		}
+		if t.Timestamp > rb.maxAllAckedTs {
 			rb.maxAllAckedTs = t.Timestamp
 		}
+		t.Acked = false
+		rb.size--
+		startPos = (startPos + 1) % bufLen
 	}
+}
+
+// findUnacked returns the first unacknowledged slot holding the message, or nil.
+func (rb *RingBuffer) findUnacked(startPos int, key string, timestamp int64) *TimestampStatus {
+	at := func(i int) *TimestampStatus {
+		return rb.buffer[(startPos+i)%len(rb.buffer)]
+	}
+	index := sort.Search(rb.size, func(i int) bool {
+		return at(i).Timestamp >= timestamp
+	})
+	for ; index < rb.size && at(index).Timestamp == timestamp; index++ {
+		if slot := at(index); !slot.Acked && slot.Key == key {
+			return slot
+		}
+	}
+	return nil
 }
 
 // OldestAckedTimestamp returns the oldest that is already acked timestamp in the ring buffer.

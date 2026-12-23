@@ -116,14 +116,33 @@ func ReadDirAllEntriesWithSnapshot(ctx context.Context, filerClient FilerClient,
 }
 
 func List(ctx context.Context, filerClient FilerClient, parentDirectoryPath, prefix string, fn EachEntryFunction, startFrom string, inclusive bool, limit uint32) (err error) {
-	return filerClient.WithFilerClient(false, func(client SeaweedFilerClient) error {
-		return doSeaweedList(ctx, client, util.FullPath(parentDirectoryPath), prefix, fn, startFrom, inclusive, limit)
-	})
+	_, err = doListWithSnapshot(ctx, filerClient, util.FullPath(parentDirectoryPath), prefix, fn, startFrom, inclusive, limit, 0)
+	return err
 }
 
+// doListWithSnapshot lists one page. The filer client runs the listing again
+// when a filer fails it midway; it then resumes after the last entry fn took.
 func doListWithSnapshot(ctx context.Context, filerClient FilerClient, fullDirPath util.FullPath, prefix string, fn EachEntryFunction, startFrom string, inclusive bool, limit uint32, snapshotTsNs int64) (actualSnapshotTsNs int64, err error) {
+	var taken uint32
+	take := func(entry *Entry, isLast bool) error {
+		if err := fn(entry, isLast); err != nil {
+			return err
+		}
+		taken++
+		startFrom, inclusive = entry.Name, false
+		return nil
+	}
 	err = filerClient.WithFilerClient(false, func(client SeaweedFilerClient) error {
-		actualSnapshotTsNs, err = DoSeaweedListWithSnapshot(ctx, client, fullDirPath, prefix, fn, startFrom, inclusive, limit, snapshotTsNs)
+		remaining := limit
+		if taken > 0 {
+			snapshotTsNs = actualSnapshotTsNs
+			if limit != 0 {
+				if remaining -= taken; remaining == 0 {
+					return nil
+				}
+			}
+		}
+		actualSnapshotTsNs, err = DoSeaweedListWithSnapshot(ctx, client, fullDirPath, prefix, take, startFrom, inclusive, remaining, snapshotTsNs)
 		return err
 	})
 	return actualSnapshotTsNs, err
@@ -261,7 +280,7 @@ func Mkdir(ctx context.Context, filerClient FilerClient, parentDirectoryPath str
 func MkdirExclusive(ctx context.Context, filerClient FilerClient, parentDirectoryPath string, dirName string, fn func(entry *Entry)) error {
 	var taken error
 	err := filerClient.WithFilerClient(false, func(client SeaweedFilerClient) error {
-		err := doMkdir(ctx, client, parentDirectoryPath, dirName, true, fn)
+		err := doMkdir(ctx, client, parentDirectoryPath, dirName, true, nil, fn)
 		if errors.Is(err, ErrEntryAlreadyExists) {
 			taken = err
 			return nil
@@ -274,11 +293,31 @@ func MkdirExclusive(ctx context.Context, filerClient FilerClient, parentDirector
 	return err
 }
 
-func DoMkdir(ctx context.Context, client SeaweedFilerClient, parentDirectoryPath string, dirName string, fn func(entry *Entry)) error {
-	return doMkdir(ctx, client, parentDirectoryPath, dirName, false, fn)
+// MkdirIf is Mkdir whose create commits only while cond holds for the entry at
+// the path; the filer evaluates it under the path lock. A failed condition
+// answers ErrPreconditionFailed as a result, not an error: failover counts a
+// callback error against the filer and retries on the next one.
+func MkdirIf(ctx context.Context, filerClient FilerClient, parentDirectoryPath string, dirName string, cond *WriteCondition, fn func(entry *Entry)) error {
+	var refused error
+	err := filerClient.WithFilerClient(false, func(client SeaweedFilerClient) error {
+		err := doMkdir(ctx, client, parentDirectoryPath, dirName, false, cond, fn)
+		if errors.Is(err, ErrPreconditionFailed) {
+			refused = err
+			return nil
+		}
+		return err
+	})
+	if err == nil {
+		err = refused
+	}
+	return err
 }
 
-func doMkdir(ctx context.Context, client SeaweedFilerClient, parentDirectoryPath string, dirName string, exclusive bool, fn func(entry *Entry)) error {
+func DoMkdir(ctx context.Context, client SeaweedFilerClient, parentDirectoryPath string, dirName string, fn func(entry *Entry)) error {
+	return doMkdir(ctx, client, parentDirectoryPath, dirName, false, nil, fn)
+}
+
+func doMkdir(ctx context.Context, client SeaweedFilerClient, parentDirectoryPath string, dirName string, exclusive bool, cond *WriteCondition, fn func(entry *Entry)) error {
 	entry := &Entry{
 		Name:        dirName,
 		IsDirectory: true,
@@ -299,11 +338,17 @@ func doMkdir(ctx context.Context, client SeaweedFilerClient, parentDirectoryPath
 		Directory: parentDirectoryPath,
 		Entry:     entry,
 		OExcl:     exclusive,
+		Condition: cond,
 	}
 
 	glog.V(1).InfofCtx(ctx, "mkdir: %v", request)
 	if err := CreateEntry(ctx, client, request); err != nil {
-		glog.V(0).InfofCtx(ctx, "mkdir %v: %v", request, err)
+		// A failed condition is the answer the caller asked for, not a fault.
+		if errors.Is(err, ErrPreconditionFailed) {
+			glog.V(1).InfofCtx(ctx, "mkdir %v: %v", request, err)
+		} else {
+			glog.V(0).InfofCtx(ctx, "mkdir %v: %v", request, err)
+		}
 		return fmt.Errorf("mkdir %s/%s: %w", parentDirectoryPath, dirName, err)
 	}
 

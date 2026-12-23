@@ -214,6 +214,9 @@ func (fs *FilerServer) mkdirExtracted(ctx context.Context, destPath string, zf *
 	if fs.filer.FilerConf.MatchStorageRule(destPath).ReadOnly {
 		return ErrReadOnly
 	}
+	// The lookup and the create are one step under the member's entry lock.
+	unlock, _ := fs.lockEntryWrite("extractZip", util.FullPath(destPath))
+	defer unlock()
 	existing, findErr := fs.filer.FindEntry(ctx, util.FullPath(destPath))
 	if findErr == nil {
 		if existing.IsDirectory() {
@@ -294,7 +297,7 @@ func (fs *FilerServer) saveExtractedEntry(ctx context.Context, destPath string, 
 			},
 			Content: buf.Bytes(),
 		}
-		if err := fs.filer.CreateEntry(context.WithoutCancel(ctx), entry, nil, false, false, nil, false, so.MaxFileNameLength); err != nil {
+		if err := fs.createExtractedEntry(ctx, entry, so); err != nil {
 			return nil, err
 		}
 		return &FilerPostResult{Name: fileName, Size: int64(buf.Len())}, nil
@@ -313,6 +316,8 @@ func (fs *FilerServer) saveExtractedEntry(ctx context.Context, destPath string, 
 		glog.V(0).InfofCtx(ctx, "merge chunks %s: %v", destPath, mergeErr)
 		mergedChunks = fileChunks
 	}
+	// No entry references the member's own uploads yet.
+	fs.filer.DeleteUncommittedChunks(ctx, filer.DoMinusChunks(fileChunks, mergedChunks))
 	mergedChunks, manifestErr := filer.MaybeManifestize(fs.saveAsChunk(ctx, so), fs.filer.DeleteChunksNotRecursive, mergedChunks)
 	if manifestErr != nil {
 		fs.filer.DeleteUncommittedChunks(ctx, mergedChunks)
@@ -338,9 +343,23 @@ func (fs *FilerServer) saveExtractedEntry(ctx context.Context, destPath string, 
 		Content: smallContent,
 		Chunks:  mergedChunks,
 	}
-	if err := fs.filer.CreateEntry(context.WithoutCancel(ctx), entry, nil, false, false, nil, false, so.MaxFileNameLength); err != nil {
-		fs.filer.DeleteUncommittedChunks(ctx, mergedChunks)
+	if err := fs.createExtractedEntry(ctx, entry, so); err != nil {
 		return nil, err
 	}
 	return &FilerPostResult{Name: fileName, Size: chunkOffset}, nil
+}
+
+// createExtractedEntry stores one member under its entry lock, held for the
+// store write and its rollback only: as an upload, the member lands before a
+// rename or delete of a directory above it, or after, and then at its path.
+func (fs *FilerServer) createExtractedEntry(ctx context.Context, entry *filer.Entry, so *operation.StorageOption) error {
+	unlock, _ := fs.lockEntryWrite("extractZip", entry.FullPath)
+	defer unlock()
+	err := fs.filer.CreateEntry(context.WithoutCancel(ctx), entry, nil, false, false, nil, false, so.MaxFileNameLength)
+	if err != nil {
+		// The store can return an error after committing the entry. Without the
+		// lock, a rename could hide the stored entry from this check.
+		fs.filer.DeleteUncommittedChunks(ctx, fs.uploadedChunksNotReferenced(ctx, entry.FullPath, entry.GetChunks()))
+	}
+	return err
 }

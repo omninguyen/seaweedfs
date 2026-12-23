@@ -29,6 +29,7 @@ import (
 	"github.com/seaweedfs/seaweedfs/weed/iam/integration"
 	"github.com/seaweedfs/seaweedfs/weed/iam/policy"
 	"github.com/seaweedfs/seaweedfs/weed/iam/sts"
+	"github.com/seaweedfs/seaweedfs/weed/operation"
 	"github.com/seaweedfs/seaweedfs/weed/pb"
 	"github.com/seaweedfs/seaweedfs/weed/pb/filer_pb"
 	"github.com/seaweedfs/seaweedfs/weed/pb/master_pb"
@@ -74,6 +75,7 @@ type S3ApiServerOption struct {
 	BindIp                    string
 	GrpcPort                  int
 	ExternalUrl               string // external URL clients use, tried first during signature verification behind a reverse proxy
+	Region                    string // region s3 signatures must be scoped to; empty accepts any
 	DefaultFileMode           uint32 // default file permission mode for S3 uploads (e.g. 0660, 0644)
 	CacheSizeMB               int64  // in-memory chunk cache capacity in MB for the shared ReaderCache; 0 disables
 	ReaderCacheSizeMB         int64  // memory budget in MiB for downloaded and in-flight reader buffers across all S3 GETs; 0 means unlimited
@@ -111,18 +113,17 @@ type S3ApiServerOption struct {
 	MqBroker pb.ServerAddress
 }
 
-// s3ChunkCacheChunkSizeMB is the assumed chunk size (in MiB) used to convert
-// CacheSizeMB into the entry count the in-memory cache accepts. This matches
-// the default -filer.maxMB for all filer/webdav/mini flag sites. It is NOT a
-// hard limit — larger chunks still get cached, this just means the byte budget
-// is approximate when upload-side chunking is configured larger.
+// s3ChunkCacheChunkSizeMB is the default chunk size (in MiB), matching the
+// default -filer.maxMB; the chunk cache never goes below 8 of them.
 const s3ChunkCacheChunkSizeMB = 4
 
 type S3ApiServer struct {
 	s3_pb.UnimplementedSeaweedS3IamCacheServer
 	s3_lifecycle_pb.UnimplementedSeaweedS3LifecycleInternalServer
 	option                *S3ApiServerOption
-	recursiveListDeclined sync.Map // bucket -> time.Time until which its filer is not asked again
+	recursiveListDeclined sync.Map           // bucket -> time.Time until which its filer is not asked again
+	recursiveListNotUntil atomic.Int64       // unix nanos until which no filer is asked, for any bucket: one answered that its store lists nothing recursively
+	orphanCleanups        operation.Cleanups // deletes of failed writes' chunks still running after the answer
 	iam                   *IdentityAccessManagement
 	iamIntegration        *S3IAMIntegration // Advanced IAM integration for JWT authentication
 	cb                    *CircuitBreaker
@@ -182,7 +183,19 @@ type objectWriteLock interface {
 
 const (
 	objectWriteLockTTL = 15 * time.Second
+	// Writes to one object hold its lock for milliseconds, so a waiter is
+	// granted the lock at its release instead of polling once a second.
+	objectWriteLockContendedPause = 20 * time.Millisecond
+	objectWriteLockReleaseWait    = time.Second
 )
+
+func newObjectWriteLockClient(option *S3ApiServerOption) *cluster.LockClient {
+	lc := cluster.NewLockClient(option.GrpcDialOption, option.Filers[0])
+	lc.TokenSource = security.FilerAdminToken
+	lc.ContendedPause = objectWriteLockContendedPause
+	lc.ReleaseWait = objectWriteLockReleaseWait
+	return lc
+}
 
 func NewS3ApiServer(router *mux.Router, option *S3ApiServerOption) (s3ApiServer *S3ApiServer, err error) {
 	return NewS3ApiServerWithStore(router, option, "")
@@ -236,6 +249,8 @@ func NewS3ApiServerWithStore(router *mux.Router, option *S3ApiServerOption, expl
 		option.AllowedOrigins = domains
 	}
 
+	s3err.SetRegion(option.Region)
+
 	// Initialize basic/legacy IAM - filerClient not available yet, passed as nil
 	iam := NewIdentityAccessManagementWithStore(option, nil, explicitStore)
 
@@ -262,8 +277,7 @@ func NewS3ApiServerWithStore(router *mux.Router, option *S3ApiServerOption, expl
 		// it once per connect). The masterClient already filters updates to this
 		// server's filer group.
 		if len(option.Filers) > 0 {
-			objectWriteLockClient = cluster.NewLockClient(option.GrpcDialOption, option.Filers[0])
-			objectWriteLockClient.TokenSource = security.FilerAdminToken
+			objectWriteLockClient = newObjectWriteLockClient(option)
 			masterClient.SetOnLockRingUpdateFn(func(update *master_pb.LockRingUpdate) {
 				servers := make([]pb.ServerAddress, 0, len(update.Servers))
 				for _, s := range update.Servers {
@@ -341,9 +355,7 @@ func NewS3ApiServerWithStore(router *mux.Router, option *S3ApiServerOption, expl
 	//     refetch from volume servers.
 	//   - CacheSizeMB > 0: a chunk_cache.ChunkCacheInMemory is created and
 	//     wrapped in the ReaderCache, so repeat and concurrent reads hit
-	//     memory. maxEntries is approximated from the byte budget and the
-	//     assumed chunk size (s3ChunkCacheChunkSizeMB), clamped to a small
-	//     floor so tiny caches still function.
+	//     memory, within CacheSizeMB and no less than 8 default-sized chunks.
 	//
 	// Downloader slots: each slot holds one in-flight or not-yet-consumed
 	// chunk buffer (~4 MiB by default), so this caps both peak memory for
@@ -353,25 +365,16 @@ func NewS3ApiServerWithStore(router *mux.Router, option *S3ApiServerOption, expl
 	// concurrent readers, so we pick a more generous default here.
 	const s3ReaderCacheDownloaderLimit = 256
 
-	// Negative CacheSizeMB is a misconfiguration; fail fast rather than
-	// silently behaving like 0.
-	if option.CacheSizeMB < 0 {
-		return nil, fmt.Errorf("invalid -s3.cacheCapacityMB %d: must be >= 0", option.CacheSizeMB)
+	// A negative or overflowing CacheSizeMB is a misconfiguration; fail fast
+	// rather than silently behaving like 0 or caching nothing.
+	if option.CacheSizeMB < 0 || option.CacheSizeMB > math.MaxInt64>>20 {
+		return nil, fmt.Errorf("invalid -s3.cacheCapacityMB %d: must be non-negative and fit in an int64 byte budget", option.CacheSizeMB)
 	}
 	var chunkCache chunk_cache.ChunkCache
 	if option.CacheSizeMB > 0 {
-		// ccache sizes entries by count; convert the configured byte budget
-		// via the assumed chunk size. Clamp to a floor so tiny caches still
-		// function.
-		maxEntries := option.CacheSizeMB / s3ChunkCacheChunkSizeMB
-		if maxEntries < 8 {
-			maxEntries = 8
-		}
-		chunkCache = chunk_cache.NewChunkCacheInMemory(maxEntries)
-		// Log the effective capacity after the floor clamp, not the configured
-		// value — a user passing `-s3.cacheCapacityMB=1` actually gets 8 entries
-		// ≈ 32 MiB because of the floor.
-		glog.V(0).Infof("s3 chunk cache enabled: in-memory, ~%dMB (%d chunks of ~%dMB)", maxEntries*s3ChunkCacheChunkSizeMB, maxEntries, s3ChunkCacheChunkSizeMB)
+		cacheMB := max(option.CacheSizeMB, 8*s3ChunkCacheChunkSizeMB)
+		chunkCache = chunk_cache.NewChunkCacheInMemory(cacheMB << 20)
+		glog.V(0).Infof("s3 chunk cache enabled: in-memory, %dMB", cacheMB)
 	} else {
 		chunkCache = (*chunk_cache.TieredChunkCache)(nil)
 	}
@@ -404,8 +407,7 @@ func NewS3ApiServerWithStore(router *mux.Router, option *S3ApiServerOption, expl
 		// Reuse the lock client built in the masters block (already subscribed to
 		// ring updates); create a plain one when no masters are configured.
 		if objectWriteLockClient == nil {
-			objectWriteLockClient = cluster.NewLockClient(option.GrpcDialOption, option.Filers[0])
-			objectWriteLockClient.TokenSource = security.FilerAdminToken
+			objectWriteLockClient = newObjectWriteLockClient(option)
 		}
 		s3ApiServer.objectWriteLockClient = objectWriteLockClient
 		s3ApiServer.newObjectWriteLock = func(bucket, object string) (objectWriteLock, error) {
@@ -628,7 +630,15 @@ func (s3a *S3ApiServer) applyTrustedProxies(v util.Configuration) {
 	}
 }
 
+// shutdownCleanupWait bounds how long Shutdown waits for failed writes' chunks
+// to be deleted.
+const shutdownCleanupWait = 10 * time.Second
+
 func (s3a *S3ApiServer) Shutdown() {
+	deadline := time.Now().Add(shutdownCleanupWait)
+	if !s3a.orphanCleanups.Wait(shutdownCleanupWait) || !operation.WaitForChunkCleanups(time.Until(deadline)) {
+		glog.Warningf("S3 shutdown: chunks of failed writes are still being deleted after %v", shutdownCleanupWait)
+	}
 	if s3a.versionsReconcilerStop != nil {
 		s3a.versionsReconcilerStop()
 	}
@@ -859,13 +869,18 @@ func (s3a *S3ApiServer) recheckPolicyForKeyWithLookup(r *http.Request, method, b
 	if s3a.policyEngine == nil || !s3a.policyEngine.HasPolicyForBucket(bucket) {
 		return s3err.ErrAccessDenied
 	}
+	// The first phase applied the permission boundary before any bucket policy.
+	identity, _ := GetIdentityFromContext(r).(*Identity)
+	if identity != nil && !identity.allowsPermissionBoundary(nil, Action(action), bucket, object) {
+		return s3err.ErrAccessDenied
+	}
 	versioningState, err := s3a.getVersioningState(bucket)
 	if err != nil {
 		glog.Errorf("%s: recheck versioning state for %s: %v", handlerName, bucket, err)
 		return s3err.ErrAccessDenied
 	}
 	entry, err := s3a.resolveCopySourceEntry(bucket, object, versionId, versioningState)
-	entry = prefixObjectSource(entry)
+	entry = prefixObjectSource(entry, object)
 	if err != nil || entry == nil {
 		return s3err.ErrAccessDenied
 	}
@@ -877,7 +892,6 @@ func (s3a *S3ApiServer) recheckPolicyForKeyWithLookup(r *http.Request, method, b
 	// A bucket-policy Allow never overrides an explicit Deny in the caller's
 	// own attached or session policies — the first phase applied that veto,
 	// so the tag-aware recheck must too.
-	identity, _ := GetIdentityFromContext(r).(*Identity)
 	if s3a.iam != nil && s3a.iam.isActionExplicitlyDeniedByApplicablePolicies(keyReq, identity, Action(action), bucket, object) {
 		return s3err.ErrAccessDenied
 	}
@@ -944,7 +958,7 @@ func (s3a *S3ApiServer) UnifiedPostHandler(w http.ResponseWriter, r *http.Reques
 	// unless the request was actually signed for s3.
 	r, reqID := request_id.Ensure(r)
 	writeQueryError := func(iamCode string, s3Code s3err.ErrorCode) {
-		if requestSigningService(r) == "s3" {
+		if _, service := requestSigningScope(r); service == "s3" {
 			s3err.WriteErrorResponse(w, r, s3Code)
 			return
 		}
@@ -1113,6 +1127,9 @@ func (s3a *S3ApiServer) registerRouter(router *mux.Router) {
 		bucket.Methods(http.MethodPut).Path(objectPath).HeadersRegexp("X-Amz-Copy-Source", `(?i).*?(\/|%2F).*?`).HandlerFunc(track(s3a.iam.Auth(s3a.cb.Limit(s3a.CopyObjectPartHandler, ACTION_WRITE)), "PUT")).Queries("partNumber", "{partNumber:[0-9]+}", "uploadId", "{uploadId:.*}")
 		// PutObjectPart
 		bucket.Methods(http.MethodPut).Path(objectPath).HandlerFunc(track(s3a.iam.Auth(s3a.cb.Limit(s3a.PutObjectPartHandler, ACTION_WRITE)), "PUT")).Queries("partNumber", "{partNumber:[0-9]+}", "uploadId", "{uploadId:.*}")
+		// A distinct operation makes an old gateway reject the request rather
+		// than silently writing it to the bucket's default collection.
+		bucket.Methods(http.MethodPost).Path(objectPath).HandlerFunc(track(s3a.iam.Auth(s3a.cb.Limit(s3a.putMountSSES3Object, ACTION_WRITE)), "POST")).Queries(MountSSES3CollectionQuery, "{expectedCollection:.*}")
 		// CompleteMultipartUpload
 		bucket.Methods(http.MethodPost).Path(objectPath).HandlerFunc(track(s3a.iam.Auth(s3a.cb.Limit(s3a.CompleteMultipartUploadHandler, ACTION_WRITE)), "POST")).Queries("uploadId", "{uploadId:.*}")
 		// NewMultipartUpload

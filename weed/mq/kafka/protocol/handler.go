@@ -572,7 +572,8 @@ func (h *Handler) HandleConn(ctx context.Context, conn net.Conn) error {
 
 	// Track consecutive read timeouts to detect stale/CLOSE_WAIT connections
 	consecutiveTimeouts := 0
-	const maxConsecutiveTimeouts = 3 // Give up after 3 timeouts in a row
+	// Kafka's default for connections.max.idle.ms. Clients report a connection closed earlier as a lost broker.
+	maxConsecutiveTimeouts := int(10 * time.Minute / timeoutConfig.ReadTimeout)
 
 	// Separate control plane from data plane
 	// Control plane: Metadata, Heartbeat, JoinGroup, etc. (must be fast, never block)
@@ -978,7 +979,7 @@ func (h *Handler) HandleConn(ctx context.Context, conn net.Conn) error {
 				bodyOffset += 1 // tagged fields byte
 			}
 
-			requestBody = messageBuf[bodyOffset:]
+			requestBody = messageBuf[min(bodyOffset, len(messageBuf)):]
 		} else {
 			// Parse header using flexible version utilities for other APIs
 			header, parsedRequestBody, parseErr := ParseRequestHeader(messageBuf)
@@ -1901,7 +1902,7 @@ func (h *Handler) parseMetadataTopics(requestBody []byte) []string {
 	}
 	if topicsCount <= 1000000 { // sane bound
 		offset += 4
-		topics := make([]string, 0, topicsCount)
+		topics := make([]string, 0)
 		for i := uint32(0); i < topicsCount && offset+2 <= len(requestBody); i++ {
 			nameLen := int(binary.BigEndian.Uint16(requestBody[offset : offset+2]))
 			offset += 2
@@ -1928,7 +1929,7 @@ func (h *Handler) parseMetadataTopics(requestBody []byte) []string {
 	if topicsCount == 0xFFFFFFFF {
 		return []string{}
 	}
-	topics := make([]string, 0, topicsCount)
+	topics := make([]string, 0)
 	for i := uint32(0); i < topicsCount && offset+2 <= len(requestBody); i++ {
 		nameLen := int(binary.BigEndian.Uint16(requestBody[offset : offset+2]))
 		offset += 2
@@ -2453,20 +2454,14 @@ func (h *Handler) handleCreateTopicsV0V1(correlationID uint32, requestBody []byt
 func (h *Handler) handleCreateTopicsV2Plus(correlationID uint32, apiVersion uint16, requestBody []byte) ([]byte, error) {
 	offset := 0
 
-	// ADMIN CLIENT COMPATIBILITY FIX:
-	// AdminClient's CreateTopics v5 request DOES start with top-level tagged fields (usually empty)
-	// Parse them first, then the topics compact array
-
-	// Parse top-level tagged fields first (usually 0x00 for empty)
-	_, consumed, err := DecodeTaggedFields(requestBody[offset:])
-	if err != nil {
-		// Don't fail - AdminClient might not always include tagged fields properly
-		// Just log and continue with topics parsing
-	} else {
-		offset += consumed
+	// The request header's empty tagged fields may still be in front of the body as one zero
+	// byte, which cannot start the topics array. Anything else is the topic count: parsing it
+	// as tagged fields succeeds by chance once enough topics follow.
+	if len(requestBody) > 0 && requestBody[0] == 0 {
+		offset++
 	}
 
-	// Topics (compact array) - Now correctly positioned after tagged fields
+	// Topics (compact array)
 	topicsCount, consumed, err := DecodeCompactArrayLength(requestBody[offset:])
 	if err != nil {
 		return nil, fmt.Errorf("CreateTopics v%d: decode topics compact array: %w", apiVersion, err)
@@ -2478,7 +2473,7 @@ func (h *Handler) handleCreateTopicsV2Plus(correlationID uint32, apiVersion uint
 		partitions  uint32
 		replication uint16
 	}
-	topics := make([]topicSpec, 0, topicsCount)
+	topics := make([]topicSpec, 0)
 
 	for i := uint32(0); i < topicsCount; i++ {
 		// Topic name (compact string)

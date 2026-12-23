@@ -264,6 +264,8 @@ func checkFilerTokenFile(option *MountOptions) error {
 // itself: where it is attached, and whose identity the entries carry.
 type fileSystemParams struct {
 	sseS3Reader      *mount.SSES3Reader
+	sseS3CSIWrite    bool
+	sseS3Incremental bool
 	dir              string
 	mountRoot        string
 	filerAddresses   []pb.ServerAddress
@@ -296,6 +298,8 @@ func buildSeaweedFileSystem(option *MountOptions, p fileSystemParams) *mount.WFS
 	}
 	return mount.NewSeaweedFileSystem(&mount.Option{
 		SSES3Reader:                 p.sseS3Reader,
+		SSES3CSIWrite:               p.sseS3CSIWrite,
+		SSES3Incremental:            p.sseS3Incremental,
 		MountDirectory:              p.dir,
 		FilerAddresses:              p.filerAddresses,
 		GrpcDialOption:              p.grpcDialOption,

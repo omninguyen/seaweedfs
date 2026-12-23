@@ -219,6 +219,7 @@ const (
 type (
 	iamListUsersResponse                = iamlib.ListUsersResponse
 	iamListAccessKeysResponse           = iamlib.ListAccessKeysResponse
+	iamGetAccessKeyLastUsedResponse     = iamlib.GetAccessKeyLastUsedResponse
 	iamDeleteAccessKeyResponse          = iamlib.DeleteAccessKeyResponse
 	iamCreatePolicyResponse             = iamlib.CreatePolicyResponse
 	iamDeletePolicyResponse             = iamlib.DeletePolicyResponse
@@ -458,6 +459,24 @@ func (e *EmbeddedIamApi) ListAccessKeys(s3cfg *iam_pb.S3ApiConfiguration, values
 		}
 	}
 	return resp
+}
+
+// GetAccessKeyLastUsed reports which user owns an access key. Key usage is not tracked,
+// so the last-use record always reads as never used.
+func (e *EmbeddedIamApi) GetAccessKeyLastUsed(s3cfg *iam_pb.S3ApiConfiguration, values url.Values) (*iamGetAccessKeyLastUsedResponse, *iamError) {
+	resp := &iamGetAccessKeyLastUsedResponse{}
+	accessKeyId := values.Get("AccessKeyId")
+	if accessKeyId == "" {
+		return resp, &iamError{Code: iam.ErrCodeInvalidInputException, Error: fmt.Errorf("AccessKeyId is required")}
+	}
+	owner := iamlib.FindAccessKeyOwner(s3cfg, accessKeyId)
+	if owner == nil {
+		return resp, &iamError{Code: iam.ErrCodeNoSuchEntityException, Error: fmt.Errorf("the access key with id %s cannot be found", accessKeyId)}
+	}
+	userName := owner.UserName()
+	resp.GetAccessKeyLastUsedResult.UserName = &userName
+	resp.GetAccessKeyLastUsedResult.AccessKeyLastUsed = iamlib.NewAccessKeyNeverUsed()
+	return resp, nil
 }
 
 // CreateUser creates a new IAM user.
@@ -2682,11 +2701,12 @@ func iamTargetUserName(action string, r *http.Request) string {
 // data-plane policy, which says nothing about administering the credential
 // store.
 //
-// By default users may run self-service actions against their own identity
-// without any IAM grant. With selfServiceRequiresGrant set they need the
+// By default users signing with their own keys may run self-service actions
+// against their own identity without any IAM grant, unless a policy explicitly
+// denies it. With selfServiceRequiresGrant set they need the
 // iam:<Action> grant as AWS requires, authorized against the target user's
 // ARN (the caller's own when UserName is empty), so a policy can confine it
-// to the caller's own keys.
+// to the caller's own keys. Session callers always need that grant.
 func (iam *IdentityAccessManagement) AuthorizeIamAction(r *http.Request, identity *Identity, action, targetUserName string) s3err.ErrorCode {
 	// The anonymous identity has no user of its own, so every self-service
 	// action it names would run against someone else's.
@@ -2700,7 +2720,7 @@ func (iam *IdentityAccessManagement) AuthorizeIamAction(r *http.Request, identit
 	if iamRequiresSelfTarget(action) && targetUserName != "" {
 		resource = fmt.Sprintf("arn:aws:iam:::user/%s", targetUserName)
 	}
-	if iam.selfServiceRequiresGrant && iamRequiresAdminForOthers(action) {
+	if iamRequiresAdminForOthers(action) && (iam.selfServiceRequiresGrant || hasSessionToken(r)) {
 		target := targetUserName
 		if target == "" {
 			target = identity.Name
@@ -2710,7 +2730,12 @@ func (iam *IdentityAccessManagement) AuthorizeIamAction(r *http.Request, identit
 	if !identity.allowsPermissionBoundary(r, Action("iam:"+action), resource, "") {
 		return s3err.ErrAccessDenied
 	}
-	if !iam.selfServiceRequiresGrant && iamRequiresAdminForOthers(action) && (targetUserName == "" || targetUserName == identity.Name) {
+	// A session caller's name is a federated subject or session id, not the
+	// local user of the same name.
+	if !iam.selfServiceRequiresGrant && iamRequiresAdminForOthers(action) && !hasSessionToken(r) && (targetUserName == "" || targetUserName == identity.Name) {
+		if iam.isActionExplicitlyDeniedByApplicablePolicies(r, identity, Action("iam:"+action), fmt.Sprintf("arn:aws:iam:::user/%s", identity.Name), "") {
+			return s3err.ErrAccessDenied
+		}
 		return s3err.ErrNone
 	}
 	if identity.isAdmin() {
@@ -2796,7 +2821,7 @@ func (e *EmbeddedIamApi) ExecuteAction(ctx context.Context, values url.Values, s
 	action := values.Get("Action")
 	if e.readOnly {
 		switch action {
-		case "ListUsers", "ListAccessKeys", "GetUser", "GetUserPolicy", "ListUserPolicies", "ListAttachedUserPolicies", "ListPolicies", "GetPolicy", "ListPolicyVersions", "GetPolicyVersion", "ListServiceAccounts", "GetServiceAccount",
+		case "ListUsers", "ListAccessKeys", "GetAccessKeyLastUsed", "GetUser", "GetUserPolicy", "ListUserPolicies", "ListAttachedUserPolicies", "ListPolicies", "GetPolicy", "ListPolicyVersions", "GetPolicyVersion", "ListServiceAccounts", "GetServiceAccount",
 			"GetGroup", "ListGroups", "ListAttachedGroupPolicies", "GetGroupPolicy", "ListGroupPolicies", "ListGroupsForUser",
 			"ListUserTags",
 			actionListOpenIDConnectProviders, actionGetOpenIDConnectProvider,
@@ -2842,6 +2867,13 @@ func (e *EmbeddedIamApi) ExecuteAction(ctx context.Context, values url.Values, s
 		// Note: handleImplicitUsername requires request context which we don't have here for gRPC
 		// gRPC callers must provide UserName explicitly
 		response = e.ListAccessKeys(s3cfg, values)
+		changed = false
+	case "GetAccessKeyLastUsed":
+		var iamErr *iamError
+		response, iamErr = e.GetAccessKeyLastUsed(s3cfg, values)
+		if iamErr != nil {
+			return nil, iamErr
+		}
 		changed = false
 	case "CreateUser":
 		var iamErr *iamError

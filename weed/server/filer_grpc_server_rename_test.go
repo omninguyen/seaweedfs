@@ -41,6 +41,8 @@ type renameTestStore struct {
 
 	afterOp   func(op string, p util.FullPath) // optional: runs after each insert, update or delete
 	afterFind func(p util.FullPath)            // optional: runs after each lookup
+	afterList func(dir util.FullPath)          // optional: runs after each listing was read
+	afterDrop func(dir util.FullPath)          // optional: runs after each DeleteFolderChildren
 	listing   map[string]bool                  // optional: directory listing kept the way Redis keeps it
 
 	overwritesAtOnce bool // declares filer.OverwritingStore, as the Redis stores do
@@ -215,12 +217,15 @@ func (s *renameTestStore) DeleteEntry(ctx context.Context, p util.FullPath) erro
 
 func (s *renameTestStore) DeleteFolderChildren(_ context.Context, p util.FullPath) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	prefix := string(p) + "/"
 	for path := range s.entries {
 		if len(path) > len(prefix) && path[:len(prefix)] == prefix {
 			delete(s.entries, path)
 		}
+	}
+	s.mu.Unlock()
+	if s.afterDrop != nil {
+		s.afterDrop(p)
 	}
 	return nil
 }
@@ -247,6 +252,9 @@ func (s *renameTestStore) listDirectoryEntries(dirPath util.FullPath, startFileN
 		entries = append(entries, entry.ShallowClone())
 	}
 	s.mu.Unlock()
+	if s.afterList != nil {
+		s.afterList(dirPath)
+	}
 
 	sort.Slice(entries, func(i, j int) bool {
 		return entries[i].Name() < entries[j].Name()
@@ -810,5 +818,30 @@ func TestAtomicRenameReleasesCreatedParentStampsOnCommitFailure(t *testing.T) {
 	now := time.Now().UnixNano()
 	if got := f.LocalDeliveredThroughTsNs(now); got != now {
 		t.Fatalf("LocalDeliveredThroughTsNs = %d, want %d: a leaked parent stamp still caps the claim", got, now)
+	}
+}
+
+// A WORM-protected file keeps its enforcement time when its directory moves,
+// so the rule at the new path still protects it.
+func TestAtomicRenameEntryKeepsWormEnforcement(t *testing.T) {
+	store := newRenameTestStore()
+	store.entries["/a"] = newDirectoryEntry("/a", 10)
+	retained := newFileEntry("/a/f.txt", 11)
+	retained.WORMEnforcedAtTsNs = 1700000000123456789
+	store.entries["/a/f.txt"] = retained
+
+	swapNotificationQueue(t, &captureQueue{})
+	server := &FilerServer{filer: newRenameTestFiler(t, store), entryLockTable: util.NewLockTable[util.FullPath]()}
+	if _, err := server.AtomicRenameEntry(context.Background(), &filer_pb.AtomicRenameEntryRequest{
+		OldDirectory: "/", OldName: "a", NewDirectory: "/", NewName: "b",
+	}); err != nil {
+		t.Fatalf("AtomicRenameEntry: %v", err)
+	}
+	moved, err := store.FindEntry(context.Background(), "/b/f.txt")
+	if err != nil {
+		t.Fatalf("find /b/f.txt: %v", err)
+	}
+	if moved.WORMEnforcedAtTsNs != retained.WORMEnforcedAtTsNs {
+		t.Fatalf("WORM enforcement time = %d, want %d", moved.WORMEnforcedAtTsNs, retained.WORMEnforcedAtTsNs)
 	}
 }

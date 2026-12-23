@@ -1008,12 +1008,18 @@ func TestIsVacuumTtlExpired(t *testing.T) {
 		return n
 	}
 	noTtl := &needle.TTL{}
+	withoutAppendTime := func(n *needle.Needle) *needle.Needle {
+		n.AppendAtNs = 0
+		return n
+	}
 	tests := []struct {
 		name      string
 		n         *needle.Needle
 		volumeTtl *needle.TTL
 		want      bool
 	}{
+		{"own ttl not expired without append time", withoutAppendTime(newTtlNeedle(ttl7d, time.Hour)), noTtl, false},
+		{"own ttl expired without append time", withoutAppendTime(newTtlNeedle(ttl1h, 2*time.Hour)), noTtl, true},
 		{"no ttl flag", &needle.Needle{}, ttl1h, false},
 		{"own ttl not expired on plain volume", newTtlNeedle(ttl7d, time.Hour), noTtl, false},
 		{"own ttl expired on plain volume", newTtlNeedle(ttl1h, 2*time.Hour), noTtl, true},
@@ -1062,6 +1068,36 @@ func TestLoadIdxSnapshotTalliesLiveEntries(t *testing.T) {
 	}
 	if visited != live.count {
 		t.Fatalf("map holds %d entries, tally %d", visited, live.count)
+	}
+}
+
+func TestCompactByIndexPreallocatesCompactedSize(t *testing.T) {
+	dir := t.TempDir()
+	v, err := NewVolume(dir, dir, "", 1, NeedleMapInMemory, &super_block.ReplicaPlacement{}, &needle.TTL{}, 0, needle.GetCurrentVersion(), 0, 0)
+	if err != nil {
+		t.Fatalf("volume creation: %v", err)
+	}
+	defer v.Close()
+	infos := make([]*needleInfo, 300)
+	for i := 1; i <= len(infos); i++ {
+		doSomeWritesDeletes(i, v, t, infos)
+	}
+	nm := needle_map.NewMemDb()
+	defer nm.Close()
+	if _, err := loadIdxSnapshot(nm, v.FileName(".idx")); err != nil {
+		t.Fatal(err)
+	}
+	want := int64(v.SuperBlock.BlockSize()) + liveDatSize(nm, v.Version())
+	if err := v.CompactByIndex(nil); err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+	defer v.cleanupCompact()
+	fi, err := os.Stat(v.FileName(".cpd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Size() != want {
+		t.Fatalf(".cpd size %d, preallocation estimate %d", fi.Size(), want)
 	}
 }
 

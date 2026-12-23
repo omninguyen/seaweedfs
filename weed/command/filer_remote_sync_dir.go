@@ -10,6 +10,7 @@ import (
 	"os"
 	"reflect"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -726,7 +727,7 @@ func processCreateEvent(
 	if isRewrittenVersion {
 		return nil
 	}
-	return updateLocalEntry(filerClient, message.NewParentPath, message.NewEntry, remoteEntry)
+	return updateLocalEntry(filerClient, message.NewParentPath, message.NewEntry, remoteEntry, client, dest)
 }
 
 // processDeleteEvent removes the remote object an entry mapped to. A remote
@@ -779,6 +780,7 @@ func processDeleteEvent(
 		}
 		if isRemoteOnly(current) {
 			glog.V(0).Infof("keep %s: a remote-only entry has taken its path since", remote_storage.FormatLocation(dest))
+			recentUploads.forget(dest)
 			return nil
 		}
 	}
@@ -789,9 +791,14 @@ func processDeleteEvent(
 	// The object at the key may have been replaced since the delete: a rename
 	// copies another entry's content onto it, a rewrite uploads over it, and a
 	// copy can land before its entry is visible. Delete only an object the
-	// event's stamp still describes.
+	// last upload of this process to the key still describes (recentUploads),
+	// or the event's stamp.
 	glog.V(0).Infof("delete %s", remote_storage.FormatLocation(dest))
-	return deleteRemoteFileIfUnchanged(client, dest, message.OldEntry.GetRemoteEntry())
+	if err := deleteRemoteFileIfUnchanged(client, dest, recentUploads.deleteStamps(dest, message.OldEntry.GetRemoteEntry())...); err != nil {
+		return err
+	}
+	recentUploads.forget(dest)
+	return nil
 }
 
 // releasePendingSource deletes the source a pending-rename marker on entry
@@ -824,29 +831,33 @@ func deleteRemoteFile(client remote_storage.RemoteStorageClient, dest *remote_pb
 	if err := client.DeleteFile(dest); err != nil && !errors.Is(err, remote_storage.ErrRemoteObjectNotFound) {
 		return err
 	}
+	recentUploads.forget(dest)
 	return nil
 }
 
-// deleteRemoteFileIfUnchanged deletes the object only while it is still the
-// one stamp describes. Backends offering a conditional delete bind the check
-// and the delete into one preconditioned request; the rest fall back to a
-// guarded stat-then-delete.
-func deleteRemoteFileIfUnchanged(client remote_storage.RemoteStorageClient, dest *remote_pb.RemoteStorageLocation, stamp *filer_pb.RemoteEntry) error {
+// deleteRemoteFileIfUnchanged deletes the object only while it is still one
+// of the stamps describes. Backends offering a conditional delete bind the
+// check and the delete into one preconditioned request; the rest fall back to
+// a guarded stat-then-delete.
+func deleteRemoteFileIfUnchanged(client remote_storage.RemoteStorageClient, dest *remote_pb.RemoteStorageLocation, stamps ...*filer_pb.RemoteEntry) error {
 	if deleter, ok := client.(remote_storage.RemoteStorageConditionalDeleter); ok {
-		deleted, err := deleter.DeleteFileIfUnchanged(dest, stamp)
-		if err != nil {
-			return err
+		for _, stamp := range stamps {
+			deleted, err := deleter.DeleteFileIfUnchanged(dest, stamp)
+			if err != nil {
+				return err
+			}
+			if deleted {
+				return nil
+			}
 		}
-		if !deleted {
-			glog.V(0).Infof("keep %s: the object changed since the delete", remote_storage.FormatLocation(dest))
-		}
+		glog.V(0).Infof("keep %s: the object changed since the delete", remote_storage.FormatLocation(dest))
 		return nil
 	}
 	live, err := client.StatFile(dest)
 	if err != nil && !errors.Is(err, remote_storage.ErrRemoteObjectNotFound) {
 		return err
 	}
-	if err == nil && !remote_storage.StillCurrent(stamp, live) {
+	if err == nil && !slices.ContainsFunc(stamps, func(stamp *filer_pb.RemoteEntry) bool { return remote_storage.StillCurrent(stamp, live) }) {
 		glog.V(0).Infof("keep %s: the object changed since the delete", remote_storage.FormatLocation(dest))
 		return nil
 	}
@@ -923,8 +934,13 @@ func processUpdateEvent(
 				// past RemoteMtime (a touch) keeps reading dirty, forever
 				glog.V(2).Infof("skipping restamp of synced entry: %s/%s ts_ns=%d", filer_pb.MetadataEventTargetDirectory(resp), message.GetNewEntry().GetName(), resp.TsNs)
 				return nil
+			} else if recentUploads.supersedes(dest, remoteEntry) {
+				// the older stamp does not describe the unstamped upload at
+				// dest, and its key's delete still needs the record
+				glog.V(2).Infof("skipping restamp of %s: its upload is unstamped", remote_storage.FormatLocation(dest))
+				return nil
 			}
-			return updateLocalEntry(filerClient, message.NewParentPath, message.NewEntry, remoteEntry)
+			return updateLocalEntry(filerClient, message.NewParentPath, message.NewEntry, remoteEntry, client, dest)
 		}
 		glog.V(0).Infof("never replicated, uploading %s", remote_storage.FormatLocation(dest))
 	}
@@ -954,6 +970,7 @@ func processUpdateEvent(
 				return err
 			}
 		}
+		recentUploads.forget(oldDest)
 		return nil
 	}
 	// The old key can hold the entry's only remote copy, whether or not the
@@ -1036,7 +1053,7 @@ func processUpdateEvent(
 			return err
 		}
 	}
-	if err := updateLocalEntry(filerClient, message.NewParentPath, message.NewEntry, remoteEntry); err != nil {
+	if err := updateLocalEntry(filerClient, message.NewParentPath, message.NewEntry, remoteEntry, client, dest); err != nil {
 		return err
 	}
 	if renamed {
@@ -1095,6 +1112,15 @@ func isRemoteOnly(entry *filer_pb.Entry) bool {
 	return entry != nil && !filer.HasData(entry) && entry.IsInRemoteOnly()
 }
 
+// holdsRemoteContent reports an entry whose content an object holds: a
+// remote-only entry, or one without local data whose pending-rename marker
+// still reads its source. A mount rewriting the file can keep the marker, but
+// its data is then the content. An empty file has no data either, but none
+// of its content lives on the remote.
+func holdsRemoteContent(entry *filer_pb.Entry) bool {
+	return isRemoteOnly(entry) || !filer.HasData(entry) && len(entry.GetExtended()[filer.ExtRemoteRenameSourceKey]) > 0
+}
+
 // isDroppedLocalCopy reports a remote-only entry whose size is still the
 // remote object's: its local copy was dropped and the object describes it.
 // Uncache and eviction keep the size, and remote.meta.sync sets it from the
@@ -1124,7 +1150,7 @@ func completeRemoteOnlyRename(filerClient filer_pb.FilerClient, client remote_st
 			glog.V(0).Infof("%s already holds the renamed content", remote_storage.FormatLocation(dest))
 			if len(current.Extended[filer.ExtRemoteRenameSourceKey]) > 0 {
 				// reads still go to the source until the stamp clears the marker
-				if err := updateLocalEntry(filerClient, dir, current, existing); err != nil {
+				if err := updateLocalEntry(filerClient, dir, current, existing, client, dest); err != nil {
 					return err
 				}
 			}
@@ -1151,7 +1177,7 @@ func completeRemoteOnlyRename(filerClient filer_pb.FilerClient, client remote_st
 	if err != nil {
 		return err
 	}
-	if err := updateLocalEntry(filerClient, dir, current, remoteEntry); err != nil {
+	if err := updateLocalEntry(filerClient, dir, current, remoteEntry, client, dest); err != nil {
 		return err
 	}
 	return deleteRenameSource(filerClient, client, dir, current.Name, source, sourceStamp)
@@ -1254,7 +1280,7 @@ func uploadCurrentEntry(filerClient filer_pb.FilerClient, filerSource filer_pb.F
 	if writeErr != nil {
 		return oldKeyDelete, writeErr
 	}
-	return oldKeyDelete, updateLocalEntry(filerClient, dir, current, remoteEntry)
+	return oldKeyDelete, updateLocalEntry(filerClient, dir, current, remoteEntry, client, dest)
 }
 
 // oldKey is what a superseded rename does with its renamed-from key
@@ -1315,7 +1341,7 @@ func recoverSupersededCreate(
 	if writeErr != nil {
 		return writeErr
 	}
-	return updateLocalEntry(filerClient, dir, current, remoteEntry)
+	return updateLocalEntry(filerClient, dir, current, remoteEntry, client, dest)
 }
 
 // copyRenameInSource gives the destination key the content of a remote-only
@@ -1344,7 +1370,7 @@ func copyRenameInSource(
 	if existing, err := client.StatFile(dest); err == nil {
 		if remote_storage.Describes(current.RemoteEntry, existing) {
 			glog.V(0).Infof("%s already holds the renamed content", remote_storage.FormatLocation(dest))
-			return updateLocalEntry(filerClient, dir, current, existing)
+			return updateLocalEntry(filerClient, dir, current, existing, client, dest)
 		}
 		glog.V(0).Infof("%s holds an object the entry does not describe (size %d, want %d); replacing it from %s", remote_storage.FormatLocation(dest), existing.RemoteSize, current.RemoteEntry.RemoteSize, remote_storage.FormatLocation(srcLoc))
 	} else if !errors.Is(err, remote_storage.ErrRemoteObjectNotFound) {
@@ -1367,7 +1393,7 @@ func copyRenameInSource(
 	if err != nil {
 		return err
 	}
-	return updateLocalEntry(filerClient, dir, current, remoteEntry)
+	return updateLocalEntry(filerClient, dir, current, remoteEntry, client, dest)
 }
 
 // renameInSource locates the object holding a remote-only rename-in entry's
@@ -1414,8 +1440,10 @@ func renameInSource(
 func readMountMappings(filerClient filer_pb.FilerClient) (mappings *remote_pb.RemoteStorageMapping, err error) {
 	var content []byte
 	err = filerClient.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
+		ctx, cancel := lookupContext()
+		defer cancel()
 		var readErr error
-		content, readErr = filer.ReadInsideFiler(context.Background(), client, filer.DirectoryEtcRemote, filer.REMOTE_STORAGE_MOUNT_FILE)
+		content, readErr = filer.ReadInsideFiler(ctx, client, filer.DirectoryEtcRemote, filer.REMOTE_STORAGE_MOUNT_FILE)
 		return readErr
 	})
 	if err != nil && !errors.Is(err, filer_pb.ErrNotFound) {
@@ -1482,9 +1510,8 @@ func isSuperseded(filerClient filer_pb.FilerClient, dir string, entry *filer_pb.
 		len(filer.DoMinusChunks(current.GetChunks(), entry.GetChunks())) > 0, nil
 }
 
-// remoteUploadChunkCache is one per process: a chunk cache runs a worker
-// goroutine that nothing stops, so a cache per upload leaks one per file.
-var remoteUploadChunkCache = chunk_cache.NewChunkCacheInMemory(8)
+// remoteUploadChunkCache is one per process, so uploads share its budget.
+var remoteUploadChunkCache = chunk_cache.NewChunkCacheInMemory(8 * 8 << 20)
 
 // remoteUploadReader streams the entry's full declared size through
 // ChunkReadAt, which zero-fills any range no chunk view covers: a sparse
@@ -1786,7 +1813,28 @@ func remoteWriteEntry(entry *filer_pb.Entry, storageClass string) *filer_pb.Entr
 // means the filer moved past this event; the event that superseded it follows
 // in the log and stamps the current entry, so the stale stamp is skipped the
 // same way a superseded upload is.
-func updateLocalEntry(filerClient filer_pb.FilerClient, dir string, entry *filer_pb.Entry, remoteEntry *filer_pb.RemoteEntry) error {
+//
+// An entry deleted since the event was logged takes no stamp, and its
+// delete's event then carries none: that delete cannot tell the object at
+// dest from one written over it since, so it keeps it (StillCurrent), and the
+// object outlives the entry for good. The stamp is what tells them apart, so
+// the object goes here, while it is still the one remoteEntry describes. Events
+// on one path are serialized, so a later write to dest waits for this one; a
+// nil client is a stamp that describes no object of its own (a delete marker),
+// and releases nothing. remote.unmount drops the mount before its purge
+// deletes the entries, and the purge keeps the remote objects, so the object
+// goes only while the live mount table still maps the entry to dest. A
+// remote-only entry, or one a pending rename reads from its source, keeps
+// it: its content is only on the remote, and a rename may have taken it to a
+// name that still reads this object. An empty file is neither: the upload
+// wrote its zero bytes, and they go like any other content.
+//
+// Whether the stamp lands or is refused because the entry changed while the
+// upload was in flight, recentUploads remembers the object for the key's
+// delete: a refused stamp leaves the object unstamped when the entry is gone
+// before another upload stamps it, and a delete through a filer that has not
+// seen a landed stamp yet carries the entry without it.
+func updateLocalEntry(filerClient filer_pb.FilerClient, dir string, entry *filer_pb.Entry, remoteEntry *filer_pb.RemoteEntry, client remote_storage.RemoteStorageClient, dest *remote_pb.RemoteStorageLocation) error {
 	remoteEntry = proto.Clone(remoteEntry).(*filer_pb.RemoteEntry)
 	remoteEntry.LastLocalSyncTsNs = time.Now().UnixNano()
 	expected := proto.Clone(entry).(*filer_pb.Entry)
@@ -1803,12 +1851,35 @@ func updateLocalEntry(filerClient filer_pb.FilerClient, dir string, entry *filer
 		})
 		return err
 	})
-	if isFailedPrecondition(err) {
-		glog.Errorf("skipping stale stamp of %s: %v", util.NewFullPath(dir, entry.Name), err)
+	if err == nil || isFailedPrecondition(err) {
+		if err != nil {
+			glog.Errorf("skipping stale stamp of %s: %v", util.NewFullPath(dir, entry.Name), err)
+		}
+		if client != nil && !holdsRemoteContent(expected) {
+			recentUploads.remember(dest, remoteEntry, err == nil)
+		} else {
+			recentUploads.forget(dest)
+		}
 		return nil
 	}
 	if isEntryGone(err) {
 		glog.Errorf("skipping stamp of %s: deleted since the event was logged: %v", util.NewFullPath(dir, entry.Name), err)
+		if client == nil || holdsRemoteContent(expected) {
+			return nil
+		}
+		mappings, readErr := readMountMappings(filerClient)
+		if readErr != nil {
+			return readErr
+		}
+		if mountDir, loc, _ := filer.FindMountedRemoteMapping(mappings, dir); loc == nil || !sameMountLocation(toRemoteStorageLocation(util.FullPath(mountDir), util.NewFullPath(dir, entry.Name), loc), dest) {
+			glog.V(0).Infof("keep %s: its mount ended before the entry was deleted", remote_storage.FormatLocation(dest))
+			return nil
+		}
+		glog.V(0).Infof("delete %s: its entry was deleted before the upload was stamped", remote_storage.FormatLocation(dest))
+		if err := deleteRemoteFileIfUnchanged(client, dest, remoteEntry); err != nil {
+			return err
+		}
+		recentUploads.forget(dest)
 		return nil
 	}
 	return err
@@ -1916,7 +1987,7 @@ func syncDeleteMarker(
 	return updateLocalEntry(filerClient, message.NewParentPath, message.NewEntry, &filer_pb.RemoteEntry{
 		StorageName: dest.Name,
 		RemoteMtime: message.NewEntry.Attributes.GetMtime(),
-	})
+	}, nil, nil)
 }
 
 // syncKeptDeleteMarker retries the delete of the latest delete marker in

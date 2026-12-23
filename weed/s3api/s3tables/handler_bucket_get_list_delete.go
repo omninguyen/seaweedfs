@@ -74,7 +74,7 @@ func (h *S3TablesHandler) getTableBucket(w http.ResponseWriter, r *http.Request,
 		} else if !errors.Is(err, ErrAttributeNotFound) {
 			return fmt.Errorf("failed to fetch bucket policy: %v", err)
 		}
-		if bucketPolicy != "" {
+		if h.readsBucketTags(r, bucketPolicy) {
 			if bucketTags, err = tagsFromEntry(entry); err != nil {
 				return err
 			}
@@ -103,6 +103,8 @@ func (h *S3TablesHandler) getTableBucket(w http.ResponseWriter, r *http.Request,
 		TableBucketTags:  bucketTags,
 		ResourceTags:     bucketTags,
 		IdentityActions:  identityActions,
+		ActionBoundary:   h.actionBoundaryFor(r),
+		IdentityPolicy:   h.identityPolicyFor(r),
 		DefaultAllow:     h.defaultAllowFor(r),
 	}) {
 		h.writeError(w, http.StatusNotFound, ErrCodeNoSuchBucket, fmt.Sprintf("table bucket %s not found", bucketName))
@@ -209,7 +211,7 @@ func (h *S3TablesHandler) handleListTableBuckets(w http.ResponseWriter, r *http.
 
 				bucketPolicy := string(entry.Entry.Extended[ExtendedKeyPolicy])
 				var bucketTags map[string]string
-				if tagData, ok := entry.Entry.Extended[ExtendedKeyTags]; ok && bucketPolicy != "" {
+				if tagData, ok := entry.Entry.Extended[ExtendedKeyTags]; ok && h.readsBucketTags(r, bucketPolicy) {
 					if err := json.Unmarshal(tagData, &bucketTags); err != nil {
 						continue
 					}
@@ -225,6 +227,8 @@ func (h *S3TablesHandler) handleListTableBuckets(w http.ResponseWriter, r *http.
 					TableBucketTags:  bucketTags,
 					ResourceTags:     bucketTags,
 					IdentityActions:  identityActions,
+					ActionBoundary:   h.actionBoundaryFor(r),
+					IdentityPolicy:   h.identityPolicyFor(r),
 					DefaultAllow:     h.defaultAllowFor(r),
 				}) {
 					continue
@@ -328,8 +332,12 @@ func (h *S3TablesHandler) handleDeleteTableBucket(w http.ResponseWriter, r *http
 		}
 	}()
 	err = filerClient.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
-		// 1. Get metadata for ownership check
-		data, err := h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyMetadata)
+		// 1. Get metadata, policy and tags for ownership check, from one lookup
+		bucket, err := h.lookupEntry(r.Context(), client, bucketPath)
+		if err != nil {
+			return err
+		}
+		data, err := extendedAttr(bucket, ExtendedKeyMetadata)
 		if err != nil {
 			return err
 		}
@@ -340,20 +348,10 @@ func (h *S3TablesHandler) handleDeleteTableBucket(w http.ResponseWriter, r *http
 			return filer_pb.ErrNotFound
 		}
 
-		// Fetch bucket policy if it exists
-		policyData, err := h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyPolicy)
-		if err != nil {
-			if errors.Is(err, ErrAttributeNotFound) {
-				// No bucket policy set; proceed with empty bucketPolicy
-			} else {
-				return fmt.Errorf("failed to fetch bucket policy: %w", err)
-			}
-		} else {
-			bucketPolicy = string(policyData)
-		}
+		bucketPolicy = policyFromEntry(bucket)
 		var bucketTags map[string]string
-		if bucketPolicy != "" {
-			if bucketTags, err = h.readTags(r.Context(), client, bucketPath); err != nil {
+		if h.readsBucketTags(r, bucketPolicy) {
+			if bucketTags, err = tagsFromEntry(bucket); err != nil {
 				return err
 			}
 		}
@@ -369,6 +367,8 @@ func (h *S3TablesHandler) handleDeleteTableBucket(w http.ResponseWriter, r *http
 			TableBucketTags:  bucketTags,
 			ResourceTags:     bucketTags,
 			IdentityActions:  identityActions,
+			ActionBoundary:   h.actionBoundaryFor(r),
+			IdentityPolicy:   h.identityPolicyFor(r),
 			DefaultAllow:     h.defaultAllowFor(r),
 		}) {
 			return NewAuthError("DeleteTableBucket", principal, fmt.Sprintf("not authorized to delete bucket %s", bucketName))

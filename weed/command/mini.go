@@ -502,6 +502,7 @@ func initMiniFilerFlags() {
 	miniFilerOptions.tusMaxSizeMB = cmdMini.Flag.Int("filer.tusMaxSizeMB", 5*1024, "maximum TUS upload size in MB")
 	miniFilerOptions.tusSessionExpiry = cmdMini.Flag.Duration("filer.tusSessionExpiry", 24*time.Hour, "incomplete TUS upload sessions are cleaned up after this duration")
 	miniFilerOptions.allowUntrustedRemoteEndpoints = cmdMini.Flag.Bool("filer.allowUntrustedRemoteEndpoints", false, allowUntrustedRemoteEndpointsUsage)
+	miniFilerOptions.remoteLazyFetch = cmdMini.Flag.Bool("filer.remoteLazyFetch", true, remoteLazyFetchUsage)
 	miniFilerOptions.digest = cmdMini.Flag.String("filer.digest", "", filerDigestUsage)
 	miniFilerOptions.assignBatch = cmdMini.Flag.Bool("filer.assignBatch", true, assignBatchUsage)
 	miniFilerOptions.remoteCacheEvictThreshold = cmdMini.Flag.Float64("filer.remoteCacheEvictThreshold", 0.9, "evict remote-cached objects (oldest first) when any volume disk exceeds this usage fraction; 0 disables")
@@ -521,6 +522,7 @@ func initMiniVolumeFlags() {
 	miniOptions.v.tags = cmdMini.Flag.String("volume.tags", "", "comma-separated tag groups per data dir; each group uses ':' (e.g. fast:ssd,archive)")
 	miniOptions.v.fixJpgOrientation = cmdMini.Flag.Bool("volume.images.fix.orientation", false, "Adjust jpg orientation when uploading.")
 	miniOptions.v.readMode = cmdMini.Flag.String("volume.readMode", "proxy", "[local|proxy|redirect] how to deal with non-local volume: 'not found|read in remote node|redirect volume location'.")
+	miniOptions.v.datReadMode = cmdMini.Flag.String("volume.dat.readMode", "buffered", "<experimental> how volume .dat files are read: [buffered|random|dontcache|direct]. random disables readahead, dontcache drops pages after each read (Linux 6.14+), direct uses O_DIRECT; all but buffered are Linux-only")
 	miniOptions.v.compactionMBPerSecond = cmdMini.Flag.Int("volume.compactionMBps", 0, "limit compaction speed in mega bytes per second")
 	miniOptions.v.maintenanceMBPerSecond = cmdMini.Flag.Int("volume.maintenanceMBps", 0, "limit maintenance IO rate in MB/s")
 	miniOptions.v.maxParallelVacuumCommits = cmdMini.Flag.Int("volume.compactionMaxParallelCommits", 0, "limit how many vacuum commits run at once on this server; queued commits hold no volume lock. 0 means unlimited")
@@ -575,6 +577,7 @@ func initMiniS3Flags() {
 	miniS3Options.auditLogConfig = cmdMini.Flag.String("s3.auditLogConfig", "", "path to the audit log config file")
 	miniS3Options.allowDeleteBucketNotEmpty = miniS3AllowDeleteBucketNotEmpty
 	miniS3Options.autoCreateBucket = miniS3AutoCreateBucket
+	miniS3Options.region = cmdMini.Flag.String("s3.region", "", "the region clients must sign for, e.g. eu-west-1. Signatures scoped to another region are refused with the region named in the error, and it is the region GetBucketLocation and the Iceberg and Lance catalogs report. Empty accepts any region. Falls back to S3_REGION env var.")
 	miniS3Options.externalUrl = cmdMini.Flag.String("s3.externalUrl", "", "the external URL clients use to connect (e.g. https://api.example.com:9000). Advertised to Iceberg and Lance clients, and tried first when verifying S3 signatures behind a reverse proxy. Falls back to S3_EXTERNAL_URL env var.")
 	miniS3Options.defaultFileMode = cmdMini.Flag.String("s3.defaultFileMode", "", "default file mode for S3 uploaded objects, e.g. 0660, 0644, 0666")
 	miniS3Options.cacheSizeMB = cmdMini.Flag.Int64("s3.cacheCapacityMB", 0, "in-memory chunk cache capacity in MB for S3 GETs shared across requests (0 disables)")
@@ -755,7 +758,7 @@ func quietMiniLogs() {
 // ensureMiniDevSSES3Keys silences two startup messages that would otherwise
 // dominate mini's output even with quietMiniLogs():
 //
-//  1. the SSE-S3 "KEK will be stored in plaintext" warning from s3_sse_s3.go
+//  1. the SSE-S3 "KEK will be stored in plaintext" warning from s3_sse/key_manager.go
 //     (cleared by providing s3.sse.kek.passphrase), and
 //  2. the IAM "no signing key found for STS service" error from s3api_server.go
 //     (cleared by populating the SSE-S3 master KEK so the IAM loader's fallback
@@ -770,18 +773,22 @@ func quietMiniLogs() {
 // later runs reuse the same key — necessary because s3.sse.kek is checked for
 // equality against any existing KEK file on the filer. If the operator already
 // configured one or both via security.toml or WEED_ env vars, their values win.
-func ensureMiniDevSSES3Keys(dataFolder string) {
+//
+// Returns true when it provisioned the synthetic dev KEK (no operator KEK was
+// configured), so mini does not automatically enable SSE-S3 plaintext reads on
+// its default unauthenticated WebDAV listener.
+func ensureMiniDevSSES3Keys(dataFolder string) bool {
 	topDir := util.StringSplit(dataFolder, ",")[0]
 	if topDir == "" {
-		return
+		return false
 	}
 	if err := os.MkdirAll(topDir, 0755); err != nil {
 		glog.Warningf("mini: failed to create data folder for dev SSE-S3 keys: %v", err)
-		return
+		return false
 	}
 
 	// (1) KEK passphrase — wraps the KEK on the filer at rest, also gates the
-	//     plaintext-KEK warning at s3_sse_s3.go:862. Any non-empty string works.
+	//     plaintext-KEK warning in s3_sse/key_manager.go. Any non-empty string works.
 	if util.GetViper().GetString("s3.sse.kek.passphrase") == "" && os.Getenv("WEED_S3_SSE_KEK_PASSPHRASE") == "" {
 		if pp := loadOrCreateMiniHexSecret(filepath.Join(topDir, ".mini_kek_passphrase"), 32); pp != "" {
 			_ = os.Setenv("WEED_S3_SSE_KEK_PASSPHRASE", pp)
@@ -796,8 +803,10 @@ func ensureMiniDevSSES3Keys(dataFolder string) {
 	if !hasOperatorKEK {
 		if kek := loadOrCreateMiniHexSecret(filepath.Join(topDir, ".mini_sse_kek"), 32); kek != "" {
 			_ = os.Setenv("WEED_S3_SSE_KEK", kek)
+			return true
 		}
 	}
+	return false
 }
 
 // loadOrCreateMiniHexSecret loads a hex-encoded secret from path or generates
@@ -1546,7 +1555,9 @@ func runMini(cmd *Command, args []string) bool {
 	// Seed stable dev SSE-S3 keys before any service starts, so the SSE-S3
 	// plaintext-KEK warning and the IAM "no signing key" error don't fire.
 	// Does nothing for keys the operator has already configured.
-	ensureMiniDevSSES3Keys(*miniDataFolders)
+	// mini's synthetic dev KEK must not silently enable SSE-S3 plaintext reads
+	// on mini's default unauthenticated WebDAV listener.
+	miniWebDavOptions.skipAutoSSE = ensureMiniDevSSES3Keys(*miniDataFolders)
 	prepareMiniVector()
 
 	*miniOptions.cpuprofile = util.ResolvePath(*miniOptions.cpuprofile)

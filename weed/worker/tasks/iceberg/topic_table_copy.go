@@ -12,6 +12,7 @@ import (
 	"github.com/apache/iceberg-go"
 	"github.com/apache/iceberg-go/table"
 	"github.com/google/uuid"
+	"github.com/seaweedfs/seaweedfs/weed/filer"
 	"github.com/seaweedfs/seaweedfs/weed/glog"
 	"github.com/seaweedfs/seaweedfs/weed/mq/logstore"
 	"github.com/seaweedfs/seaweedfs/weed/mq/topic"
@@ -331,7 +332,7 @@ func (w *topicTableWriter) copyPartition(ctx context.Context, sealed *topictable
 
 	next, end := start, sealed.End
 	// the copy reads the logs themselves, never what the table already holds
-	read := logstore.GenMergedReadFunc(singleFilerClient{w.client}, w.t, sealed.Partition, nil)
+	read := logstore.GenMergedReadFunc(singleFilerClient{w.client}, filer.NewFilerChunkLocator(singleFilerClient{w.client}), w.t, sealed.Partition, nil)
 	_, _, err = read(log_buffer.NewMessagePositionFromOffset(start), 0, func(entry *filer_pb.LogEntry) (bool, error) {
 		if entry.Offset >= sealed.End {
 			return true, nil
@@ -370,7 +371,7 @@ func topicTablePartition(spec *iceberg.PartitionSpec, schema *iceberg.Schema, pa
 	values := map[int]any{}
 	var key strings.Builder
 	for _, field := range spec.Fields() {
-		source, ok := schema.FindFieldByID(field.SourceID())
+		source, ok := schema.FindFieldByID(field.FirstSourceID())
 		if !ok {
 			return nil, "", fmt.Errorf("partition field %s has no source column", field.Name)
 		}

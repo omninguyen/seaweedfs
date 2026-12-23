@@ -2,6 +2,7 @@ package backend
 
 import (
 	"io"
+	"math"
 	"os"
 	"runtime"
 	"time"
@@ -21,6 +22,7 @@ type DiskFile struct {
 	fullFilePath string
 	fileSize     int64
 	modTime      time.Time
+	reader       *datReader
 }
 
 func NewDiskFile(f *os.File) *DiskFile {
@@ -41,15 +43,52 @@ func NewDiskFile(f *os.File) *DiskFile {
 	}
 }
 
+// OsFile returns the local file behind b, or nil when b is not a local disk file.
+func OsFile(b BackendStorageFile) *os.File {
+	if df, ok := b.(*DiskFile); ok {
+		return df.File
+	}
+	return nil
+}
+
 func (df *DiskFile) ReadAt(p []byte, off int64) (n int, err error) {
 	if df.File == nil {
 		return 0, os.ErrClosed
 	}
-	n, err = df.File.ReadAt(p, off)
+	return df.readAt(df.File, df.reader, p, off)
+}
+
+func (df *DiskFile) readAt(f *os.File, r *datReader, p []byte, off int64) (n int, err error) {
+	if r != nil && off >= 0 && int64(len(p)) <= math.MaxInt64-directAlign-off {
+		n, err = df.readAtMode(f, r, p, off)
+	} else {
+		n, err = f.ReadAt(p, off)
+	}
 	if err == io.EOF && n == len(p) {
 		err = nil
 	}
 	return
+}
+
+// Snapshot returns a reader of df's file as it is now, reading as df does
+// (-dat.readMode included). Unlike df, it is safe to read with no lock held
+// while df is closed: its reads then fail. The caller holds what keeps df
+// open while Snapshot runs. Nil when df is closed.
+func (df *DiskFile) Snapshot() io.ReaderAt {
+	if df.File == nil {
+		return nil
+	}
+	return &diskSnapshot{df: df, f: df.File, r: df.reader}
+}
+
+type diskSnapshot struct {
+	df *DiskFile
+	f  *os.File
+	r  *datReader
+}
+
+func (s *diskSnapshot) ReadAt(p []byte, off int64) (int, error) {
+	return s.df.readAt(s.f, s.r, p, off)
 }
 
 func (df *DiskFile) WriteAt(p []byte, off int64) (n int, err error) {
@@ -92,6 +131,9 @@ func (df *DiskFile) Close() error {
 	if df.File != nil {
 		// always try to close
 		err1 = df.File.Close()
+	}
+	if df.reader != nil && df.reader.direct != nil {
+		df.reader.direct.Close()
 	}
 	// assume closed
 	df.File = nil

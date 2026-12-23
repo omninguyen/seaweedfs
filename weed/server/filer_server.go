@@ -113,6 +113,10 @@ type FilerOption struct {
 	// AllowUntrustedRemoteEndpoints lets a read of a remote-only entry dial a
 	// mounted endpoint that resolves to a loopback / private / metadata host.
 	AllowUntrustedRemoteEndpoints bool
+	// DisableRemoteLazyFetch stops a lookup that misses under a remote mount
+	// from asking the remote for the object, and a mount's lazy directory
+	// listing (-remoteLazyFetch=false).
+	DisableRemoteLazyFetch bool
 	// RemoteCacheEvictThreshold is the disk usage fraction at which the filer
 	// evicts remote-mounted cached chunks; 0 disables eviction.
 	RemoteCacheEvictThreshold float64
@@ -155,7 +159,7 @@ type FilerServer struct {
 
 	// track known metadata listeners
 	knownListenersLock sync.Mutex
-	knownListeners     map[int32]int32
+	knownListeners     map[int32]int64
 	// live metadata subscribers (FUSE mounts, S3, peer filers, ...) keyed by
 	// clientId, guarded by knownListenersLock. Exposed via ListMetadataSubscribers.
 	subscribers map[int32]*metadataSubscriber
@@ -281,7 +285,7 @@ func NewFilerServer(defaultMux, readonlyMux *http.ServeMux, option *FilerOption)
 		grpcDialOptionMaster:  security.LoadClientTLSForTarget(util.GetViper(), "grpc.filer", "grpc.master"),
 		grpcDialOptionVolume:  security.LoadClientTLSForTarget(util.GetViper(), "grpc.filer", "grpc.volume"),
 		grpcDialOptionS3:      security.LoadClientTLSForTarget(util.GetViper(), "grpc.filer", "grpc.s3"),
-		knownListeners:        make(map[int32]int32),
+		knownListeners:        make(map[int32]int64),
 		subscribers:           make(map[int32]*metadataSubscriber),
 		inFlightDataLimitCond: sync.NewCond(new(sync.Mutex)),
 		recentCopyRequests:    make(map[string]recentCopyRequest),
@@ -301,7 +305,11 @@ func NewFilerServer(defaultMux, readonlyMux *http.ServeMux, option *FilerOption)
 		glog.Fatal("master list is required!")
 	}
 
-	if !util.LoadConfiguration("filer", false) {
+	loaded, err := util.LoadConfigurationOrError("filer")
+	if err != nil {
+		glog.Fatalf("%v; fix it, since starting without it would serve from a new local store instead of the configured one", err)
+	}
+	if !loaded {
 		v.SetDefault("leveldb2.enabled", true)
 		v.SetDefault("leveldb2.dir", option.DefaultLevelDbDir)
 		_, err := os.Stat(option.DefaultLevelDbDir)
@@ -332,6 +340,7 @@ func NewFilerServer(defaultMux, readonlyMux *http.ServeMux, option *FilerOption)
 	fs.filer.DefaultDiskType = option.DiskType
 	fs.filer.BuildGuardedRemoteClient = BuildGuardedRemoteStorageClient
 	fs.filer.AllowUntrustedRemoteEndpoints = option.AllowUntrustedRemoteEndpoints
+	fs.filer.DisableRemoteLazyFetch = option.DisableRemoteLazyFetch
 	fs.filer.RemoteStorage.SetConfValidator(func(ctx context.Context, conf *remote_pb.RemoteConf) error {
 		return ValidateRemoteConfForLoad(ctx, conf, option.AllowUntrustedRemoteEndpoints)
 	})

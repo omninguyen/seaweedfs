@@ -335,11 +335,14 @@ func (ObjectMutation_Type) EnumDescriptor() ([]byte, []int) {
 }
 
 type LookupDirectoryEntryRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Directory     string                 `protobuf:"bytes,1,opt,name=directory,proto3" json:"directory,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Directory string                 `protobuf:"bytes,1,opt,name=directory,proto3" json:"directory,omitempty"`
+	Name      string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	// answer from the filer's own metadata: a miss under a remote mount does
+	// not ask the remote for the object
+	SkipRemoteFetch bool `protobuf:"varint,3,opt,name=skip_remote_fetch,json=skipRemoteFetch,proto3" json:"skip_remote_fetch,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *LookupDirectoryEntryRequest) Reset() {
@@ -384,6 +387,13 @@ func (x *LookupDirectoryEntryRequest) GetName() string {
 		return x.Name
 	}
 	return ""
+}
+
+func (x *LookupDirectoryEntryRequest) GetSkipRemoteFetch() bool {
+	if x != nil {
+		return x.SkipRemoteFetch
+	}
+	return false
 }
 
 type LookupDirectoryEntryResponse struct {
@@ -1543,10 +1553,12 @@ type CreateEntryRequest struct {
 	// Apply only while lock_token's acquisition holds the distributed lock
 	// lock_name. The write goes to the lock's primary, which applies it
 	// inside that lock's critical section; LOCK_NOT_HELD otherwise.
-	LockName      string `protobuf:"bytes,12,opt,name=lock_name,json=lockName,proto3" json:"lock_name,omitempty"`
-	LockToken     string `protobuf:"bytes,13,opt,name=lock_token,json=lockToken,proto3" json:"lock_token,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	LockName  string `protobuf:"bytes,12,opt,name=lock_name,json=lockName,proto3" json:"lock_name,omitempty"`
+	LockToken string `protobuf:"bytes,13,opt,name=lock_token,json=lockToken,proto3" json:"lock_token,omitempty"`
+	// When set, reject a different storage rule before folding chunks into manifests.
+	ExpectedCollection string `protobuf:"bytes,14,opt,name=expected_collection,json=expectedCollection,proto3" json:"expected_collection,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *CreateEntryRequest) Reset() {
@@ -1670,6 +1682,13 @@ func (x *CreateEntryRequest) GetLockToken() string {
 	return ""
 }
 
+func (x *CreateEntryRequest) GetExpectedCollection() string {
+	if x != nil {
+		return x.ExpectedCollection
+	}
+	return ""
+}
+
 // WriteCondition is the precondition the filer evaluates against the existing
 // entry before writing, under the per-path lock. A failed condition returns
 // FilerError PRECONDITION_FAILED. The client maps request semantics (e.g. RFC
@@ -1747,8 +1766,11 @@ type ObjectMutation struct {
 	KeepRemoteObject  bool                   `protobuf:"varint,14,opt,name=keep_remote_object,json=keepRemoteObject,proto3" json:"keep_remote_object,omitempty"`                                                        // DELETE: leave the object on the mounted remote storage
 	Condition         *WriteCondition        `protobuf:"bytes,15,opt,name=condition,proto3" json:"condition,omitempty"`                                                                                                 // optional precondition checked under the transaction lock just before this mutation applies
 	ConditionKey      string                 `protobuf:"bytes,16,opt,name=condition_key,json=conditionKey,proto3" json:"condition_key,omitempty"`                                                                       // entry the condition evaluates against; empty = the mutation's target
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// Recursive upload DELETE following a guarded PUT: keep these selected
+	// attempts and reclaim other attempts of the same part numbers.
+	MultipartParts []string `protobuf:"bytes,17,rep,name=multipart_parts,json=multipartParts,proto3" json:"multipart_parts,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *ObjectMutation) Reset() {
@@ -1891,6 +1913,13 @@ func (x *ObjectMutation) GetConditionKey() string {
 		return x.ConditionKey
 	}
 	return ""
+}
+
+func (x *ObjectMutation) GetMultipartParts() []string {
+	if x != nil {
+		return x.MultipartParts
+	}
+	return nil
 }
 
 // Recompute re-derives a pointer entry (directory/name on the mutation) from the
@@ -2935,11 +2964,20 @@ func (x *TouchAccessTimeResponse) GetUpdated() bool {
 }
 
 type AppendToEntryRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Directory     string                 `protobuf:"bytes,1,opt,name=directory,proto3" json:"directory,omitempty"`
-	EntryName     string                 `protobuf:"bytes,2,opt,name=entry_name,json=entryName,proto3" json:"entry_name,omitempty"`
-	Chunks        []*FileChunk           `protobuf:"bytes,3,rep,name=chunks,proto3" json:"chunks,omitempty"`
-	ChunkAuth     map[string]string      `protobuf:"bytes,4,rep,name=chunk_auth,json=chunkAuth,proto3" json:"chunk_auth,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // see CreateEntryRequest.chunk_auth
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Directory string                 `protobuf:"bytes,1,opt,name=directory,proto3" json:"directory,omitempty"`
+	EntryName string                 `protobuf:"bytes,2,opt,name=entry_name,json=entryName,proto3" json:"entry_name,omitempty"`
+	Chunks    []*FileChunk           `protobuf:"bytes,3,rep,name=chunks,proto3" json:"chunks,omitempty"`
+	ChunkAuth map[string]string      `protobuf:"bytes,4,rep,name=chunk_auth,json=chunkAuth,proto3" json:"chunk_auth,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // see CreateEntryRequest.chunk_auth
+	// Refuse the append, storing nothing, with NotFound when the entry does
+	// not exist (instead of creating it), or with FailedPrecondition when
+	// expected_inode is non-zero and the stored entry's inode differs (a
+	// delete and recreate at the name). With either field set, the handler
+	// returns these two codes for a refused condition only.
+	// A filer that checks them reports "append-conditions" in
+	// GetFilerConfigurationResponse.capabilities.
+	MustExist     bool   `protobuf:"varint,5,opt,name=must_exist,json=mustExist,proto3" json:"must_exist,omitempty"`
+	ExpectedInode uint64 `protobuf:"varint,6,opt,name=expected_inode,json=expectedInode,proto3" json:"expected_inode,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3002,10 +3040,26 @@ func (x *AppendToEntryRequest) GetChunkAuth() map[string]string {
 	return nil
 }
 
+func (x *AppendToEntryRequest) GetMustExist() bool {
+	if x != nil {
+		return x.MustExist
+	}
+	return false
+}
+
+func (x *AppendToEntryRequest) GetExpectedInode() uint64 {
+	if x != nil {
+		return x.ExpectedInode
+	}
+	return 0
+}
+
 type AppendToEntryResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Set when the filer checked must_exist and expected_inode.
+	ConditionsChecked bool `protobuf:"varint,1,opt,name=conditions_checked,json=conditionsChecked,proto3" json:"conditions_checked,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *AppendToEntryResponse) Reset() {
@@ -3036,6 +3090,13 @@ func (x *AppendToEntryResponse) ProtoReflect() protoreflect.Message {
 // Deprecated: Use AppendToEntryResponse.ProtoReflect.Descriptor instead.
 func (*AppendToEntryResponse) Descriptor() ([]byte, []int) {
 	return file_filer_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *AppendToEntryResponse) GetConditionsChecked() bool {
+	if x != nil {
+		return x.ConditionsChecked
+	}
+	return false
 }
 
 type DeleteEntryRequest struct {
@@ -3410,11 +3471,15 @@ type StreamRenameEntryRequest struct {
 	Signatures   []int32                `protobuf:"varint,5,rep,packed,name=signatures,proto3" json:"signatures,omitempty"`
 	// Set on a rename forwarded to the source's write owner, so it is not
 	// forwarded again.
-	IsMoved       bool   `protobuf:"varint,6,opt,name=is_moved,json=isMoved,proto3" json:"is_moved,omitempty"`
-	LockName      string `protobuf:"bytes,7,opt,name=lock_name,json=lockName,proto3" json:"lock_name,omitempty"` // see UpdateEntryRequest.lock_name
-	LockToken     string `protobuf:"bytes,8,opt,name=lock_token,json=lockToken,proto3" json:"lock_token,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	IsMoved   bool   `protobuf:"varint,6,opt,name=is_moved,json=isMoved,proto3" json:"is_moved,omitempty"`
+	LockName  string `protobuf:"bytes,7,opt,name=lock_name,json=lockName,proto3" json:"lock_name,omitempty"` // see UpdateEntryRequest.lock_name
+	LockToken string `protobuf:"bytes,8,opt,name=lock_token,json=lockToken,proto3" json:"lock_token,omitempty"`
+	// Fail with ErrEntryAlreadyExists, before anything moves, if the target
+	// exists (RENAME_NOREPLACE). A filer that checks it reports
+	// "rename-noreplace" in GetFilerConfigurationResponse.capabilities.
+	FailIfTargetExists bool `protobuf:"varint,9,opt,name=fail_if_target_exists,json=failIfTargetExists,proto3" json:"fail_if_target_exists,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *StreamRenameEntryRequest) Reset() {
@@ -3503,13 +3568,23 @@ func (x *StreamRenameEntryRequest) GetLockToken() string {
 	return ""
 }
 
+func (x *StreamRenameEntryRequest) GetFailIfTargetExists() bool {
+	if x != nil {
+		return x.FailIfTargetExists
+	}
+	return false
+}
+
 type StreamRenameEntryResponse struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	Directory         string                 `protobuf:"bytes,1,opt,name=directory,proto3" json:"directory,omitempty"`
 	EventNotification *EventNotification     `protobuf:"bytes,2,opt,name=event_notification,json=eventNotification,proto3" json:"event_notification,omitempty"`
 	TsNs              int64                  `protobuf:"varint,3,opt,name=ts_ns,json=tsNs,proto3" json:"ts_ns,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// Set on every response of a rename whose fail_if_target_exists the
+	// filer checked.
+	FailIfTargetExistsChecked bool `protobuf:"varint,4,opt,name=fail_if_target_exists_checked,json=failIfTargetExistsChecked,proto3" json:"fail_if_target_exists_checked,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *StreamRenameEntryResponse) Reset() {
@@ -3561,6 +3636,13 @@ func (x *StreamRenameEntryResponse) GetTsNs() int64 {
 		return x.TsNs
 	}
 	return 0
+}
+
+func (x *StreamRenameEntryResponse) GetFailIfTargetExistsChecked() bool {
+	if x != nil {
+		return x.FailIfTargetExistsChecked
+	}
+	return false
 }
 
 type AssignVolumeRequest struct {
@@ -4715,7 +4797,7 @@ type SubscribeMetadataRequest struct {
 	PathPrefixes                 []string               `protobuf:"bytes,6,rep,name=path_prefixes,json=pathPrefixes,proto3" json:"path_prefixes,omitempty"`
 	ClientId                     int32                  `protobuf:"varint,7,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
 	UntilNs                      int64                  `protobuf:"varint,8,opt,name=until_ns,json=untilNs,proto3" json:"until_ns,omitempty"`
-	ClientEpoch                  int32                  `protobuf:"varint,9,opt,name=client_epoch,json=clientEpoch,proto3" json:"client_epoch,omitempty"`
+	ClientEpoch                  int64                  `protobuf:"varint,9,opt,name=client_epoch,json=clientEpoch,proto3" json:"client_epoch,omitempty"`
 	Directories                  []string               `protobuf:"bytes,10,rep,name=directories,proto3" json:"directories,omitempty"`                                                                            // exact directory to watch
 	ClientSupportsBatching       bool                   `protobuf:"varint,11,opt,name=client_supports_batching,json=clientSupportsBatching,proto3" json:"client_supports_batching,omitempty"`                     // client can unpack SubscribeMetadataResponse.events
 	ClientSupportsMetadataChunks bool                   `protobuf:"varint,12,opt,name=client_supports_metadata_chunks,json=clientSupportsMetadataChunks,proto3" json:"client_supports_metadata_chunks,omitempty"` // client can read log file chunks from volume servers
@@ -4803,7 +4885,7 @@ func (x *SubscribeMetadataRequest) GetUntilNs() int64 {
 	return 0
 }
 
-func (x *SubscribeMetadataRequest) GetClientEpoch() int32 {
+func (x *SubscribeMetadataRequest) GetClientEpoch() int64 {
 	if x != nil {
 		return x.ClientEpoch
 	}
@@ -5025,7 +5107,7 @@ type MetadataSubscriber struct {
 	Address       string                 `protobuf:"bytes,3,opt,name=address,proto3" json:"address,omitempty"`                         // client peer address
 	PathPrefix    string                 `protobuf:"bytes,4,opt,name=path_prefix,json=pathPrefix,proto3" json:"path_prefix,omitempty"` // subscribed path prefix
 	ClientId      int32                  `protobuf:"varint,5,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
-	ClientEpoch   int32                  `protobuf:"varint,6,opt,name=client_epoch,json=clientEpoch,proto3" json:"client_epoch,omitempty"`
+	ClientEpoch   int64                  `protobuf:"varint,6,opt,name=client_epoch,json=clientEpoch,proto3" json:"client_epoch,omitempty"`
 	ConnectedAtNs int64                  `protobuf:"varint,7,opt,name=connected_at_ns,json=connectedAtNs,proto3" json:"connected_at_ns,omitempty"`
 	FilerAddress  string                 `protobuf:"bytes,8,opt,name=filer_address,json=filerAddress,proto3" json:"filer_address,omitempty"` // the filer this subscriber is connected to
 	unknownFields protoimpl.UnknownFields
@@ -5097,7 +5179,7 @@ func (x *MetadataSubscriber) GetClientId() int32 {
 	return 0
 }
 
-func (x *MetadataSubscriber) GetClientEpoch() int32 {
+func (x *MetadataSubscriber) GetClientEpoch() int64 {
 	if x != nil {
 		return x.ClientEpoch
 	}
@@ -5973,6 +6055,10 @@ type LockRequest struct {
 	RenewToken    string                 `protobuf:"bytes,3,opt,name=renew_token,json=renewToken,proto3" json:"renew_token,omitempty"`
 	IsMoved       bool                   `protobuf:"varint,4,opt,name=is_moved,json=isMoved,proto3" json:"is_moved,omitempty"`
 	Owner         string                 `protobuf:"bytes,5,opt,name=owner,proto3" json:"owner,omitempty"`
+	// wait_ms, on a new acquisition, asks the lock server to hold an attempt
+	// that finds the lock owned up to this long, answering once it grants
+	// the lock at its release. Zero answers at once.
+	WaitMs        int64 `protobuf:"varint,6,opt,name=wait_ms,json=waitMs,proto3" json:"wait_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -6040,6 +6126,13 @@ func (x *LockRequest) GetOwner() string {
 		return x.Owner
 	}
 	return ""
+}
+
+func (x *LockRequest) GetWaitMs() int64 {
+	if x != nil {
+		return x.WaitMs
+	}
+	return 0
 }
 
 type LockResponse struct {
@@ -7725,10 +7818,11 @@ var File_filer_proto protoreflect.FileDescriptor
 
 const file_filer_proto_rawDesc = "" +
 	"\n" +
-	"\vfiler.proto\x12\bfiler_pb\"O\n" +
+	"\vfiler.proto\x12\bfiler_pb\"{\n" +
 	"\x1bLookupDirectoryEntryRequest\x12\x1c\n" +
 	"\tdirectory\x18\x01 \x01(\tR\tdirectory\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\"\x86\x01\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12*\n" +
+	"\x11skip_remote_fetch\x18\x03 \x01(\bR\x0fskipRemoteFetch\"\x86\x01\n" +
 	"\x1cLookupDirectoryEntryResponse\x12%\n" +
 	"\x05entry\x18\x01 \x01(\v2\x0f.filer_pb.EntryR\x05entry\x12\x1a\n" +
 	"\tlog_ts_ns\x18\x02 \x01(\x03R\alogTsNs\x12#\n" +
@@ -7842,7 +7936,7 @@ const file_filer_proto_rawDesc = "" +
 	"\bctime_ns\x18\x14 \x01(\x05R\actimeNs\x12\x1b\n" +
 	"\tcrtime_ns\x18\x15 \x01(\x05R\bcrtimeNs\x12\x14\n" +
 	"\x05atime\x18\x16 \x01(\x03R\x05atime\x12\x19\n" +
-	"\batime_ns\x18\x17 \x01(\x05R\aatimeNs\"\xd7\x04\n" +
+	"\batime_ns\x18\x17 \x01(\x05R\aatimeNs\"\x88\x05\n" +
 	"\x12CreateEntryRequest\x12\x1c\n" +
 	"\tdirectory\x18\x01 \x01(\tR\tdirectory\x12%\n" +
 	"\x05entry\x18\x02 \x01(\v2\x0f.filer_pb.EntryR\x05entry\x12\x15\n" +
@@ -7861,7 +7955,8 @@ const file_filer_proto_rawDesc = "" +
 	"\x0erequire_no_ttl\x18\v \x01(\bR\frequireNoTtl\x12\x1b\n" +
 	"\tlock_name\x18\f \x01(\tR\blockName\x12\x1d\n" +
 	"\n" +
-	"lock_token\x18\r \x01(\tR\tlockToken\x1a<\n" +
+	"lock_token\x18\r \x01(\tR\tlockToken\x12/\n" +
+	"\x13expected_collection\x18\x0e \x01(\tR\x12expectedCollection\x1a<\n" +
 	"\x0eChunkAuthEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x9e\x05\n" +
@@ -7894,7 +7989,7 @@ const file_filer_proto_rawDesc = "" +
 	"\x0fIF_CHUNKS_EQUAL\x10\t\x12\x12\n" +
 	"\x0eIF_ENTRY_EQUAL\x10\n" +
 	"\x12\x14\n" +
-	"\x10IF_OBJECT_EXISTS\x10\v\"\xad\x06\n" +
+	"\x10IF_OBJECT_EXISTS\x10\v\"\xd6\x06\n" +
 	"\x0eObjectMutation\x121\n" +
 	"\x04type\x18\x01 \x01(\x0e2\x1d.filer_pb.ObjectMutation.TypeR\x04type\x12\x1c\n" +
 	"\tdirectory\x18\x02 \x01(\tR\tdirectory\x12\x12\n" +
@@ -7914,7 +8009,8 @@ const file_filer_proto_rawDesc = "" +
 	"\x13remove_empty_parent\x18\r \x01(\bR\x11removeEmptyParent\x12,\n" +
 	"\x12keep_remote_object\x18\x0e \x01(\bR\x10keepRemoteObject\x126\n" +
 	"\tcondition\x18\x0f \x01(\v2\x18.filer_pb.WriteConditionR\tcondition\x12#\n" +
-	"\rcondition_key\x18\x10 \x01(\tR\fconditionKey\x1a>\n" +
+	"\rcondition_key\x18\x10 \x01(\tR\fconditionKey\x12'\n" +
+	"\x0fmultipart_parts\x18\x11 \x03(\tR\x0emultipartParts\x1a>\n" +
 	"\x10SetExtendedEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"E\n" +
@@ -8028,18 +8124,22 @@ const file_filer_proto_rawDesc = "" +
 	"\x0fclient_atime_ns\x18\x03 \x01(\x03R\rclientAtimeNs\"a\n" +
 	"\x17TouchAccessTimeResponse\x12,\n" +
 	"\x12persisted_atime_ns\x18\x01 \x01(\x03R\x10persistedAtimeNs\x12\x18\n" +
-	"\aupdated\x18\x02 \x01(\bR\aupdated\"\x8c\x02\n" +
+	"\aupdated\x18\x02 \x01(\bR\aupdated\"\xd2\x02\n" +
 	"\x14AppendToEntryRequest\x12\x1c\n" +
 	"\tdirectory\x18\x01 \x01(\tR\tdirectory\x12\x1d\n" +
 	"\n" +
 	"entry_name\x18\x02 \x01(\tR\tentryName\x12+\n" +
 	"\x06chunks\x18\x03 \x03(\v2\x13.filer_pb.FileChunkR\x06chunks\x12L\n" +
 	"\n" +
-	"chunk_auth\x18\x04 \x03(\v2-.filer_pb.AppendToEntryRequest.ChunkAuthEntryR\tchunkAuth\x1a<\n" +
+	"chunk_auth\x18\x04 \x03(\v2-.filer_pb.AppendToEntryRequest.ChunkAuthEntryR\tchunkAuth\x12\x1d\n" +
+	"\n" +
+	"must_exist\x18\x05 \x01(\bR\tmustExist\x12%\n" +
+	"\x0eexpected_inode\x18\x06 \x01(\x04R\rexpectedInode\x1a<\n" +
 	"\x0eChunkAuthEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x17\n" +
-	"\x15AppendToEntryResponse\"\xae\x05\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"F\n" +
+	"\x15AppendToEntryResponse\x12-\n" +
+	"\x12conditions_checked\x18\x01 \x01(\bR\x11conditionsChecked\"\xae\x05\n" +
 	"\x12DeleteEntryRequest\x12\x1c\n" +
 	"\tdirectory\x18\x01 \x01(\tR\tdirectory\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12$\n" +
@@ -8079,7 +8179,7 @@ const file_filer_proto_rawDesc = "" +
 	"\n" +
 	"lock_token\x18\t \x01(\tR\tlockToken\"0\n" +
 	"\x19AtomicRenameEntryResponse\x12\x13\n" +
-	"\x05ts_ns\x18\x01 \x01(\x03R\x04tsNs\"\x91\x02\n" +
+	"\x05ts_ns\x18\x01 \x01(\x03R\x04tsNs\"\xc4\x02\n" +
 	"\x18StreamRenameEntryRequest\x12#\n" +
 	"\rold_directory\x18\x01 \x01(\tR\foldDirectory\x12\x19\n" +
 	"\bold_name\x18\x02 \x01(\tR\aoldName\x12#\n" +
@@ -8091,11 +8191,13 @@ const file_filer_proto_rawDesc = "" +
 	"\bis_moved\x18\x06 \x01(\bR\aisMoved\x12\x1b\n" +
 	"\tlock_name\x18\a \x01(\tR\blockName\x12\x1d\n" +
 	"\n" +
-	"lock_token\x18\b \x01(\tR\tlockToken\"\x9a\x01\n" +
+	"lock_token\x18\b \x01(\tR\tlockToken\x121\n" +
+	"\x15fail_if_target_exists\x18\t \x01(\bR\x12failIfTargetExists\"\xdc\x01\n" +
 	"\x19StreamRenameEntryResponse\x12\x1c\n" +
 	"\tdirectory\x18\x01 \x01(\tR\tdirectory\x12J\n" +
 	"\x12event_notification\x18\x02 \x01(\v2\x1b.filer_pb.EventNotificationR\x11eventNotification\x12\x13\n" +
-	"\x05ts_ns\x18\x03 \x01(\x03R\x04tsNs\"\xdd\x02\n" +
+	"\x05ts_ns\x18\x03 \x01(\x03R\x04tsNs\x12@\n" +
+	"\x1dfail_if_target_exists_checked\x18\x04 \x01(\bR\x19failIfTargetExistsChecked\"\xdd\x02\n" +
 	"\x13AssignVolumeRequest\x12\x14\n" +
 	"\x05count\x18\x01 \x01(\x05R\x05count\x12\x1e\n" +
 	"\n" +
@@ -8218,7 +8320,7 @@ const file_filer_proto_rawDesc = "" +
 	"\rpath_prefixes\x18\x06 \x03(\tR\fpathPrefixes\x12\x1b\n" +
 	"\tclient_id\x18\a \x01(\x05R\bclientId\x12\x19\n" +
 	"\buntil_ns\x18\b \x01(\x03R\auntilNs\x12!\n" +
-	"\fclient_epoch\x18\t \x01(\x05R\vclientEpoch\x12 \n" +
+	"\fclient_epoch\x18\t \x01(\x03R\vclientEpoch\x12 \n" +
 	"\vdirectories\x18\n" +
 	" \x03(\tR\vdirectories\x128\n" +
 	"\x18client_supports_batching\x18\v \x01(\bR\x16clientSupportsBatching\x12E\n" +
@@ -8245,7 +8347,7 @@ const file_filer_proto_rawDesc = "" +
 	"\vpath_prefix\x18\x04 \x01(\tR\n" +
 	"pathPrefix\x12\x1b\n" +
 	"\tclient_id\x18\x05 \x01(\x05R\bclientId\x12!\n" +
-	"\fclient_epoch\x18\x06 \x01(\x05R\vclientEpoch\x12&\n" +
+	"\fclient_epoch\x18\x06 \x01(\x03R\vclientEpoch\x12&\n" +
 	"\x0fconnected_at_ns\x18\a \x01(\x03R\rconnectedAtNs\x12#\n" +
 	"\rfiler_address\x18\b \x01(\tR\ffilerAddress\"w\n" +
 	"\x0fLogFileChunkRef\x12+\n" +
@@ -8325,14 +8427,15 @@ const file_filer_proto_rawDesc = "" +
 	"\x05entry\x18\x01 \x01(\v2\x0f.filer_pb.EntryR\x05entry\x12J\n" +
 	"\x0emetadata_event\x18\x02 \x01(\v2#.filer_pb.SubscribeMetadataResponseR\rmetadataEvent\x12\x1a\n" +
 	"\tlog_ts_ns\x18\x03 \x01(\x03R\alogTsNs\x12#\n" +
-	"\rlog_signature\x18\x04 \x01(\x05R\flogSignature\"\x9b\x01\n" +
+	"\rlog_signature\x18\x04 \x01(\x05R\flogSignature\"\xb4\x01\n" +
 	"\vLockRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12&\n" +
 	"\x0fseconds_to_lock\x18\x02 \x01(\x03R\rsecondsToLock\x12\x1f\n" +
 	"\vrenew_token\x18\x03 \x01(\tR\n" +
 	"renewToken\x12\x19\n" +
 	"\bis_moved\x18\x04 \x01(\bR\aisMoved\x12\x14\n" +
-	"\x05owner\x18\x05 \x01(\tR\x05owner\"\xb1\x01\n" +
+	"\x05owner\x18\x05 \x01(\tR\x05owner\x12\x17\n" +
+	"\await_ms\x18\x06 \x01(\x03R\x06waitMs\"\xb1\x01\n" +
 	"\fLockResponse\x12\x1f\n" +
 	"\vrenew_token\x18\x01 \x01(\tR\n" +
 	"renewToken\x12\x1d\n" +

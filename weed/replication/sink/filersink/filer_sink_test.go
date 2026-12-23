@@ -13,7 +13,7 @@ func TestRespelledSourceChunkIsNeitherCopiedNorLeftBehind(t *testing.T) {
 	suffix := &filer_pb.FileChunk{FileId: "3,0c00000003_1", Offset: 0, Size: 4}
 	structured := &filer_pb.FileChunk{Fid: &filer_pb.FileId{VolumeId: 3, FileKey: 13, Cookie: 3}, Offset: 0, Size: 4}
 
-	deleted, added, err := compareChunks(context.Background(), nil, nil,
+	deleted, added, err := (&FilerSink{}).compareChunks(context.Background(), nil, nil,
 		&filer_pb.Entry{Chunks: []*filer_pb.FileChunk{suffix}},
 		&filer_pb.Entry{Chunks: []*filer_pb.FileChunk{structured}})
 	if err != nil {
@@ -83,6 +83,12 @@ func dstEntry(mtime int64, srcFids ...string) *filer_pb.Entry {
 	for i, s := range srcFids {
 		e.Chunks = append(e.Chunks, &filer_pb.FileChunk{FileId: "dst", SourceFileId: s, Offset: int64(i), Size: 1})
 	}
+	return e
+}
+
+// sized sets attr.FileSize, which the chunk helpers leave at zero.
+func sized(e *filer_pb.Entry, size uint64) *filer_pb.Entry {
+	e.Attributes.FileSize = size
 	return e
 }
 
@@ -210,6 +216,18 @@ func TestChooseUpdateAction(t *testing.T) {
 		{"older, rsync chunks -> normal", dstEntry(100, "", ""), srcEntry(100, "A", "B"), srcEntry(200, "A", "B"), updateNormal},
 		// in-sync fast path: destination holds exactly oldEntry's chunks → normal
 		{"in-sync (fast path) -> normal", dstEntry(100, "A", "B"), srcEntry(100, "A", "B"), srcEntry(200, "A", "B"), updateNormal},
+		// A mount rewrite that sets mtime back (cp -p, robocopy, Samba): truncate and
+		// resize arrive stamped with the current time (300), the data with the older
+		// time the client asked for (100). The destination holds exactly the event's
+		// oldEntry, so the event is its successor and must be applied, not skipped.
+		{"mtime set back, dest is oldEntry (no chunks yet) -> normal", sized(dstEntry(300), 10), sized(srcEntry(300), 10), sized(srcEntry(100, "A"), 10), updateNormal},
+		{"mtime set back, dest is oldEntry (previous bytes) -> normal", sized(dstEntry(300, "A"), 1), sized(srcEntry(300, "A"), 1), sized(srcEntry(100, "B"), 1), updateNormal},
+		{"mtime set back only (touch -d), dest is oldEntry -> normal", sized(dstEntry(300, "A"), 1), sized(srcEntry(300, "A"), 1), sized(srcEntry(100, "A"), 1), updateNormal},
+		// The destination moved on by itself (newer mtime than the event's oldEntry):
+		// still an out-of-order replay as far as it is concerned -> skip.
+		{"mtime set back, dest newer than oldEntry -> skip", sized(dstEntry(400, "X"), 1), sized(srcEntry(300, "A"), 1), sized(srcEntry(100, "B"), 1), updateSkip},
+		{"mtime set back, dest same mtime but other chunks -> skip", sized(dstEntry(300, "X"), 1), sized(srcEntry(300, "A"), 1), sized(srcEntry(100, "B"), 1), updateSkip},
+		{"mtime set back, dest same mtime but other size -> skip", sized(dstEntry(300), 5), sized(srcEntry(300), 10), sized(srcEntry(100, "A"), 10), updateSkip},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -266,6 +284,7 @@ func TestDestinationSatisfiesSource(t *testing.T) {
 		// regression: same attr.Md5 (equal filer.ETag) but fewer chunks must repair
 		{"md5-backed truncated -> replicate", entryMd5(200, 2, md5A), entryMd5(200, 4, md5A), false},
 		{"md5 equal and complete -> skip", entryMd5(200, 4, md5A), entryMd5(200, 4, md5A), true},
+		{"source truncated since, equal chunk etag -> replicate", ivEntry(200, [2]int64{0, 10}), ivEntry(300, [2]int64{0, 4}), false},
 		// complete but different content: keep newer, replace older
 		{"complete, dest newer -> skip", entryMd5(300, 4, md5A), entryMd5(200, 4, md5B), true},
 		{"complete, dest older -> replicate", entryMd5(200, 4, md5A), entryMd5(300, 4, md5B), false},

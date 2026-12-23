@@ -586,6 +586,8 @@ func (h *S3TablesHandler) getTable(w http.ResponseWriter, r *http.Request, filer
 			TableBucketTags:  bucketTags,
 			ResourceTags:     tableTags,
 			IdentityActions:  identityActions,
+			ActionBoundary:   h.actionBoundaryFor(r),
+			IdentityPolicy:   h.identityPolicyFor(r),
 			DefaultAllow:     h.defaultAllowFor(r),
 		})
 
@@ -729,6 +731,8 @@ func (h *S3TablesHandler) handleListTables(w http.ResponseWriter, r *http.Reques
 					TableBucketTags:  bucketTags,
 					ResourceTags:     bucketTags,
 					IdentityActions:  identityActions,
+					ActionBoundary:   h.actionBoundaryFor(r),
+					IdentityPolicy:   h.identityPolicyFor(r),
 					DefaultAllow:     h.defaultAllowFor(r),
 				}) {
 				return ErrAccessDenied
@@ -782,6 +786,8 @@ func (h *S3TablesHandler) handleListTables(w http.ResponseWriter, r *http.Reques
 				TableBucketTags:  bucketTags,
 				ResourceTags:     bucketTags,
 				IdentityActions:  identityActions,
+				ActionBoundary:   h.actionBoundaryFor(r),
+				IdentityPolicy:   h.identityPolicyFor(r),
 				DefaultAllow:     h.defaultAllowFor(r),
 			}) {
 				return ErrAccessDenied
@@ -1073,43 +1079,25 @@ func (h *S3TablesHandler) deleteTable(w http.ResponseWriter, r *http.Request, fi
 		if err := json.Unmarshal(data, &metadata); err != nil {
 			return fmt.Errorf("failed to unmarshal table metadata: %w", err)
 		}
-
-		// Fetch table policy if it exists
-		policyData, err := h.getExtendedAttribute(r.Context(), client, tablePath, ExtendedKeyPolicy)
-		if err != nil {
-			if errors.Is(err, ErrAttributeNotFound) {
-				// No table policy set; proceed with empty policy
-			} else {
-				return fmt.Errorf("failed to fetch table policy: %w", err)
-			}
-		} else {
-			tablePolicy = string(policyData)
-		}
-
-		tableTags, err = h.readTags(r.Context(), client, tablePath)
-		if err != nil {
+		// The policy and tags decided on are the record's own, from that
+		// same lookup.
+		tablePolicy = policyFromEntry(tableEntry)
+		if tableTags, err = tagsFromEntry(tableEntry); err != nil {
 			return err
 		}
 
-		bucketPath := GetTableBucketPath(bucketName)
-		data, err = h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyMetadata)
-		if err == nil {
+		// One lookup for the bucket's owner, policy and tags.
+		bucket, err := h.lookupEntry(r.Context(), client, GetTableBucketPath(bucketName))
+		if err != nil {
+			return fmt.Errorf("failed to fetch bucket metadata: %w", err)
+		}
+		if data, err := extendedAttr(bucket, ExtendedKeyMetadata); err == nil {
 			if err := json.Unmarshal(data, &bucketMetadata); err != nil {
 				return fmt.Errorf("failed to unmarshal bucket metadata: %w", err)
 			}
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch bucket metadata: %w", err)
 		}
-		policyData, err = h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyPolicy)
-		if err != nil {
-			if !errors.Is(err, ErrAttributeNotFound) {
-				return fmt.Errorf("failed to fetch bucket policy: %w", err)
-			}
-		} else {
-			bucketPolicy = string(policyData)
-		}
-		bucketTags, err = h.readTags(r.Context(), client, bucketPath)
-		if err != nil {
+		bucketPolicy = policyFromEntry(bucket)
+		if bucketTags, err = tagsFromEntry(bucket); err != nil {
 			return err
 		}
 
@@ -1147,6 +1135,8 @@ func (h *S3TablesHandler) deleteTable(w http.ResponseWriter, r *http.Request, fi
 			TableBucketTags:  bucketTags,
 			ResourceTags:     tableTags,
 			IdentityActions:  identityActions,
+			ActionBoundary:   h.actionBoundaryFor(r),
+			IdentityPolicy:   h.identityPolicyFor(r),
 			DefaultAllow:     h.defaultAllowFor(r),
 		})
 	if !allowed {
@@ -1241,15 +1231,14 @@ func (h *S3TablesHandler) deleteTable(w http.ResponseWriter, r *http.Request, fi
 				}
 				claimed := snapshotExtended(tableEntry.Extended)
 				claimed[ExtendedKeyDeleting] = []byte("delete")
+				unmark := markDisabledChannel(r.Context(), client, tablePath, tableEntry, hold)
 				if !keepData {
 					if err := h.deleteDirectory(r.Context(), client, dataPath); err != nil {
-						if relErr := h.releaseCatalogRecord(context.WithoutCancel(r.Context()), client, tablePath, claimed); relErr != nil {
-							glog.Warningf("delete table %s: release claim: %v", tablePath, relErr)
-						}
+						h.releaseTableDelete(r.Context(), client, tablePath, claimed, unmark)
 						return err
 					}
 				}
-				err := h.removeExtendedAttributesIf(context.WithoutCancel(r.Context()), client, tablePath, claimed,
+				err := h.removeClaimedAttributesIf(context.WithoutCancel(r.Context()), client, tablePath, claimed,
 					catalogRecordKeys...)
 				if err != nil {
 					if errors.Is(err, ErrConcurrentUpdate) {
@@ -1289,15 +1278,14 @@ func (h *S3TablesHandler) deleteTable(w http.ResponseWriter, r *http.Request, fi
 			removed = entry
 			claimed := snapshotExtended(entry.Extended)
 			claimed[ExtendedKeyDeleting] = []byte("delete")
+			unmark := markDisabledChannel(r.Context(), client, tablePath, entry, hold)
 			if !keepData {
 				if err := h.deleteDirectory(r.Context(), client, dataPath); err != nil {
-					if relErr := h.releaseCatalogRecord(context.WithoutCancel(r.Context()), client, tablePath, claimed); relErr != nil {
-						glog.Warningf("delete table %s: release claim: %v", tablePath, relErr)
-					}
+					h.releaseTableDelete(r.Context(), client, tablePath, claimed, unmark)
 					return err
 				}
 			}
-			return h.removeExtendedAttributesIf(context.WithoutCancel(r.Context()), client, tablePath, claimed,
+			return h.removeClaimedAttributesIf(context.WithoutCancel(r.Context()), client, tablePath, claimed,
 				catalogRecordKeys...)
 		}
 		// Colocated table: the name path holds the data. A token caller's
@@ -1314,12 +1302,28 @@ func (h *S3TablesHandler) deleteTable(w http.ResponseWriter, r *http.Request, fi
 			if claim := string(tableEntry.Extended[ExtendedKeyDeleting]); claim != "" && claim != "delete" {
 				return ErrVersionTokenMismatch
 			}
+			expected := snapshotExtended(tableEntry.Extended)
+			release := func() {}
+			if _, ok := disabledChannelEpoch(tableEntry, hold); ok {
+				// The channel is marked under a claim, as the other deletes
+				// mark it.
+				if err := h.claimCatalogRecord(r.Context(), client, tablePath, expected, "delete"); err != nil {
+					if errors.Is(err, ErrConcurrentUpdate) {
+						return ErrVersionTokenMismatch
+					}
+					return err
+				}
+				expected[ExtendedKeyDeleting] = []byte("delete")
+				unmark := markDisabledChannel(r.Context(), client, tablePath, tableEntry, hold)
+				release = func() { h.releaseTableDelete(r.Context(), client, tablePath, expected, unmark) }
+			}
 			if keepData {
-				err = h.removeExtendedAttributesIf(r.Context(), client, tablePath, snapshotExtended(tableEntry.Extended), catalogRecordKeys...)
+				err = h.removeExtendedAttributesIf(r.Context(), client, tablePath, expected, catalogRecordKeys...)
 			} else {
-				err = h.deleteDirectoryIfMatches(r.Context(), client, tablePath, tableEntry)
+				err = h.deleteDirectoryIfMatches(r.Context(), client, tablePath, &filer_pb.Entry{Extended: expected})
 			}
 			if err != nil {
+				release()
 				if errors.Is(err, ErrConcurrentUpdate) {
 					return ErrVersionTokenMismatch
 				}
@@ -1354,13 +1358,12 @@ func (h *S3TablesHandler) deleteTable(w http.ResponseWriter, r *http.Request, fi
 			return err
 		}
 		removed = entry
+		unmark := markDisabledChannel(r.Context(), client, tablePath, entry, hold)
 		if keepData {
 			return h.removeExtendedAttributesIf(context.WithoutCancel(r.Context()), client, tablePath, claimed, catalogRecordKeys...)
 		}
 		if err := h.deleteDirectoryIfMatches(r.Context(), client, tablePath, &filer_pb.Entry{Extended: claimed}); err != nil {
-			if relErr := h.releaseCatalogRecord(context.WithoutCancel(r.Context()), client, tablePath, claimed); relErr != nil {
-				glog.Warningf("delete table %s: release claim: %v", tablePath, relErr)
-			}
+			h.releaseTableDelete(r.Context(), client, tablePath, claimed, unmark)
 			return err
 		}
 		return nil
@@ -1395,6 +1398,19 @@ func (h *S3TablesHandler) deleteTable(w http.ResponseWriter, r *http.Request, fi
 
 	h.writeJSON(w, http.StatusOK, nil)
 	return nil
+}
+
+// releaseTableDelete gives up a table delete's claim on tablePath once unmark
+// reverted the mark on its channel. A mark left keeps the claim, so a rename
+// cannot move the record off the path the mark names.
+func (h *S3TablesHandler) releaseTableDelete(ctx context.Context, client filer_pb.SeaweedFilerClient, tablePath string, claimed map[string][]byte, unmark func() error) {
+	if err := unmark(); err != nil {
+		glog.Warningf("delete table %s: keep the claim of a marked channel: %v", tablePath, err)
+		return
+	}
+	if err := h.releaseCatalogRecord(context.WithoutCancel(ctx), client, tablePath, claimed); err != nil {
+		glog.Warningf("delete table %s: release claim: %v", tablePath, err)
+	}
 }
 
 // renamedTableAttributes are the catalog attributes a rename clears from the
@@ -1461,17 +1477,6 @@ var (
 		},
 	}
 )
-
-// readTableMetadata returns the entry's table-metadata xattr. A view stored at
-// the same name is reported absent, the way GetTable and the renamer's
-// entry-type check already treat kind mismatches.
-func (h *S3TablesHandler) readTableMetadata(ctx context.Context, client filer_pb.SeaweedFilerClient, tablePath string) ([]byte, error) {
-	entry, err := h.lookupEntry(ctx, client, tablePath)
-	if err != nil {
-		return nil, err
-	}
-	return tableMetadata(entry)
-}
 
 // TableRegistered reports whether a table is registered under the name, as
 // GetTable finds it but before any policy hides it from the caller.
@@ -1558,6 +1563,8 @@ func (h *S3TablesHandler) canReadEntry(readOp, principal, tableOwner, bucketOwne
 		TableBucketTags:  bucketTags,
 		ResourceTags:     tableTags,
 		IdentityActions:  identityActions,
+		ActionBoundary:   h.actionBoundaryFor(r),
+		IdentityPolicy:   h.identityPolicyFor(r),
 		DefaultAllow:     h.defaultAllowFor(r),
 	}
 	return CheckTableOrBucketPermission(readOp, principal,
@@ -1713,27 +1720,18 @@ func (h *S3TablesHandler) renameCatalogEntry(w http.ResponseWriter, r *http.Requ
 			}
 		}
 
-		bucketPath := GetTableBucketPath(bucketName)
-		data, err = h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyMetadata)
-		if err == nil {
+		bucket, err := h.lookupEntry(r.Context(), client, GetTableBucketPath(bucketName))
+		if err != nil {
+			return fmt.Errorf("failed to fetch bucket metadata: %w", err)
+		}
+		if data, err := extendedAttr(bucket, ExtendedKeyMetadata); err == nil {
 			if err := json.Unmarshal(data, &bucketMetadata); err != nil {
 				return fmt.Errorf("failed to unmarshal bucket metadata: %w", err)
 			}
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch bucket metadata: %w", err)
 		}
-		policyData, err = h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyPolicy)
-		if err == nil {
-			bucketPolicy = string(policyData)
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch bucket policy: %w", err)
-		}
-		bucketTags, err = h.readTags(r.Context(), client, bucketPath)
-		if err != nil {
-			return err
-		}
-
-		return nil
+		bucketPolicy = policyFromEntry(bucket)
+		bucketTags, err = tagsFromEntry(bucket)
+		return err
 	})
 
 	if err != nil {
@@ -1769,6 +1767,8 @@ func (h *S3TablesHandler) renameCatalogEntry(w http.ResponseWriter, r *http.Requ
 			TableBucketTags:  bucketTags,
 			ResourceTags:     tableTags,
 			IdentityActions:  identityActions,
+			ActionBoundary:   h.actionBoundaryFor(r),
+			IdentityPolicy:   h.identityPolicyFor(r),
 			DefaultAllow:     h.defaultAllowFor(r),
 		})
 	if !allowed {
@@ -1792,19 +1792,18 @@ func (h *S3TablesHandler) renameCatalogEntry(w http.ResponseWriter, r *http.Requ
 	var destNamespacePolicy string
 	var destExists bool
 	err = filerClient.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
-		data, err := h.getExtendedAttribute(r.Context(), client, destNamespacePath, ExtendedKeyMetadata)
+		destNamespaceEntry, err := h.lookupEntry(r.Context(), client, destNamespacePath)
+		if err != nil {
+			return err
+		}
+		data, err := extendedAttr(destNamespaceEntry, ExtendedKeyMetadata)
 		if err != nil {
 			return err
 		}
 		if err := json.Unmarshal(data, &destNamespaceMetadata); err != nil {
 			return fmt.Errorf("failed to unmarshal destination namespace metadata: %w", err)
 		}
-		policyData, err := h.getExtendedAttribute(r.Context(), client, destNamespacePath, ExtendedKeyPolicy)
-		if err == nil {
-			destNamespacePolicy = string(policyData)
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch destination namespace policy: %w", err)
-		}
+		destNamespacePolicy = policyFromEntry(destNamespaceEntry)
 		if destEntry, err := h.lookupEntry(r.Context(), client, destPath); err == nil {
 			_, hasMetadata := destEntry.Extended[ExtendedKeyMetadata]
 			destExists = hasMetadata && !isUnfinishedCreate(destEntry.Extended)
@@ -1839,6 +1838,8 @@ func (h *S3TablesHandler) renameCatalogEntry(w http.ResponseWriter, r *http.Requ
 			TableBucketTags:  bucketTags,
 			ResourceTags:     bucketTags,
 			IdentityActions:  identityActions,
+			ActionBoundary:   h.actionBoundaryFor(r),
+			IdentityPolicy:   h.identityPolicyFor(r),
 			DefaultAllow:     h.defaultAllowFor(r),
 		}) {
 		h.writeError(w, http.StatusNotFound, ErrCodeNoSuchNamespace, fmt.Sprintf("namespace %s not found", destNamespace))
@@ -1978,7 +1979,7 @@ func (h *S3TablesHandler) renameCatalogEntry(w http.ResponseWriter, r *http.Requ
 			for key := range written {
 				keys = append(keys, key)
 			}
-			if backErr := h.removeExtendedAttributesIf(ctx, client, destPath, written, keys...); backErr != nil && !errors.Is(backErr, filer_pb.ErrNotFound) {
+			if backErr := h.removeClaimedAttributesIf(ctx, client, destPath, written, keys...); backErr != nil && !errors.Is(backErr, filer_pb.ErrNotFound) {
 				glog.Warningf("rename %s: back out destination: %v", destPath, backErr)
 			}
 			h.removeLeftoverDirectory(ctx, client, destPath)
@@ -2013,7 +2014,7 @@ func (h *S3TablesHandler) renameCatalogEntry(w http.ResponseWriter, r *http.Requ
 		// entirely.
 		commitCtx := context.WithoutCancel(r.Context())
 		destConfirmed := false
-		if err = h.removeExtendedAttributesIf(commitCtx, client, destPath, written, ExtendedKeyDeleting); err == nil {
+		if err = h.removeClaimedAttributesIf(commitCtx, client, destPath, written, ExtendedKeyDeleting); err == nil {
 			destConfirmed = true
 			err = h.parentStillOpen(commitCtx, client, destNamespacePath, isDestNamespace, destParent)
 		}
@@ -2030,7 +2031,7 @@ func (h *S3TablesHandler) renameCatalogEntry(w http.ResponseWriter, r *http.Requ
 					confirmed[key] = data
 					keys = append(keys, key)
 				}
-				if backErr := h.removeExtendedAttributesIf(commitCtx, client, destPath, confirmed, keys...); backErr != nil && !errors.Is(backErr, filer_pb.ErrNotFound) {
+				if backErr := h.removeClaimedAttributesIf(commitCtx, client, destPath, confirmed, keys...); backErr != nil && !errors.Is(backErr, filer_pb.ErrNotFound) {
 					glog.Warningf("rename %s: remove confirmed destination: %v", destPath, backErr)
 				} else {
 					h.removeLeftoverDirectory(commitCtx, client, destPath)
@@ -2072,7 +2073,7 @@ func (h *S3TablesHandler) renameCatalogEntry(w http.ResponseWriter, r *http.Requ
 				for key := range written {
 					keys = append(keys, key)
 				}
-				if backErr := h.removeExtendedAttributesIf(commitCtx, client, destPath, written, keys...); backErr != nil && !errors.Is(backErr, filer_pb.ErrNotFound) {
+				if backErr := h.removeClaimedAttributesIf(commitCtx, client, destPath, written, keys...); backErr != nil && !errors.Is(backErr, filer_pb.ErrNotFound) {
 					glog.Warningf("rename %s: remove unfinished destination: %v", destPath, backErr)
 				} else {
 					h.removeLeftoverDirectory(commitCtx, client, destPath)
@@ -2198,8 +2199,13 @@ func (h *S3TablesHandler) authorizeUpdateTable(w http.ResponseWriter, r *http.Re
 	var bucketMetadata tableBucketMetadata
 
 	err = filerClient.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
-		// 1. Get Table Metadata
-		data, err := h.readTableMetadata(r.Context(), client, tablePath)
+		// 1. Get Table Metadata, Policy & Tags, from one lookup: the record
+		// the write compares is the one decided on.
+		table, err := h.lookupEntry(r.Context(), client, tablePath)
+		if err != nil {
+			return err
+		}
+		data, err := tableMetadata(table)
 		if err != nil {
 			return err
 		}
@@ -2207,42 +2213,25 @@ func (h *S3TablesHandler) authorizeUpdateTable(w http.ResponseWriter, r *http.Re
 			return fmt.Errorf("failed to unmarshal table metadata: %w", err)
 		}
 		storedMetadata = data
-
-		// 2. Get Table Policy & Tags
-		policyData, err := h.getExtendedAttribute(r.Context(), client, tablePath, ExtendedKeyPolicy)
-		if err == nil {
-			tablePolicy = string(policyData)
-			storedPolicy = policyData
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch table policy: %w", err)
-		}
-		tableTags, err = h.readTags(r.Context(), client, tablePath)
-		if err != nil {
+		storedPolicy = table.Extended[ExtendedKeyPolicy]
+		tablePolicy = string(storedPolicy)
+		if tableTags, err = tagsFromEntry(table); err != nil {
 			return err
 		}
 
-		// 3. Get Bucket Metadata, Policy & Tags
-		bucketPath := GetTableBucketPath(bucketName)
-		data, err = h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyMetadata)
-		if err == nil {
+		// 2. Get Bucket Metadata, Policy & Tags, from one lookup
+		bucket, err := h.lookupEntry(r.Context(), client, GetTableBucketPath(bucketName))
+		if err != nil {
+			return fmt.Errorf("failed to fetch bucket metadata: %w", err)
+		}
+		if data, err := extendedAttr(bucket, ExtendedKeyMetadata); err == nil {
 			if err := json.Unmarshal(data, &bucketMetadata); err != nil {
 				return fmt.Errorf("failed to unmarshal bucket metadata: %w", err)
 			}
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch bucket metadata: %w", err)
 		}
-		policyData, err = h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyPolicy)
-		if err == nil {
-			bucketPolicy = string(policyData)
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch bucket policy: %w", err)
-		}
-		bucketTags, err = h.readTags(r.Context(), client, bucketPath)
-		if err != nil {
-			return err
-		}
-
-		return nil
+		bucketPolicy = policyFromEntry(bucket)
+		bucketTags, err = tagsFromEntry(bucket)
+		return err
 	})
 
 	if err != nil {
@@ -2272,6 +2261,8 @@ func (h *S3TablesHandler) authorizeUpdateTable(w http.ResponseWriter, r *http.Re
 			TableBucketTags:  bucketTags,
 			ResourceTags:     tableTags,
 			IdentityActions:  identityActions,
+			ActionBoundary:   h.actionBoundaryFor(r),
+			IdentityPolicy:   h.identityPolicyFor(r),
 			DefaultAllow:     h.defaultAllowFor(r),
 		})
 
@@ -2490,8 +2481,13 @@ func (h *S3TablesHandler) authorizeCreateTable(w http.ResponseWriter, r *http.Re
 	// A namespace that is missing or unreadable is authorized against the
 	// bucket alone, and reported only to a caller that passes.
 	namespacePath := GetNamespacePath(bucketName, namespaceName)
-	nsMetadata, namespaceErr := h.loadNamespaceMetadata(r.Context(), filerClient, bucketName, namespaceName)
+	nsMetadata, nsEntry, namespaceErr := h.loadNamespaceMetadata(r.Context(), filerClient, bucketName, namespaceName)
 	namespaceExists := namespaceErr == nil
+	// The namespace's policy comes from the lookup its owner came from.
+	namespacePolicy := ""
+	if namespaceExists {
+		namespacePolicy = policyFromEntry(nsEntry)
+	}
 	if errors.Is(namespaceErr, filer_pb.ErrNotFound) && allowMissingNamespace {
 		namespaceErr = nil
 	}
@@ -2499,46 +2495,28 @@ func (h *S3TablesHandler) authorizeCreateTable(w http.ResponseWriter, r *http.Re
 	// Authorize table creation using policy framework (namespace + bucket policies)
 	accountID := h.getAccountID(r)
 	bucketPath := GetTableBucketPath(bucketName)
-	namespacePolicy := ""
 	bucketPolicy := ""
 	bucketTags := map[string]string{}
 	var bucketMetadata tableBucketMetadata
 
 	err = filerClient.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
-		if !namespaceExists {
-			if _, err := h.lookupEntry(r.Context(), client, bucketPath); errors.Is(err, filer_pb.ErrNotFound) {
+		// One lookup for the bucket's owner, policy and tags. Without a
+		// namespace, a missing bucket leaves nothing to authorize against.
+		bucket, err := h.lookupEntry(r.Context(), client, bucketPath)
+		if err != nil {
+			if !namespaceExists && errors.Is(err, filer_pb.ErrNotFound) {
 				return nil
 			}
+			return fmt.Errorf("failed to fetch bucket metadata: %v", err)
 		}
-		// Fetch bucket metadata to use correct owner for bucket policy evaluation
-		data, err := h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyMetadata)
-		if err == nil {
+		// The bucket's owner is the one its policy is evaluated for.
+		if data, err := extendedAttr(bucket, ExtendedKeyMetadata); err == nil {
 			if err := json.Unmarshal(data, &bucketMetadata); err != nil {
 				return fmt.Errorf("failed to unmarshal bucket metadata: %w", err)
 			}
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch bucket metadata: %v", err)
 		}
-
-		// Fetch namespace policy if it exists
-		if namespaceExists {
-			policyData, err := h.getExtendedAttribute(r.Context(), client, namespacePath, ExtendedKeyPolicy)
-			if err == nil {
-				namespacePolicy = string(policyData)
-			} else if !errors.Is(err, ErrAttributeNotFound) {
-				return fmt.Errorf("failed to fetch namespace policy: %v", err)
-			}
-		}
-		var policyData []byte
-
-		// Fetch bucket policy if it exists
-		policyData, err = h.getExtendedAttribute(r.Context(), client, bucketPath, ExtendedKeyPolicy)
-		if err == nil {
-			bucketPolicy = string(policyData)
-		} else if !errors.Is(err, ErrAttributeNotFound) {
-			return fmt.Errorf("failed to fetch bucket policy: %v", err)
-		}
-		if tags, err := h.readTags(r.Context(), client, bucketPath); err != nil {
+		bucketPolicy = policyFromEntry(bucket)
+		if tags, err := tagsFromEntry(bucket); err != nil {
 			return err
 		} else if tags != nil {
 			bucketTags = tags
@@ -2575,6 +2553,8 @@ func (h *S3TablesHandler) authorizeCreateTable(w http.ResponseWriter, r *http.Re
 		TableBucketTags:  bucketTags,
 		ResourceTags:     bucketTags,
 		IdentityActions:  identityActions,
+		ActionBoundary:   h.actionBoundaryFor(r),
+		IdentityPolicy:   h.identityPolicyFor(r),
 		DefaultAllow:     h.defaultAllowFor(r),
 	}
 	if !CheckTableOrBucketPermission("CreateTable", accountID,
@@ -2592,8 +2572,9 @@ func (h *S3TablesHandler) authorizeCreateTable(w http.ResponseWriter, r *http.Re
 		return nil, namespaceErr
 	}
 
+	namespaceCreatedAt := boundNamespace(r.Context(), nsMetadata.CreatedAt)
 	if namespaceExists {
-		if err := h.refuseClaimedNamespace(w, r, filerClient, namespacePath, namespaceName, isNamespaceCreatedAt(nsMetadata.CreatedAt)); err != nil {
+		if err := h.refuseClaimedNamespace(w, r, filerClient, namespacePath, namespaceName, isNamespaceCreatedAt(namespaceCreatedAt)); err != nil {
 			return nil, err
 		}
 	}
@@ -2604,7 +2585,7 @@ func (h *S3TablesHandler) authorizeCreateTable(w http.ResponseWriter, r *http.Re
 		tableName:          tableName,
 		bucketFormat:       bucketMetadata.Format,
 		ownerAccountID:     nsMetadata.OwnerAccountID,
-		namespaceCreatedAt: nsMetadata.CreatedAt,
+		namespaceCreatedAt: namespaceCreatedAt,
 	}, nil
 }
 

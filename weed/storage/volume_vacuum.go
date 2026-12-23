@@ -94,6 +94,17 @@ func loadIdxSnapshot(nm *needle_map.MemDb, idxPath string) (live liveTally, err 
 	return live, err
 }
 
+// liveDatSize is how many .dat bytes the live entries of nm take.
+func liveDatSize(nm *needle_map.MemDb, version needle.Version) (total int64) {
+	nm.AscendingVisit(func(value needle_map.NeedleValue) error {
+		if isLiveIndexEntry(value.Offset, value.Size) {
+			total += needle.GetActualSize(value.Size, version)
+		}
+		return nil
+	})
+	return total
+}
+
 // checkCompactedAgainstSnapshot fails when the copy did not account for
 // every live entry of the snapshot, or the compacted .dat is short of them.
 func checkCompactedAgainstSnapshot(vid needle.VolumeId, snapshot, copied, expired, unreadable liveTally, dstDatSize int64) error {
@@ -280,13 +291,30 @@ func (v *Volume) CommitCompact() error {
 	if err := v.checkCompactFiles(); err != nil {
 		return err
 	}
+	// The swap drops these too, but failing there leaves the volume closed. A
+	// live LevelDB map still needs its .ldb.
+	if _, live := v.nm.(*LevelDbNeedleMap); !live {
+		if err := os.RemoveAll(v.FileName(".ldb")); err != nil {
+			return err
+		}
+	}
+	if err := os.Remove(v.FileName(".rdb")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	if compactErr := v.makeupDiff(v.FileName(".cpd"), v.FileName(".cpx"), v.FileName(".dat"), v.FileName(".idx")); compactErr != nil {
 		glog.V(0).Infof("makeupDiff in CommitCompact volume %d failed %v", v.Id, compactErr)
+		if v.tmpNm != nil {
+			v.tmpNm.Close()
+			v.tmpNm = nil
+		}
 		if e := os.Remove(v.FileName(".cpd")); e != nil && !os.IsNotExist(e) {
 			glog.V(0).Infof("remove %s: %v", v.FileName(".cpd"), e)
 		}
 		if e := os.Remove(v.FileName(".cpx")); e != nil && !os.IsNotExist(e) {
 			glog.V(0).Infof("remove %s: %v", v.FileName(".cpx"), e)
+		}
+		if e := os.RemoveAll(v.FileName(".cpldb")); e != nil {
+			glog.V(0).Infof("remove %s: %v", v.FileName(".cpldb"), e)
 		}
 		// Report the abandoned compaction rather than a cleanup failure that
 		// reconcile rolls back anyway, and never fall through to the reload.
@@ -472,10 +500,17 @@ func (v *Volume) finishCompactSwap() error {
 				return e
 			}
 		}
-		// A stale .ldb/.rdb mirrors the old .idx; remove it so it can never
-		// poison the needle map built from the freshly renamed .idx.
-		os.RemoveAll(v.FileName(".ldb"))
-		os.Remove(v.FileName(".rdb"))
+	}
+	// A crash can leave only the marker after both renames. The old derived
+	// indexes must still be removed before clearing that marker.
+	if e := os.RemoveAll(v.FileName(".ldb")); e != nil {
+		return e
+	}
+	if e := os.Remove(v.FileName(".rdb")); e != nil && !os.IsNotExist(e) {
+		return e
+	}
+	if e := fsyncDir(filepath.Dir(v.FileName(".idx"))); e != nil {
+		return e
 	}
 
 	// Clear the marker last and fsync the dir so a restart does not re-run a
@@ -493,12 +528,18 @@ func (v *Volume) finishCompactSwap() error {
 // healthy .idx). It is keyed only on .cpc/.cpd existence so a crash that left
 // just the marker, or an already-renamed .idx, is still handled.
 func (v *Volume) reconcileCompactState() error {
+	v.useIndexBesideData()
+	// The reload builds its map from .idx either way, so a .cpldb that stays
+	// must not hold up a decided swap.
+	if e := os.RemoveAll(v.FileName(".cpldb")); e != nil {
+		glog.Warningf("remove %s: %v", v.FileName(".cpldb"), e)
+	}
 	cpcPath := v.FileName(".cpc")
 	if util.FileExists(cpcPath) {
 		// Marker present: the swap was decided. Finish whichever rename is
 		// still pending -- a crash may have completed only the .dat rename, so
 		// the lone remaining .cpx must still be applied, not abandoned. If
-		// neither temp file remains, finishCompactSwap just clears the marker.
+		// neither temp file remains, the stale derived indexes must still go.
 		glog.V(0).Infof("volume %d: rolling forward interrupted compaction commit", v.Id)
 		return v.finishCompactSwap()
 	}
@@ -837,7 +878,7 @@ func (scanner *VolumeFileScanner4Vacuum) VisitNeedle(n *needle.Needle, offset in
 		scanner.dropped[offset] = true
 		return nil
 	}
-	if ok && nv.Offset.ToActualOffset() == offset && nv.Size > 0 && nv.Size.IsValid() {
+	if isLiveIndexEntry(nv.Offset, nv.Size) {
 		if err := scanner.nm.Set(n.Id, ToOffset(scanner.newOffset), n.Size); err != nil {
 			return fmt.Errorf("cannot put needle: %s", err)
 		}
@@ -857,7 +898,12 @@ func (v *Volume) copyDataAndGenerateIndexFile(opts *CompactOptions) (err error) 
 	if dst, err = backend.CreateVolumeFile(opts.destDatPath, opts.PreallocateBytes, 0); err != nil {
 		return err
 	}
-	defer dst.Close()
+	defer func() {
+		// Close fsyncs the .cpd.
+		if closeErr := dst.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("close compacted dat %s: %v", opts.destDatPath, closeErr)
+		}
+	}()
 
 	nm := needle_map.NewMemDb()
 	defer nm.Close()
@@ -927,7 +973,7 @@ func (v *Volume) liveRecordsNotReached(scanner *VolumeFileScanner4Vacuum) ([]nee
 	defer indexFile.Close()
 	var records []needle_map.NeedleValue
 	err = idx2.WalkIndexFile(indexFile, 0, func(key NeedleId, offset Offset, size Size) error {
-		if nv, ok := v.nm.Get(key); ok && nv.Offset == offset && nv.Size > 0 && nv.Size.IsValid() && !scanner.reached(key, offset.ToActualOffset()) {
+		if nv, ok := v.nm.Get(key); ok && nv.Offset == offset && isLiveIndexEntry(nv.Offset, nv.Size) && !scanner.reached(key, offset.ToActualOffset()) {
 			records = append(records, *nv)
 		}
 		return nil
@@ -944,11 +990,21 @@ func (v *Volume) copyDataBasedOnIndexFile(opts *CompactOptions) (err error) {
 		dataFile                     *os.File
 		snapshot                     liveTally
 		copied, expired, unreadable  liveTally
+		dstCacheDropper              *backend.WriteCacheDropper
 	)
-	if dstDatBackend, err = backend.CreateVolumeFile(opts.destDatPath, opts.PreallocateBytes, 0); err != nil {
+	oldNm := needle_map.NewMemDb()
+	defer oldNm.Close()
+	newNm := needle_map.NewMemDb()
+	defer newNm.Close()
+	if snapshot, err = loadIdxSnapshot(oldNm, opts.srcIdxPath); err != nil {
+		return err
+	}
+	preallocate := max(opts.PreallocateBytes, int64(opts.superBlock.BlockSize())+liveDatSize(oldNm, opts.version))
+	if dstDatBackend, err = backend.CreateVolumeFile(opts.destDatPath, preallocate, 0); err != nil {
 		return err
 	}
 	defer func() {
+		dstCacheDropper.Close()
 		// DiskFile.Close performs the final fsync, so its error is the durability
 		// signal for the .cpd contents. Surface it (only when no earlier error is
 		// already being returned) so a failed flush aborts the compaction instead
@@ -961,18 +1017,14 @@ func (v *Volume) copyDataBasedOnIndexFile(opts *CompactOptions) (err error) {
 		}
 	}()
 
-	oldNm := needle_map.NewMemDb()
-	defer oldNm.Close()
-	newNm := needle_map.NewMemDb()
-	defer newNm.Close()
-	if snapshot, err = loadIdxSnapshot(oldNm, opts.srcIdxPath); err != nil {
-		return err
-	}
 	if dataFile, err = os.Open(opts.srcDatPath); err != nil {
 		return err
 	}
 	srcDatBackend = backend.NewDiskFile(dataFile)
 	defer srcDatBackend.Close()
+	// Live needles are visited in key order, which is only roughly file order.
+	srcCacheDropper := backend.NewReadCacheDropper(dataFile, backend.BackgroundOpVacuum, false)
+	defer srcCacheDropper.Close()
 
 	now := time.Now()
 
@@ -981,6 +1033,7 @@ func (v *Volume) copyDataBasedOnIndexFile(opts *CompactOptions) (err error) {
 	if _, err := dstDatBackend.WriteAt(opts.superBlock.Bytes(), 0); err != nil {
 		return fmt.Errorf("failed to write superblock: %v", err)
 	}
+	dstCacheDropper = backend.NewWriteCacheDropper(backend.OsFile(dstDatBackend), backend.BackgroundOpVacuum, newOffset)
 
 	writeThrottler := util.NewWriteThrottler(opts.MaxBytesPerSecond)
 	err = oldNm.AscendingVisit(func(value needle_map.NeedleValue) error {
@@ -998,7 +1051,9 @@ func (v *Volume) copyDataBasedOnIndexFile(opts *CompactOptions) (err error) {
 		}
 
 		n := new(needle.Needle)
-		if err := n.ReadData(srcDatBackend, offset.ToActualOffset(), size, opts.version); err != nil {
+		readErr := n.ReadData(srcDatBackend, offset.ToActualOffset(), size, opts.version)
+		srcCacheDropper.Done(offset.ToActualOffset(), needle.GetActualSize(size, opts.version))
+		if err := readErr; err != nil {
 			v.checkReadWriteError(err)
 			// Only drop the entry when the failure is one of the well-known
 			// permanent-corruption shapes. A transient disk fault, a tiered
@@ -1030,6 +1085,7 @@ func (v *Volume) copyDataBasedOnIndexFile(opts *CompactOptions) (err error) {
 		}
 		delta := n.DiskSize(opts.version)
 		newOffset += delta
+		dstCacheDropper.Wrote(delta)
 		writeThrottler.MaybeSlowdown(delta)
 		glog.V(4).Infoln("saving key", n.Id, "volume offset", offset, "=>", newOffset, "data_size", n.Size)
 
@@ -1052,6 +1108,8 @@ func (v *Volume) copyDataBasedOnIndexFile(opts *CompactOptions) (err error) {
 	if err = checkCompactedAgainstSnapshot(v.Id, snapshot, copied, expired, unreadable, dstDatSize); err != nil {
 		return err
 	}
+	// The reservation counted needles the copy then skipped as expired or unreadable.
+	backend.TrimPreallocation(dstDatBackend, opts.PreallocateBytes, preallocate)
 	err = newNm.SaveToIdx(opts.destIdxPath)
 	if err != nil {
 		return err

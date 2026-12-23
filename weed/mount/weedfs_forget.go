@@ -70,7 +70,9 @@ func (wfs *WFS) Forget(nodeid, nlookup uint64) {
 		// rebuilds the same inode number afterwards keeps the times it sets.
 		func(inode uint64) {
 			wfs.forgetInMemoryTimes(inode)
+			wfs.forgetKernelAttr(inode)
 			wfs.writebackContentErrors.Delete(inode)
+			wfs.listedNames.forget(inode)
 		},
 		func(dir util.FullPath) {
 			// Runs after Forget releases its lock; a concurrent lookup+rebuild can

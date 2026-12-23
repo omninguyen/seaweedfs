@@ -74,9 +74,10 @@ type Topology struct {
 	HashicorpRaft        *hashicorpRaft.Raft
 	barrierLock          sync.Mutex
 	barrierDone          bool
+	barrierTerm          uint64
 
 	UuidAccessLock sync.RWMutex
-	UuidMap        map[string][]string
+	UuidMap        map[*DataNode][][]string // directory uuids each heartbeat stream of a data node registered
 
 	topologyId     string
 	topologyIdLock sync.RWMutex
@@ -197,6 +198,8 @@ type Topology struct {
 	// fileKeyReporters are the volume servers that reported to this master
 	// since the leader last changed
 	fileKeyReporters sync.Map
+	// ignoredFileKeys is the last out-of-range key each server reported
+	ignoredFileKeys sync.Map
 }
 
 type quarantinedVolume struct {
@@ -791,24 +794,47 @@ func (t *Topology) IsLeaderAndCanRead() bool {
 	}
 }
 
+var raftWaitTimeout = 2 * time.Minute
+
 func (t *Topology) DoBarrier() bool {
 	t.barrierLock.Lock()
 	defer t.barrierLock.Unlock()
-	if t.barrierDone {
+	term := t.HashicorpRaft.CurrentTerm()
+	if t.barrierDone && t.barrierTerm == term {
 		return true
 	}
 
 	glog.V(0).Infof("raft do barrier")
-	barrier := t.HashicorpRaft.Barrier(2 * time.Minute)
-	if err := barrier.Error(); err != nil {
+	deadline := time.Now().Add(raftWaitTimeout)
+	barrier := t.HashicorpRaft.Barrier(raftWaitTimeout)
+	if err := waitRaftFuture(barrier, time.Until(deadline)); err != nil {
 		glog.Errorf("failed to wait for barrier, error %s", err)
 		return false
-
+	}
+	if now := t.HashicorpRaft.CurrentTerm(); now != term {
+		glog.Warningf("raft term moved from %d to %d during the barrier", term, now)
+		return false
 	}
 
 	t.barrierDone = true
+	t.barrierTerm = term
 	glog.V(0).Infof("raft do barrier success")
 	return true
+}
+
+// waitRaftFuture bounds the wait on a future that raft has already queued:
+// the timeout given to Barrier or Apply only covers queueing it.
+func waitRaftFuture(future hashicorpRaft.Future, timeout time.Duration) error {
+	done := make(chan error, 1)
+	go func() { done <- future.Error() }()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return fmt.Errorf("raft did not respond within %v", timeout)
+	}
 }
 
 func (t *Topology) BarrierReset() {
@@ -933,8 +959,8 @@ func (t *Topology) NextVolumeId() (needle.VolumeId, error) {
 		if err != nil {
 			return 0, fmt.Errorf("failed marshal NewMaxVolumeIdCommand: %+v", err)
 		}
-		if future := t.HashicorpRaft.Apply(b, time.Second); future.Error() != nil {
-			return 0, future.Error()
+		if err := waitRaftFuture(t.HashicorpRaft.Apply(b, time.Second), raftWaitTimeout); err != nil {
+			return 0, err
 		}
 	}
 	return next, nil
@@ -1015,7 +1041,7 @@ func (t *Topology) nextFileId(count uint64) (uint64, error) {
 	for {
 		ceiling, own := t.fileIdCeiling.Load(), t.ownFileIdCeiling.Load()
 		id := t.Sequence.NextFileId(count)
-		if id > math.MaxUint64-2*count-fileIdCeilingStep {
+		if id > fileIdLimit-2*count-fileIdCeilingStep {
 			return 0, fmt.Errorf("file ids are used up at %d", id)
 		}
 		if own != 0 && own == ceiling && id+count <= ceiling && t.ownFileIdCeiling.Load() == own {
@@ -1071,6 +1097,11 @@ func (t *Topology) RaiseFileIdCeiling(ceiling uint64, by string) {
 	if ceiling == 0 {
 		return
 	}
+	if ceiling > fileIdLimit {
+		// recorded by a master that followed an out-of-range report
+		glog.Warningf("ignore file id ceiling %d recorded by %q: past %d", ceiling, by, uint64(fileIdLimit))
+		return
+	}
 	others := by == "" || by != t.fileIdCeilingBy
 	// before the ceiling is published, so no draw under it comes from below
 	if others || t.ownFileIdCeiling.Load() != ceiling {
@@ -1095,6 +1126,12 @@ func raiseFileIdCeiling(v *atomic.Uint64, ceiling uint64) {
 // goes on when the id shows that file ids were handed out without a record.
 const unrecordedFileIdMargin = 1 << 24
 
+// fileIdLimit is where the file ids a master hands out end. Neither sequencer
+// gets there: snowflake ids are positive int64s, and counting to it takes
+// centuries. A needle id at or past it was written under a fid the client made
+// up, or read from a corrupt index, and following it would use the ids up.
+const fileIdLimit = 1 << 63
+
 // ReportMaxFileKey takes the largest needle id a volume server holds. One at
 // or past the recorded ceiling was handed out by a master that kept no record,
 // as the masters did before the ceiling existed, and so may others above it
@@ -1103,11 +1140,18 @@ const unrecordedFileIdMargin = 1 << 24
 // recorded count: the one this master recorded since may already have passed
 // ids that a master in between, or before it took over, handed out.
 func (t *Topology) ReportMaxFileKey(reporter string, key uint64) {
+	// following one this close to the limit would leave no ids to hand out
+	if limit := uint64(fileIdLimit - unrecordedFileIdMargin - 2*fileIdCeilingStep); key >= limit {
+		if prev, seen := t.ignoredFileKeys.Swap(reporter, key); !seen || prev.(uint64) != key {
+			glog.Warningf("ignore max file key %d reported by volume server %s: past %d, a needle id no master hands out", key, reporter, limit)
+		}
+		return
+	}
 	ceiling := t.fileIdCeiling.Load()
 	if _, known := t.fileKeyReporters.LoadOrStore(reporter, struct{}{}); !known {
 		ceiling = t.othersFileIdCeiling.Load()
 	}
-	if key > 0 && key >= ceiling && key < math.MaxUint64-unrecordedFileIdMargin {
+	if key > 0 && key >= ceiling {
 		key += unrecordedFileIdMargin
 	}
 	t.Sequence.SetMax(key)
@@ -1257,12 +1301,14 @@ func (t *Topology) DeleteCollection(collectionName string) {
 	// the node's held and servable digests apart forever, and the master asks
 	// for the full volume list on every heartbeat from then on.
 	// Unpublish first so a racing registration re-resolves into a fresh collection.
-	collection, found := t.collectionMap.Delete(collectionName)
+	deleted, found := t.collectionMap.Delete(collectionName)
 	if !found {
 		return
 	}
+	collection := deleted.(*Collection)
+	collection.drop()
 	var vids []needle.VolumeId
-	for _, vl := range collection.(*Collection).GetAllVolumeLayouts() {
+	for _, vl := range collection.GetAllVolumeLayouts() {
 		vids = append(vids, vl.ListVids()...)
 		vl.releaseLookupOwnership()
 	}
@@ -1575,6 +1621,15 @@ func (t *Topology) findDuplicateVolumeLayouts(v storage.VolumeInfo, dn *DataNode
 		hits = append(hits, duplicateHit{collection: collection})
 	}
 	return hits
+}
+
+// HasVolumeAtAddress tells whether the lookup names a node at dn's address for
+// the regular volume vid, be it dn or another one.
+func (t *Topology) HasVolumeAtAddress(collection string, vid needle.VolumeId, dn *DataNode) bool {
+	c, found := t.FindCollection(collection)
+	return found && slices.ContainsFunc(c.Lookup(vid), func(n *DataNode) bool {
+		return n.MatchLocation(dn.Ip, dn.Port)
+	})
 }
 
 func (t *Topology) UnRegisterVolumeLayout(v storage.VolumeInfo, dn *DataNode) {

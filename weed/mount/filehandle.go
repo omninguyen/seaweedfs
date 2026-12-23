@@ -2,6 +2,7 @@ package mount
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	"github.com/seaweedfs/seaweedfs/weed/glog"
 	"github.com/seaweedfs/seaweedfs/weed/mount/meta_cache"
 	"github.com/seaweedfs/seaweedfs/weed/pb/filer_pb"
+	"github.com/seaweedfs/seaweedfs/weed/s3api/s3_constants"
 	"github.com/seaweedfs/seaweedfs/weed/util"
 )
 
@@ -37,12 +39,26 @@ type FileHandle struct {
 	wfs             *WFS
 
 	// cache file has been written to
-	pendingAppend         bool
-	pendingAppendOffset   uint64
+	pendingAppend       bool
+	pendingAppendOffset uint64
+	// nonAppendWrite: a write without O_APPEND, a copy_file_range into the
+	// file or a fallocate that grew it reached the handle; its flushes never
+	// publish through AppendToEntry again.
+	nonAppendWrite bool
+	// appendUnsettled: an append went out and the entry after it could not be
+	// read; until one is adopted, no flush appends the handle's chunks again.
+	appendUnsettled bool
+	// pendingAttrs: the attribute changes (fuse.FATTR_MODE, _UID, _GID,
+	// _MTIME, and pendingXattr) made while the handle was dirty, which its
+	// flush still publishes. An append flush publishes them after the append.
+	pendingAttrs          uint32
 	writebackContentError *atomic.Bool
 	dirtyMetadata         bool
 	dirtyContent          bool
 	dirtyPages            *PageWriter
+	sseStage              *sseCSIStage
+	sseCreate             *sseEmptyCreate // original empty publication, under the active handle lock
+	sseWriteErr           fuse.Status     // protected by the active handle lock
 	reader                *filer.ChunkReadAt
 	contentType           string
 	asyncFlushPending     bool   // set in writebackCache mode to defer flush to Release
@@ -56,13 +72,20 @@ type FileHandle struct {
 	// handle's flush lock. A caller that raised it and then found it had
 	// nothing to delete after all can tell its own mark from a later one.
 	deleteEpoch uint64
-	isRenamed   bool // set by Rename before waiting for async flush; skips old-path metadata flush
+	// isRenamed is set by a rename whose outcome the mount could not read:
+	// the filer may have moved the file, so the deferred flush skips the
+	// name the mount still has. A rename that moves the file clears it.
+	isRenamed atomic.Bool
 	// nameTaken is set when another mount's rename took the name of this
 	// unpublished create; its publication is refused from then on.
 	nameTaken bool
 	// linkRefresh is the hard link id of a link change whose stored entry
 	// could not be read; the next flush reads it before publishing.
 	linkRefresh []byte
+	// followedRename is the rename event the handle last followed to a new
+	// name. The event's other half, for that name, brings the handle its own
+	// file.
+	followedRename followedRename
 
 	// pageWrites counts the pages added to dirtyPages, under the handle lock.
 	pageWrites atomic.Uint64
@@ -212,7 +235,7 @@ func (fh *FileHandle) SetEntry(entry *filer_pb.Entry) {
 func (fh *FileHandle) installAckedEntry(entry *filer_pb.Entry, versionTsNs int64, signature int32) {
 	fhActiveLock := fh.wfs.fhLockTable.AcquireLock("installAckedEntry", fh.fh, util.ExclusiveLock)
 	defer fh.wfs.fhLockTable.ReleaseLock(fh.fh, fhActiveLock)
-	if versionTsNs == 0 || fh.dirtyMetadata || fh.isDeleted || entry == fh.GetEntry().GetEntry() {
+	if versionTsNs == 0 || fh.dirtyMetadata || fh.hasDirtySSEStage() || fh.isDeleted || entry == fh.GetEntry().GetEntry() {
 		return
 	}
 	// Refuse only what is provably older. Two known, differing filer
@@ -241,19 +264,42 @@ func (fh *FileHandle) rebaseEntry(merged, sent *filer_pb.Entry) {
 	merged = proto.Clone(merged).(*filer_pb.Entry)
 	filer_pb.AfterEntryDeserialization(merged.Chunks)
 	fh.wfs.readAuth.Track(fh.FullPath(), merged.Chunks)
+	// merged's digest does not count bytes the handle holds beyond sent
+	pending := fh.dirtyPages.HasPendingUploads()
+	ownBytes := pending
 	fh.UpdateEntry(func(e *filer_pb.Entry) {
-		chunks := merged.Chunks
+		final := &filer_pb.Entry{Attributes: merged.Attributes, Extended: merged.Extended, Content: merged.Content, Chunks: merged.Chunks}
 		for _, c := range e.Chunks {
 			if !inSent[contentChunkKey(c)] {
-				chunks = append(chunks, c)
+				final.Chunks = append(final.Chunks, c)
+				ownBytes = true
 			}
 		}
-		attrs := merged.Attributes
-		if size := e.GetAttributes().GetFileSize(); size > sent.GetAttributes().GetFileSize() && size > attrs.FileSize {
-			attrs.FileSize = size
+		if size := e.GetAttributes().GetFileSize(); size > sent.GetAttributes().GetFileSize() && size > final.Attributes.FileSize {
+			final.Attributes.FileSize = size
+			ownBytes = true
 		}
-		e.Attributes, e.Extended, e.Content, e.Chunks = attrs, merged.Extended, merged.Content, chunks
-		err := fh.entryChunkGroup.SetChunks(chunks)
+		if ownBytes {
+			copyContentDigest(final, e)
+			// the handle's digest names the handle's content; a resize ETag made
+			// from the merged chunks could repeat the peer's while writes are
+			// still on their way to chunks
+			hasDigest := len(e.GetAttributes().GetMd5()) != 0 || len(e.Extended[s3_constants.ExtETagKey]) != 0
+			if hasDigest && !sameEntryContent(final, e) {
+				if pending {
+					final.ClearContentDigest()
+				} else {
+					filer.ResetResizedDigest(final)
+				}
+			}
+		}
+		e.Attributes, e.Extended, e.Content, e.Chunks = final.Attributes, final.Extended, final.Content, final.Chunks
+		// The merge published the stored link count, which a peer's link or
+		// unlink moved; kept as it was, the next flush would store the old one.
+		if bytes.Equal(e.HardLinkId, merged.HardLinkId) {
+			e.HardLinkCounter = merged.HardLinkCounter
+		}
+		err := fh.entryChunkGroup.SetChunks(final.Chunks)
 		if err != nil {
 			glog.Warningf("rebase %s: resolve chunks: %v", fh.FullPath(), err)
 		}
@@ -350,15 +396,33 @@ func mergeKeepsBuffered(merged, local *filer_pb.Entry) bool {
 }
 
 // baseMark records what the handle did over base that its entry does not
-// show: the lowest size a truncate set (-1 for none), a whole-file rewrite of
-// its chunks, and what the flushes that failed over base sent where the filer
-// may have stored one (committed with its answer lost).
+// show: the lowest size a truncate set (-1 for none), a truncate that grew the
+// file, a whole-file rewrite of its chunks, and what the flushes that failed
+// over base sent where the filer may have stored one (committed with its
+// answer lost).
 type baseMark struct {
 	base        *filer_pb.Entry
 	truncatedTo int64
+	grew        bool
 	rewrote     bool
 	folds       []*chunkFold
 	sent        *sentChunks
+	// sends are the entries such flushes of an unpublished create sent: a
+	// refused create is the handle's own when the filer holds one of them.
+	// Past maxFailedFolds, bareSends keeps a send without its chunks, which
+	// sent holds.
+	sends []*filer_pb.Entry
+	// visible digests each of sends as bareSend does, taken while the
+	// flush's own fold is at hand: past maxFailedFolds the mark keeps none.
+	visible   [][sha256.Size]byte
+	bareSends []bareSend
+}
+
+// bareSend is a send without its chunks, and the digest of those a read of
+// it takes with its fold undone (see visibleChunks).
+type bareSend struct {
+	entry   *filer_pb.Entry
+	visible [sha256.Size]byte
 }
 
 // sentChunks holds what the chunks such flushes sent add over base: the file
@@ -378,11 +442,27 @@ type sentChunks struct {
 const maxFailedFolds = 4
 
 // noteFailedFlush records a flush that failed over the current base: its
-// fold, and the chunks it sent.
-func (fh *FileHandle) noteFailedFlush(f *chunkFold, sent []*filer_pb.FileChunk) {
+// fold, the chunks it sent, and, for an unpublished create, the entry it sent.
+func (fh *FileHandle) noteFailedFlush(f *chunkFold, sent []*filer_pb.FileChunk, entry *filer_pb.Entry) {
 	fh.markBase(func(m *baseMark) {
 		if f != nil && len(m.folds) < maxFailedFolds {
 			m.folds = append(m.folds[:len(m.folds):len(m.folds)], f)
+		}
+		if m.base == nil && entry != nil && (len(m.sends) == 0 || !proto.Equal(m.sends[len(m.sends)-1], entry)) {
+			// The filer refuses every send of the create after one it stored,
+			// so the first is the likeliest on it: keep it, and the newest.
+			// Any other may be the stored one too.
+			m.sends = append(m.sends[:len(m.sends):len(m.sends)], proto.Clone(entry).(*filer_pb.Entry))
+			unfolded := f.unfold(entry)
+			for _, kept := range m.folds {
+				unfolded = kept.unfold(unfolded)
+			}
+			m.visible = append(m.visible[:len(m.visible):len(m.visible)], visibleChunks(unfolded.GetChunks()))
+			if len(m.sends) > maxFailedFolds {
+				m.bareSends = append(m.bareSends[:len(m.bareSends):len(m.bareSends)], bareSend{entry: withoutChunks(m.sends[1]), visible: m.visible[1]})
+				m.sends = append(m.sends[:1:1], m.sends[2:]...)
+				m.visible = append(m.visible[:1:1], m.visible[2:]...)
+			}
 		}
 		if m.sent == nil {
 			m.sent = &sentChunks{ids: make(map[string]bool, len(sent))}
@@ -402,6 +482,30 @@ func (fh *FileHandle) noteFailedFlush(f *chunkFold, sent []*filer_pb.FileChunk) 
 			}
 		}
 	})
+}
+
+// withoutChunks is e with no chunks, its size kept.
+func withoutChunks(e *filer_pb.Entry) *filer_pb.Entry {
+	bare := &filer_pb.Entry{Attributes: proto.Clone(e.GetAttributes()).(*filer_pb.FuseAttributes), Content: e.Content, Extended: e.Extended}
+	if bare.Attributes != nil {
+		bare.Attributes.FileSize = filer.FileSize(e)
+	}
+	return bare
+}
+
+// holdsAll reports whether every chunk is one the failed flushes sent.
+func (s *sentChunks) holdsAll(chunks []*filer_pb.FileChunk) bool {
+	if s == nil {
+		return false
+	}
+	s.Lock()
+	defer s.Unlock()
+	for _, c := range chunks {
+		if !s.ids[contentFileIdKey(c)] {
+			return false
+		}
+	}
+	return true
 }
 
 // unfoldOwn returns stored with the manifests of the handle's failed flushes
@@ -459,6 +563,11 @@ func (fh *FileHandle) noteTruncate(size uint64) {
 	})
 }
 
+// noteGrow records a truncate that grew the file over the current base.
+func (fh *FileHandle) noteGrow() {
+	fh.markBase(func(m *baseMark) { m.grew = true })
+}
+
 // noteRewrite records that the handle's chunks were rewritten from its view
 // of the current base.
 func (fh *FileHandle) noteRewrite() {
@@ -494,6 +603,7 @@ func (fh *FileHandle) setAuthoritativeBase(base *filer_pb.Entry) {
 // acknowledged. The caller holds the handle's lock, or has not exposed the
 // handle yet.
 func (fh *FileHandle) installCreated(entry *filer_pb.Entry, deferred bool) {
+	fh.sseCreate = nil
 	fh.dirtyMetadata = deferred
 	if deferred {
 		// A local placeholder, not an acknowledged filer base.
@@ -576,6 +686,7 @@ func (fh *FileHandle) ResetDirtyPages() {
 	fh.dirtyMetadata = false
 	fh.dirtyContent = false
 	fh.pendingAppend = false
+	fh.pendingAttrs = 0
 	fh.contentType = ""
 }
 
@@ -602,6 +713,9 @@ func (fh *FileHandle) ReleaseHandle() {
 		glog.V(1).Infof("DLM lock released for inode %d", fh.inode)
 	}
 
+	if fh.sseStage != nil || fh.sseCreate != nil {
+		fh.wfs.dropCSIStageLocked(fh)
+	}
 	if fh.entryChunkGroup != nil {
 		_ = fh.entryChunkGroup.Close()
 	}
