@@ -2585,7 +2585,7 @@ func ensureMiniBuckets(bucketSpec string) error {
 	// welcome message indefinitely.
 	return pb.WithGrpcFilerClient(false, 0, filerAddress, grpcDialOption, security.FilerAdminToken, func(client filer_pb.SeaweedFilerClient) error {
 		for _, name := range names {
-			if err := s3bucket.VerifyS3BucketName(name); err != nil {
+			if err := s3bucket.VerifyNewS3BucketName(name); err != nil {
 				glog.Warningf("invalid bucket name %q: %v", name, err)
 				continue
 			}

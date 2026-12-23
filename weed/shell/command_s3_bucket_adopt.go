@@ -98,7 +98,7 @@ func (c *commandS3BucketAdopt) Do(args []string, commandEnv *CommandEnv, writer 
 	if name == "" {
 		name = source.Name()
 	}
-	if err = s3bucket.VerifyS3BucketName(name); err != nil {
+	if err = s3bucket.VerifyNewS3BucketName(name); err != nil {
 		return err
 	}
 	if *collection == CollectionDefault {

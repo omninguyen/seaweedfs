@@ -5,6 +5,7 @@ import (
 	"net"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Reserved because it is the default table/collection name of the filer
@@ -45,4 +46,17 @@ func VerifyS3BucketName(name string) (err error) {
 		return fmt.Errorf("bucket name must not be formatted as an IP address")
 	}
 	return nil
+}
+
+// VerifyNewS3BucketName is VerifyS3BucketName for a bucket about to be created.
+// It also refuses letters such as 'ü' and digits such as '²', which S3 does not
+// allow. VerifyS3BucketName takes them, so that a bucket created with one
+// before stays usable.
+func VerifyNewS3BucketName(name string) error {
+	for i := 0; i < len(name); i++ {
+		if name[i] >= utf8.RuneSelf {
+			return fmt.Errorf("bucket name can only contain lowercase letters a-z, numbers 0-9, dots, and hyphens")
+		}
+	}
+	return VerifyS3BucketName(name)
 }

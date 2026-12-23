@@ -320,6 +320,12 @@ func (s3a *S3ApiServer) PutBucketHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if err := s3bucket.VerifyNewS3BucketName(bucket); err != nil {
+		glog.V(1).Infof("PutBucketHandler: refusing the name %q: %v", bucket, err)
+		s3err.WriteErrorResponse(w, r, s3err.ErrInvalidBucketName)
+		return
+	}
+
 	// If collection exists but bucket directory doesn't, this is an inconsistent state
 	// that can occur when a previous bucket deletion partially completed (collection
 	// deletion failed but directory deletion succeeded, or volumes were recreated).
@@ -778,7 +784,7 @@ func (s3a *S3ApiServer) setBucketOwner(r *http.Request, verified *Identity) func
 // Only identities that may administer the named bucket are allowed to auto-create it
 func (s3a *S3ApiServer) autoCreateBucket(r *http.Request, bucket string) error {
 	// Validate the bucket name before auto-creating
-	if err := s3bucket.VerifyS3BucketName(bucket); err != nil {
+	if err := s3bucket.VerifyNewS3BucketName(bucket); err != nil {
 		return fmt.Errorf("auto-create bucket %s: %w", bucket, errors.Join(ErrInvalidBucketName, err))
 	}
 

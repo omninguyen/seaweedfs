@@ -1874,7 +1874,7 @@ func (iam *IdentityAccessManagement) refineDenialForBucketName(r *http.Request, 
 	if bucket == "" {
 		return errCode
 	}
-	if !isASCIIBucketName(bucket) || s3bucket.VerifyS3BucketName(bucket) != nil {
+	if s3bucket.VerifyNewS3BucketName(bucket) != nil {
 		return s3err.ErrInvalidBucketName
 	}
 	if iam.bucketMissing == nil || isAnonymousIdentity(identity) {
@@ -1894,20 +1894,6 @@ func (iam *IdentityAccessManagement) refineDenialForBucketName(r *http.Request, 
 func isAnonymousIdentity(identity *Identity) bool {
 	return identity.Name == "" || identity.Name == s3_constants.AccountAnonymousId ||
 		(identity.Account != nil && identity.Account.Id == s3_constants.AccountAnonymousId)
-}
-
-// isASCIIBucketName reports whether name uses only the characters S3 allows
-// in a bucket name. VerifyS3BucketName checks with unicode.IsLower and
-// unicode.IsNumber, which also accept letters such as 'ü' and digits such as
-// '²' that S3 refuses.
-func isASCIIBucketName(name string) bool {
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '-') {
-			return false
-		}
-	}
-	return true
 }
 
 // recordIdentityInContext stores the authenticated identity, its name and its

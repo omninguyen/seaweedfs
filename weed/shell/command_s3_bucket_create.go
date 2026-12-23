@@ -66,7 +66,7 @@ func (c *commandS3BucketCreate) Do(args []string, commandEnv *CommandEnv, writer
 		return fmt.Errorf("empty bucket name")
 	}
 
-	err = s3bucket.VerifyS3BucketName(*bucketName)
+	err = s3bucket.VerifyNewS3BucketName(*bucketName)
 	if err != nil {
 		return err
 	}

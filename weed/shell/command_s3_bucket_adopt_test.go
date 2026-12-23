@@ -299,6 +299,7 @@ func TestS3BucketAdoptRefuses(t *testing.T) {
 		{[]string{"-dir", "/missing"}, "lookup /missing: filer: no entry is found in filer store"},
 		{[]string{"-dir", "/mydata", "-name", "taken"}, "bucket taken already exists"},
 		{[]string{"-dir", "/mydata", "-name", "My_Bucket"}, ""},
+		{[]string{"-dir", "/mydata", "-name", "bücket"}, ""},
 		{[]string{"-dir", "/mydata", "-collection", CollectionDefault}, "a bucket cannot write to the collection with no name"},
 	} {
 		s := newBucketAdoptTestFilerServer(t)

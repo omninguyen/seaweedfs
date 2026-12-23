@@ -73,6 +73,15 @@ func TestS3BucketCreateReturnsFlagParseError(t *testing.T) {
 	assert.Empty(t, filerServer.createRequests())
 }
 
+func TestS3BucketCreateRefusesNonASCIINames(t *testing.T) {
+	filerServer := &bucketCreateTestFilerServer{}
+	commandEnv, cleanup := newBucketCreateTestCommandEnv(t, filerServer)
+	defer cleanup()
+
+	require.Error(t, (&commandS3BucketCreate{}).Do([]string{"-name", "bücket"}, commandEnv, &bytes.Buffer{}))
+	assert.Empty(t, filerServer.createRequests())
+}
+
 func newBucketCreateTestCommandEnv(t *testing.T, filerServer filer_pb.SeaweedFilerServer) (*CommandEnv, func()) {
 	t.Helper()
 
