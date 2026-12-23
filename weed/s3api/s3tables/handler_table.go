@@ -1210,7 +1210,7 @@ func (h *S3TablesHandler) deleteTable(w http.ResponseWriter, r *http.Request, fi
 			// without deleting the name path -- it may still hold another
 			// table's data that was left when this name was reused. Files
 			// older than the table were not written for it and stay.
-			keepData, err := DirHoldsFiles(r.Context(), client, dataPath, metadata.CreatedAt)
+			keepData, err := deleteKeepsFiles(r.Context(), client, dataPath, metadata.CreatedAt)
 			if err != nil {
 				return err
 			}
@@ -1294,7 +1294,7 @@ func (h *S3TablesHandler) deleteTable(w http.ResponseWriter, r *http.Request, fi
 		// write that keeps Mtime, or a delete+recreate in between, refuses it.
 		// Files older than the table were not written for it, so they stay
 		// and only the catalog record goes.
-		keepData, err := DirHoldsFiles(r.Context(), client, tablePath, metadata.CreatedAt)
+		keepData, err := deleteKeepsFiles(r.Context(), client, tablePath, metadata.CreatedAt)
 		if err != nil {
 			return err
 		}
@@ -1530,6 +1530,16 @@ func ensureAuthorizedTable(entry *filer_pb.Entry, authorized tableMetadataIntern
 		return ErrConcurrentUpdate
 	}
 	return nil
+}
+
+// deleteKeepsFiles reports whether a delete of the table created at createdAt
+// takes only its catalog record and leaves dir, the table's directory, alone:
+// the caller asked for that, or dir holds files older than the table.
+func deleteKeepsFiles(ctx context.Context, client filer_pb.SeaweedFilerClient, dir string, createdAt time.Time) (bool, error) {
+	if tableFilesKept(ctx) {
+		return true, nil
+	}
+	return DirHoldsFiles(ctx, client, dir, createdAt)
 }
 
 // tablePurgeDir resolves where a delete must purge from the metadata stored on

@@ -51,7 +51,8 @@ guess; CI sets `library`, because a cold build of the lance crate costs more
 than the layer it would be checking.
 
 Both tests finish by dropping the table and checking the data actually left the
-filer, which is the half of a lifecycle a catalog test never reaches.
+filer, which is the half of a lifecycle a catalog test never reaches. The
+Iceberg clients ask for a purge, without which a drop keeps the data.
 
 ## Running it
 

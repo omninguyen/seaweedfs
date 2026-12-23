@@ -340,10 +340,10 @@ func (s *Server) planCreateTable(ctx context.Context, bucketName string, namespa
 	// Authoritative existence check: ask the catalog whether a table is registered
 	// at this name. If it is, refuse with 409 as the Iceberg REST spec requires;
 	// clients that want create-if-not-exists catch the 409 and load the table.
-	// Any leftover objects at the target path from a previous lifecycle of the
-	// same name are purged by handleDropTable on the way out — we deliberately do
-	// not clean storage here to keep CreateTable free of destructive side
-	// effects. See issue #9074.
+	// Any leftover objects from a previous lifecycle of the same name are purged
+	// by handleDropTable on the way out, when its client asked for that — we
+	// deliberately do not clean storage here to keep CreateTable free of
+	// destructive side effects. See issue #9074.
 	existsReq := &s3tables.GetTableRequest{
 		TableBucketARN: bucketARN,
 		Namespace:      namespace,
@@ -921,6 +921,15 @@ func (s *Server) handleDropTable(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "BadRequestException", "Namespace and table name are required")
 		return
 	}
+	// The spec's default is to leave the table's files where they are.
+	purge := false
+	if requested := r.URL.Query().Get("purgeRequested"); requested != "" {
+		var err error
+		if purge, err = strconv.ParseBool(requested); err != nil {
+			writeError(w, http.StatusBadRequest, "BadRequestException", "invalid purgeRequested value: "+requested)
+			return
+		}
+	}
 
 	bucketName := getBucketFromPrefix(r)
 	bucketARN := buildTableBucketARN(bucketName)
@@ -957,9 +966,13 @@ func (s *Server) handleDropTable(w http.ResponseWriter, r *http.Request) {
 		VersionToken:   storedVersionToken,
 	}
 
+	deleteCtx := r.Context()
+	if !purge {
+		deleteCtx = s3tables.WithTableFilesKept(deleteCtx)
+	}
 	err := s.filerClient.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
 		mgrClient := s3tables.NewManagerClient(client)
-		return s.tablesManager.Execute(r.Context(), mgrClient, "DeleteTable", deleteReq, nil, identityName)
+		return s.tablesManager.Execute(deleteCtx, mgrClient, "DeleteTable", deleteReq, nil, identityName)
 	})
 
 	if err != nil {
@@ -977,7 +990,7 @@ func (s *Server) handleDropTable(w http.ResponseWriter, r *http.Request) {
 	// Trino's "non-empty location" pre-check. We only purge when the catalog
 	// told us a location: if GetTable above failed, there is no mapping to
 	// trust and we leave storage alone.
-	if storedMetadataLocation != "" {
+	if purge && storedMetadataLocation != "" {
 		if tableLoc := tableLocationFromMetadataLocation(storedMetadataLocation); tableLoc != "" {
 			if dataBucket, dataPath, parseErr := parseS3Location(tableLoc); parseErr == nil {
 				var holdsFiles func(filer_pb.SeaweedFilerClient, string) (bool, error)
