@@ -1121,7 +1121,9 @@ func (e *EmbeddedIamApi) CreatePolicyVersion(ctx context.Context, values url.Val
 	if err != nil {
 		return resp, &iamError{Code: iam.ErrCodeMalformedPolicyDocumentException, Error: err}
 	}
-	if _, err := e.getActions(&policyDocument); err != nil {
+	// The document may be anything CreatePolicy stores. getActions would refuse
+	// a Deny statement and one without an S3 action.
+	if err := policy_engine.ValidateStatements(&policyDocument); err != nil {
 		return resp, &iamError{Code: iam.ErrCodeMalformedPolicyDocumentException, Error: err}
 	}
 	existing, err := e.credentialManager.GetPolicy(ctx, policyName)

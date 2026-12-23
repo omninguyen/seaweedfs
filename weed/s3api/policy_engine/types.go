@@ -370,7 +370,11 @@ func ValidatePolicy(policyDoc *PolicyDocument) error {
 	if policyDoc.Version != PolicyVersion2012_10_17 {
 		return fmt.Errorf("unsupported policy version: %s", policyDoc.Version)
 	}
+	return ValidateStatements(policyDoc)
+}
 
+// ValidateStatements is ValidatePolicy without the check of the version.
+func ValidateStatements(policyDoc *PolicyDocument) error {
 	if len(policyDoc.Statement) == 0 {
 		return fmt.Errorf("policy must contain at least one statement")
 	}

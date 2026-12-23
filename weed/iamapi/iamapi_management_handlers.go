@@ -764,7 +764,9 @@ func (iama *IamApiServer) CreatePolicyVersion(s3cfg *iam_pb.S3ApiConfiguration, 
 	if err != nil {
 		return resp, &IamError{Code: iam.ErrCodeMalformedPolicyDocumentException, Error: err}
 	}
-	if _, err := GetActions(&policyDocument); err != nil {
+	// The document may be anything CreatePolicy stores. GetActions would refuse
+	// a Deny statement and one without an S3 action.
+	if err := policy_engine.ValidateStatements(&policyDocument); err != nil {
 		return resp, &IamError{Code: iam.ErrCodeMalformedPolicyDocumentException, Error: err}
 	}
 
