@@ -354,5 +354,10 @@
  "weed/s3api/s3_sse_aliases.go": 5,
  "weed/pb/filer_pb/recursive_listing.go": 12,
  "weed/s3api/iceberg/endpoints.go": 8,
- "weed/s3api/s3api_object_handlers_copy_dir_marker.go": 4
+ "weed/s3api/s3api_object_handlers_copy_dir_marker.go": 4,
+ "weed/filer/filer_clock.go": 17,
+ "weed/filer/filerstore_requests.go": 15,
+ "weed/filer/recent_writes.go": 15,
+ "weed/filer/replica_read.go": 15,
+ "weed/s3api/s3api_memory_pressure.go": 1
 }
