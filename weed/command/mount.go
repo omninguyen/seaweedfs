@@ -99,10 +99,11 @@ type MountOptions struct {
 }
 
 var (
-	mountOptions       MountOptions
-	mountCpuProfile    *string
-	mountMemProfile    *string
-	mountReadRetryTime *time.Duration
+	mountOptions        MountOptions
+	mountCpuProfile     *string
+	mountMemProfile     *string
+	mountReadRetryTime  *time.Duration
+	mountRetryTimeLimit *time.Duration
 )
 
 func init() {
@@ -120,7 +121,7 @@ func init() {
 	mountOptions.diskType = cmdMount.Flag.String("disk", "", "[hdd|ssd|<tag>] hard drive or solid state drive or any tag")
 	mountOptions.ttlSec = cmdMount.Flag.Int("ttl", 0, "file ttl in seconds")
 	mountOptions.chunkSizeLimitMB = cmdMount.Flag.Int("chunkSizeLimitMB", 2, "local write buffer size, also chunk large files")
-	mountOptions.concurrentWriters = cmdMount.Flag.Int("concurrentWriters", 128, "limit concurrent goroutine writers")
+	mountOptions.concurrentWriters = cmdMount.Flag.Int("concurrentWriters", 128, "limit concurrent goroutine writers; 0 for no limit")
 	mountOptions.concurrentReaders = cmdMount.Flag.Int("concurrentReaders", 128, "limit concurrent chunk fetches for read operations")
 	mountOptions.volumeReadAuth = cmdMount.Flag.Bool("volumeReadAuth", false, "read chunks with the exact-fid tokens the filer returns (LookupDirectoryEntries read_auth) instead of signing with jwt.signing.read.key")
 	mountOptions.memoryLimitMB = cmdMount.Flag.Int64("memoryLimitMB", 0, "soft Go runtime memory limit in MiB; 0 keeps GOMEMLIMIT or 90% of the cgroup memory limit; leave headroom below the container limit")
@@ -172,7 +173,8 @@ func init() {
 
 	mountCpuProfile = cmdMount.Flag.String("cpuprofile", "", "cpu profile output file")
 	mountMemProfile = cmdMount.Flag.String("memprofile", "", "memory profile output file")
-	mountReadRetryTime = cmdMount.Flag.Duration("readRetryTime", 6*time.Second, "maximum read retry wait time")
+	mountReadRetryTime = cmdMount.Flag.Duration("readRetryTime", 6*time.Second, "longest wait between two retries of a read or a write; under -retryTimeLimit a server's Retry-After can ask for longer")
+	mountRetryTimeLimit = cmdMount.Flag.Duration("retryTimeLimit", 0, "keep retrying an operation the cluster asked to retry later, or that failed transiently, for up to this long before returning an I/O error; 0 keeps the default attempt count")
 
 	// Distributed lock for cross-mount write coordination
 	mountOptions.distributedLock = cmdMount.Flag.Bool("dlm", false, "coordinate writes across mounts (only one mount writes a file at a time) and honor POSIX advisory locks (flock/fcntl) across mounts by routing them to the owner filer")

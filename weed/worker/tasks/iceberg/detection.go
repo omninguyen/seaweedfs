@@ -272,6 +272,11 @@ func (s *bucketScan) evaluate(ctx context.Context, nsName string, tableEntry *fi
 	}
 
 	tablePath := path.Join(nsName, tblName)
+	// Every commit to a claimed record is refused, so its work would be lost.
+	if err := requireUnclaimedRecord(tableEntry, ""); err != nil {
+		glog.V(1).Infof("iceberg maintenance: skipping %s/%s: %v", bucketName, tablePath, err)
+		return nil
+	}
 	state, err := parseTableMetadataEnvelope(metadataBytes, bucketName, tablePath)
 	if err != nil {
 		if errors.Is(err, errForeignFormat) {
@@ -318,6 +323,10 @@ func (s *bucketScan) evaluate(ctx context.Context, nsName string, tableEntry *fi
 	needsWork, err := guardRead(path.Join(bucketName, tablePath), func() (bool, error) {
 		return s.h.tableNeedsMaintenance(ctx, s.client, bucketName, tablePath, state, effective, tableOps)
 	})
+	if errors.Is(err, errInvalidWhereLiteral) {
+		glog.Warningf("iceberg maintenance: skipping %s/%s/%s: %v", bucketName, nsName, tblName, err)
+		return nil
+	}
 	if err != nil {
 		glog.V(2).Infof("iceberg maintenance: skipping %s/%s/%s: cannot evaluate maintenance need: %v", bucketName, nsName, tblName, err)
 		return nil
@@ -657,7 +666,6 @@ func compactionEligibility(
 	}
 
 	var dataManifests []iceberg.ManifestFile
-	specIDs := make(map[int32]struct{})
 	for _, mf := range manifests {
 		if mf.ManifestContent() != iceberg.ManifestContentData {
 			if !config.ApplyDeletes {
@@ -667,12 +675,8 @@ func compactionEligibility(
 			continue
 		}
 		dataManifests = append(dataManifests, mf)
-		specIDs[mf.PartitionSpecID()] = struct{}{}
 	}
 	if len(dataManifests) == 0 {
-		return false, time.Time{}, nil
-	}
-	if len(specIDs) > 1 {
 		return false, time.Time{}, nil
 	}
 

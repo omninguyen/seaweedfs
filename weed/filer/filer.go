@@ -1,6 +1,7 @@
 package filer
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -94,6 +95,7 @@ type Filer struct {
 	BuildGuardedRemoteClient      RemoteStorageClientBuilder
 	AllowUntrustedRemoteEndpoints bool
 	DisableRemoteLazyFetch        bool // nothing is imported from a remote on access: no stat on a lookup that misses, no lazy listing
+	SkipEmptyMembershipConfirm    bool // the leader's first empty peer list is final: this filer is the only member its cluster can have yet
 	webhooks                      managedWebhooks
 	lazyFetchGroup                singleflight.Group
 	lazyListGroup                 singleflight.Group
@@ -407,7 +409,8 @@ const peerLookupTimeout = 10 * time.Second
 // re-polled: a freshly elected leader may not yet have the filers' reconnects,
 // so an immediate empty answer can just mean membership has not migrated yet.
 // It must stay below the health window a fresh filer gets to start serving
-// (weed mini allows 6s) — a filerless cluster pays the whole window per start.
+// (weed mini allows 6s) — a filerless cluster pays the whole window per start,
+// unless the filer is the only member its cluster can have yet.
 const leaderSettleTimeout = 3 * time.Second
 const leaderSettleInterval = time.Second
 
@@ -440,7 +443,10 @@ func (f *Filer) ListExistingPeerUpdates(ctx context.Context) (existingNodes []*m
 		}
 	}
 	if leader != "" {
-		settleDeadline := time.Now().Add(leaderSettleTimeout)
+		settleDeadline := time.Now()
+		if !f.SkipEmptyMembershipConfirm {
+			settleDeadline = settleDeadline.Add(leaderSettleTimeout)
+		}
 		for {
 			lookupCtx, cancel := context.WithTimeout(ctx, peerLookupTimeout)
 			nodes, listErr := cluster.ListExistingPeerUpdates(lookupCtx, leader, f.masterGrpcDialOption(), f.MasterClient.FilerGroup, cluster.FilerType)
@@ -609,6 +615,13 @@ func (f *Filer) RefusesConflictingCommits(ctx context.Context, path util.FullPat
 func (f *Filer) DefaultStoreHolds(path util.FullPath) bool {
 	fsw, ok := f.Store.(*FilerStoreWrapper)
 	return !ok || fsw.defaultStoreHoldsTree(path)
+}
+
+// ListsInNameOrder reports whether the store serving dir lists its children
+// in ascending name order.
+func (f *Filer) ListsInNameOrder(dir util.FullPath) bool {
+	fsw, ok := f.Store.(*FilerStoreWrapper)
+	return ok && fsw.listsInNameOrder(dir)
 }
 
 // OverwritesAtOnce reports whether an entry inserted at path replaces what is
@@ -898,6 +911,13 @@ func (f *Filer) lockDirectoryCreate(ctx context.Context, p util.FullPath) (unloc
 	return sync.OnceFunc(func() { f.directoryCreateLock.ReleaseLock(p, lock) })
 }
 
+// EnsureParentDirectories creates the directories missing above entry.
+func (f *Filer) EnsureParentDirectories(ctx context.Context, entry *Entry, isFromOtherCluster bool) error {
+	ctx = f.syncWriteContext(ctx, entry.FullPath)
+	dirParts := strings.Split(string(entry.FullPath), "/")
+	return f.ensureParentDirectoryEntry(ctx, entry, dirParts, len(dirParts)-1, isFromOtherCluster)
+}
+
 func (f *Filer) ensureParentDirectoryEntry(ctx context.Context, entry *Entry, dirParts []string, level int, isFromOtherCluster bool) (err error) {
 
 	if level == 0 {
@@ -995,6 +1015,11 @@ func (f *Filer) ensureParentDirectoryEntry(ctx context.Context, entry *Entry, di
 			// No event adopts this stamp: a suppressing caller covers only its
 			// own entry, unless it collects the parents created on the way.
 			f.releaseEntryCommitTsNs(dirEntry.CommitTsNs)
+		}
+		if !f.TransactionCovers(ctx, dirEntry.FullPath) {
+			// Its parent was looked up before this directory was stored, so
+			// another filer can have found that one empty and deleted it.
+			return f.ensureParentDirectoryEntry(ctx, entry, dirParts, level-1, isFromOtherCluster)
 		}
 
 	} else if !dirEntry.IsDirectory() {
@@ -1159,7 +1184,7 @@ func (f *Filer) updateEntry(ctx context.Context, oldEntry, entry *Entry, isFromO
 		// Replicated updates carry the writer's authoritative stamp.
 		if !isFromOtherCluster && oldEntry.Remote != nil && entry.Remote != nil &&
 			oldEntry.Remote.LastLocalSyncTsNs == entry.Remote.LastLocalSyncTsNs &&
-			!chunksEqual(oldEntry.Chunks, entry.Chunks) {
+			(!chunksEqual(oldEntry.Chunks, entry.Chunks) || !bytes.Equal(oldEntry.Content, entry.Content)) {
 			entry.Remote = proto.Clone(entry.Remote).(*filer_pb.RemoteEntry)
 			entry.Remote.LastLocalSyncTsNs = 0
 		}
@@ -1234,6 +1259,10 @@ func (f *Filer) findEntry(ctx context.Context, p util.FullPath) (entry *Entry, f
 	// A directory is deleted here one row at a time, which would strand whatever is
 	// under it, so a TTL an older build left on one is not acted on.
 	if entry != nil && entry.TtlSec > 0 && !entry.IsDirectory() {
+		if IsReplicaRead(ctx) && listingExpired(entry) {
+			// A replica may lag: decide the delete on the primary's entry.
+			return f.findEntry(WithPrimaryRead(ctx), p)
+		}
 		if entry.IsExpireS3Enabled() {
 			if entry.GetS3ExpireTime().Before(time.Now()) && !entry.IsS3Versioning() {
 				// Its remote delete and event would outlive a refused commit, so a
@@ -1329,15 +1358,18 @@ func (f *Filer) doListDirectoryEntries(ctx context.Context, p util.FullPath, sta
 
 	// Delete expired entries after iteration completes to avoid DB connection deadlock
 	if len(expiredEntries) > 0 {
+		// A replica may lag: each delete is decided on the primary's entry.
+		primaryCtx := WithPrimaryRead(ctx)
 		for _, entry := range expiredEntries {
-			if delErr := f.deleteExpiredEntry(ctx, entry.FullPath); delErr != nil {
+			if delErr := f.deleteExpiredEntry(primaryCtx, entry.FullPath); delErr != nil {
 				glog.ErrorfCtx(ctx, "doListDirectoryEntries delete expired %s failed: %v", entry.FullPath, delErr)
 			}
 		}
 
 		// After expiring entries, the directory might be empty.
 		// Attempt to clean it up and any empty parent directories.
-		if !hasValidEntries && p != "/" && startFileName == "" {
+		// A replica page says nothing about the directory being empty.
+		if !hasValidEntries && p != "/" && startFileName == "" && !f.ReadsReplicas(ctx, p+"/") {
 			stopAtPath := util.FullPath(f.DirBucketsPath)
 			f.DeleteEmptyParentDirectories(ctx, p, stopAtPath)
 		}
@@ -1416,7 +1448,11 @@ func (f *Filer) DeleteEmptyParentDirectories(ctx context.Context, dirPath util.F
 		if dirEntry.IsDirectoryKeyObject() {
 			return
 		}
-		if delErr := f.doDeleteEntryMetaAndData(f.emptyFolderDeleteContext(ctx, dirPath), dirEntry, false, false, nil); delErr == nil {
+		delErr := f.doDeleteEntryMetaAndData(f.emptyFolderDeleteContext(ctx, dirPath), dirEntry, false, false, nil)
+		if delErr == nil {
+			delErr = f.keepFolderWrittenTo(ctx, dirEntry, false)
+		}
+		if delErr == nil {
 			// Successfully deleted, continue checking upwards
 			f.DeleteEmptyParentDirectories(ctx, util.FullPath(parentDir), stopAtPath)
 		} else {
