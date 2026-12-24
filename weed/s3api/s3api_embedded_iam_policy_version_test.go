@@ -62,6 +62,7 @@ func TestEmbeddedIamCreatePolicyVersionTakesWhatCreatePolicyTakes(t *testing.T) 
 func TestEmbeddedIamCreatePolicyVersionRefusesABrokenDocument(t *testing.T) {
 	documents := map[string]string{
 		"no statement":   `{"Version":"2012-10-17"}`,
+		"empty":          `{"Version":"2012-10-17","Statement":[]}`,
 		"unknown effect": `{"Version":"2012-10-17","Statement":[{"Effect":"Maybe","Action":["s3:Get*"],"Resource":["arn:aws:s3:::b/*"]}]}`,
 		"no action":      `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Resource":["arn:aws:s3:::b/*"]}]}`,
 	}
