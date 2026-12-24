@@ -61,7 +61,7 @@ func TestTableWritesLookUpEachEntryOnce(t *testing.T) {
 		{"CreateTable, absent namespace", "CreateTable", createTableRequest(t, "nons", "t2"),
 			map[string]int{bucket: 1, renameTestBucket + "/nons": 1}, true, 404},
 		{"RenameTable", "RenameTable", renameTToT2(t, ""),
-			map[string]int{bucket: 1, namespace: 4}, false, 0},
+			map[string]int{bucket: 1, namespace: 4, table: 4}, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fs, m := startRenameManager(t)

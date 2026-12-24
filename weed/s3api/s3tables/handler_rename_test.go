@@ -3,6 +3,8 @@ package s3tables
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"path"
 	"sync"
@@ -420,10 +422,9 @@ func TestRenameTableVersionTokenMismatch(t *testing.T) {
 	assertRenameRefused(t, m, fs)
 }
 
-// The token must be checked against the snapshot the claim asserts, not the
-// metadata read at the start of the rename. An UpdateTable landing between
-// the two moves the token on; checking the first read would accept the stale
-// token, and the claim would then succeed on the newer snapshot.
+// The token is checked on the snapshot that the claim asserts. An UpdateTable
+// landing between the two moves the token on, so the rename carrying the old
+// one must be refused.
 func TestRenameTableVersionTokenCheckedAgainstClaimedSnapshot(t *testing.T) {
 	fs, m := startRenameManager(t)
 	setRenameSourceVersionToken(t, fs, "tok-1")
@@ -440,8 +441,7 @@ func TestRenameTableVersionTokenCheckedAgainstClaimedSnapshot(t *testing.T) {
 }
 
 // Without a token the same race must still not publish the metadata read
-// before the update: the claim succeeds on the newer snapshot, so a rename
-// built from the first read would move the table back to v3 and drop the
+// before the update: that would move the table back to v3 and drop the
 // update's commit.
 func TestRenameTableRefusesSourceChangedBetweenReads(t *testing.T) {
 	fs, m := startRenameManager(t)
@@ -449,7 +449,7 @@ func TestRenameTableRefusesSourceChangedBetweenReads(t *testing.T) {
 
 	status, resp := renameDuringUpdate(t, fs, m, "")
 
-	assert.Equal(t, http.StatusConflict, status, "a rename built from a torn read must be refused: %+v", resp)
+	assert.Equal(t, http.StatusConflict, status, "a rename built from an outdated read must be refused: %+v", resp)
 	assert.Equal(t, ErrCodeConflict, resp.Type)
 	assertRenameRefused(t, m, fs)
 
@@ -459,17 +459,16 @@ func TestRenameTableRefusesSourceChangedBetweenReads(t *testing.T) {
 }
 
 // renameDuringUpdate renames t to t2 carrying token while an UpdateTable to
-// v4 lands between the rename's first read of the source and the lookup its
-// claim snapshots, and returns the rename's answer.
+// v4 lands between the rename's read of the source and its claim, and returns
+// the rename's answer.
 func renameDuringUpdate(t *testing.T, fs *s3tablestest.MemFiler, m *Manager, token string) (int, S3TablesError) {
 	t.Helper()
 	nsPath := GetNamespacePath(renameTestBucket, "ns")
 
-	// The rename's first lookup of the source reads its metadata; the second
-	// starts the reads that end in the lookupEntry the claim snapshots. The
-	// update lands on that second lookup. Its own lookups re-enter this hook,
-	// so it fires once under a mutex and a flag rather than a sync.Once,
-	// which would deadlock on the nested call.
+	// The rename's first lookup of the source reads the record; the second is
+	// its claim's. The update lands on that second lookup. Its own lookups
+	// re-enter this hook, so it fires once under a mutex and a flag rather than
+	// a sync.Once, which would deadlock on the nested call.
 	var (
 		mu           sync.Mutex
 		lookups      int
@@ -512,35 +511,49 @@ func renameDuringUpdate(t *testing.T, fs *s3tablestest.MemFiler, m *Manager, tok
 	return status, resp
 }
 
-func TestRenameReadsMatchSnapshot(t *testing.T) {
-	snapshot := map[string][]byte{
-		ExtendedKeyMetadata: []byte(`{"name":"t"}`),
-		ExtendedKeyPolicy:   []byte(`{"Version":"2012-10-17"}`),
-		ExtendedKeyTags:     []byte(`{"team":"a"}`),
-	}
-	reads := func(policy string) map[string][]byte {
-		return map[string][]byte{
-			ExtendedKeyMetadata:    snapshot[ExtendedKeyMetadata],
-			ExtendedKeyPolicy:      []byte(policy),
-			ExtendedKeyMaintenance: nil,
+// A write to any attribute of the source while the rename runs is never lost:
+// the rename either carries it to the new name or is refused.
+func TestRenameTableKeepsAttributeWrittenMeanwhile(t *testing.T) {
+	nsPath := GetNamespacePath(renameTestBucket, "ns")
+	const older, newer = `{"v":"1"}`, `{"v":"2"}`
+	for _, key := range []string{ExtendedKeyPolicy, ExtendedKeyTags, ExtendedKeyMaintenance, ExtendedKeyMaintenanceStatus} {
+		for _, before := range []string{"", older} {
+			for lookup := 1; lookup <= 7; lookup++ {
+				t.Run(fmt.Sprintf("%s/before=%q/lookup=%d", key, before, lookup), func(t *testing.T) {
+					fs, m := startRenameManager(t)
+					write := func(value string) {
+						extended := maps.Clone(fs.Get(nsPath, "t").Extended)
+						extended[key] = []byte(value)
+						fs.Put(nsPath, "t", extended)
+					}
+					if before != "" {
+						write(before)
+					}
+					lookups, want := 0, before
+					fs.OnLookup = func(dir, name string) {
+						if dir != nsPath || name != "t" {
+							return
+						}
+						// Once the rename holds its claim a writer is refused.
+						if lookups++; lookups == lookup && len(fs.Get(nsPath, "t").Extended[ExtendedKeyDeleting]) == 0 {
+							write(newer)
+							want = newer
+						}
+					}
+					status, resp := runHandler(t, m, fs.Client, "RenameTable", renameTToT2(t, ""))
+					fs.OnLookup = nil
+
+					name := "t2"
+					if status == http.StatusConflict {
+						assertRenameRefused(t, m, fs)
+						name = "t"
+					} else {
+						require.Equal(t, http.StatusOK, status, "%+v", resp)
+					}
+					assert.Equal(t, want, string(fs.Get(nsPath, name).Extended[key]), "rename answered %d", status)
+				})
+			}
 		}
-	}
-	cases := []struct {
-		name   string
-		policy string
-		tags   map[string]string
-		want   bool
-	}{
-		{"unchanged", `{"Version":"2012-10-17"}`, map[string]string{"team": "a"}, true},
-		{"policy changed", `{"Version":"2008-10-17"}`, map[string]string{"team": "a"}, false},
-		{"policy removed", "", map[string]string{"team": "a"}, false},
-		{"tag value changed", `{"Version":"2012-10-17"}`, map[string]string{"team": "b"}, false},
-		{"tags removed", `{"Version":"2012-10-17"}`, nil, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, renameReadsMatchSnapshot(snapshot, tc.tags, reads(tc.policy)))
-		})
 	}
 }
 
