@@ -3,6 +3,9 @@ package s3api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -10,6 +13,8 @@ import (
 	"github.com/seaweedfs/seaweedfs/weed/iam/policy"
 	"github.com/seaweedfs/seaweedfs/weed/iam/sts"
 	"github.com/seaweedfs/seaweedfs/weed/pb/iam_pb"
+	"github.com/seaweedfs/seaweedfs/weed/s3api/s3_constants"
+	"github.com/seaweedfs/seaweedfs/weed/s3api/s3err"
 	"github.com/stretchr/testify/require"
 )
 
@@ -220,4 +225,36 @@ func TestResync_UnparsablePolicyStopsGranting(t *testing.T) {
 	iam.resyncIAMManagerPolicies()
 
 	require.False(t, allows(), "an unparsable policy must not keep granting its old permissions")
+}
+
+// TestStoredPoliciesNextToUnusableOnes starts a gateway on stored policies of
+// which some, attached to nobody, cannot be used, and checks that a user's own
+// policies still decide. Neither of the user's policies names a Version, which
+// CreatePolicy accepts.
+func TestStoredPoliciesNextToUnusableOnes(t *testing.T) {
+	policies := []*iam_pb.Policy{
+		{Name: "allow", Content: `{"Version":"","Statement":[{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::backup/*"]}]}`},
+		{Name: "guard", Content: `{"Version":"","Statement":[{"Effect":"Deny","Action":["s3:DeleteObject"],"Resource":["arn:aws:s3:::backup/*"]}]}`},
+	}
+	for i := 0; i < 50; i++ {
+		policies = append(policies, &iam_pb.Policy{Name: fmt.Sprintf("unusable-%d", i), Content: `{"Version":"2012-10-17","Statement":[]}`})
+	}
+	iam := &IdentityAccessManagement{}
+	require.NoError(t, iam.loadS3ApiConfiguration(&iam_pb.S3ApiConfiguration{
+		Identities: []*iam_pb.Identity{{
+			Name:        "writer",
+			Credentials: []*iam_pb.Credential{{AccessKey: "writer-key", SecretKey: "writer-secret"}},
+			PolicyNames: []string{"allow", "guard"},
+		}},
+		Policies: policies,
+	}))
+	iam.SetIAMIntegration(NewS3IAMIntegration(newTestIAMManager(t), ""))
+	identity, _, found := iam.lookupByAccessKey("writer-key")
+	require.True(t, found)
+
+	may := func(method string, action Action) s3err.ErrorCode {
+		return iam.VerifyActionPermission(httptest.NewRequest(method, "http://s3.example.com/backup/file.txt", nil), identity, action, "backup", "file.txt")
+	}
+	require.Equal(t, s3err.ErrNone, may(http.MethodPut, s3_constants.ACTION_WRITE), "the allow policy applies")
+	require.Equal(t, s3err.ErrAccessDenied, may(http.MethodDelete, s3_constants.ACTION_WRITE), "the deny policy applies")
 }

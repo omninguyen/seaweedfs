@@ -625,18 +625,18 @@ func (m *IAMManager) SyncRuntimePolicies(ctx context.Context, policies []*iam_pb
 			continue
 		}
 
-		var document policy.PolicyDocument
-		if err := json.Unmarshal([]byte(runtimePolicy.Content), &document); err != nil {
+		document, err := parseRuntimePolicy(runtimePolicy.Content)
+		if err != nil {
 			// Drop just this one: aborting here would leave every other policy
 			// unsynced. Leaving it out of desiredPolicies also deletes it from
 			// the engine below, which is the point — a policy whose stored
-			// definition no longer parses must stop granting access rather than
-			// keep enforcing a document the operator can no longer see.
-			glog.Warningf("skipping unparsable runtime policy %q: %v", runtimePolicy.Name, err)
+			// definition is no longer usable must stop granting access rather
+			// than keep enforcing a document the operator can no longer see.
+			glog.Warningf("skipping invalid runtime policy %q: %v", runtimePolicy.Name, err)
 			continue
 		}
 
-		desiredPolicies[runtimePolicy.Name] = &document
+		desiredPolicies[runtimePolicy.Name] = document
 	}
 
 	m.runtimePolicyMu.Lock()
@@ -664,6 +664,23 @@ func (m *IAMManager) SyncRuntimePolicies(ctx context.Context, policies []*iam_pb
 	}
 
 	return nil
+}
+
+// parseRuntimePolicy reads a stored policy and checks that the engine takes it.
+// Version is optional in AWS and CreatePolicy stores a document without one, so
+// it counts as the older version of the policy language.
+func parseRuntimePolicy(content string) (*policy.PolicyDocument, error) {
+	var document policy.PolicyDocument
+	if err := json.Unmarshal([]byte(content), &document); err != nil {
+		return nil, err
+	}
+	if document.Version == "" {
+		document.Version = "2008-10-17"
+	}
+	if err := policy.ValidatePolicyDocument(&document); err != nil {
+		return nil, err
+	}
+	return &document, nil
 }
 
 // Initialize initializes the IAM manager with all components
