@@ -186,6 +186,16 @@ NAME_COLLISIONS = {
      'weed/s3api/s3tables/catalog_mutation.go', '.release()'),     # release := func
     ('weed/s3api/s3tables/rowchannel/mutate.go', '.mutateGroup()',
      'weed/s3api/s3notification/publisher.go', '.stop()'),         # stop := context.AfterFunc
+    # found at faa35fbc8c: decode := filer.ListedEntryDecoder(ctx) in the three
+    # SQL listings, and renderEach's parameter render
+    ('weed/filer/abstract_sql/abstract_sql_store.go', '.ListDirectoryPrefixedEntries()',
+     'weed/s3api/s3tables/rowingest/rowingest.go', '.decode()'),
+    ('weed/filer/abstract_sql/abstract_sql_store_list_path.go', 'readPathListBatch()',
+     'weed/s3api/s3tables/rowingest/rowingest.go', '.decode()'),
+    ('weed/filer/abstract_sql/abstract_sql_store_list_recursive.go', '.ListRecursivePrefixedEntries()',
+     'weed/s3api/s3tables/rowingest/rowingest.go', '.decode()'),
+    ('weed/s3api/s3notification/webhook.go', 'renderEach()',
+     'weed/s3api/iceberg/metadata_cache.go', '.render()'),
     # found at 0fcbbba85c by resolving every call edge with go/types; the last
     # one predates it
     ('weed/filer/filer.go', '.CreateEntry()',
