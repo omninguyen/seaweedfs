@@ -86,7 +86,8 @@ func NewWebDavServer(option *WebDavOption) (ws *WebDavServer, err error) {
 	}
 	// filer.path non "/" option means we are accessing filer's sub-folders
 	if option.FilerRootPath != "" {
-		fs = NewWrappedFs(fs, path.Clean(option.FilerRootPath))
+		option.FilerRootPath = path.Clean(option.FilerRootPath)
+		fs = NewWrappedFs(fs, option.FilerRootPath)
 	}
 
 	var handler http.Handler = listedEntriesHandler{
@@ -164,6 +165,21 @@ func (b putBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if err != nil && err != io.EOF {
 		b.outcome.bodyErr = err
+	}
+	return n, err
+}
+
+// sizedBody cuts short a body that does not end at the length it declared
+type sizedBody struct {
+	io.ReadCloser
+	left int64
+}
+
+func (b *sizedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.left -= int64(n)
+	if b.left < 0 || err == io.EOF && b.left > 0 {
+		return n, io.ErrUnexpectedEOF
 	}
 	return n, err
 }
@@ -442,6 +458,21 @@ func (h copyMoveGuardHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	// always answers 201, so OpenFile reports a replace on the request
 	// context and the writer rewrites the status it sends
 	if r.Method == "PUT" {
+		// partial PUT is not implemented, and storing the part as the file
+		// would lose the rest (RFC 9110 14.5). A range that is the whole
+		// file, as curl -C - sends, is an ordinary PUT
+		if cr := r.Header.Get("Content-Range"); cr != "" {
+			size := r.ContentLength
+			if size < 0 { // a chunked body has no length to compare with
+				_, total, _ := strings.Cut(cr, "/")
+				size, _ = strconv.ParseInt(total, 10, 64)
+				r.Body = &sizedBody{ReadCloser: r.Body, left: size}
+			}
+			if cr != fmt.Sprintf("bytes 0-%d/%d", size-1, size) {
+				http.Error(w, "partial PUT is not supported", http.StatusBadRequest)
+				return
+			}
+		}
 		outcome := &putOutcome{mtime: parseOCMtime(r.Header.Get("X-OC-Mtime"))}
 		w = &putOutcomeWriter{ResponseWriter: w, outcome: outcome}
 		r = r.WithContext(context.WithValue(r.Context(), putOutcomeKey{}, outcome))
@@ -1089,14 +1120,16 @@ func (fs *WebDavFileSystem) stat(ctx context.Context, fullFilePath string) (os.F
 	}
 
 	entry, _, _, err := filer_pb.GetEntry(ctx, fs, fullpath)
-	if err != nil {
-		if err == filer_pb.ErrNotFound {
-			return nil, os.ErrNotExist
-		}
+	if err != nil && err != filer_pb.ErrNotFound {
 		return nil, err
 	}
-	if entry == nil {
-		return nil, os.ErrNotExist
+	if err != nil || entry == nil {
+		if listedEntryKey(string(fullpath)) != fs.option.FilerRootPath {
+			return nil, os.ErrNotExist
+		}
+		// the folder served as the root need not exist yet: it reads as
+		// empty, and the filer creates it with the first entry stored in it
+		entry = &filer_pb.Entry{IsDirectory: true, Attributes: &filer_pb.FuseAttributes{FileMode: uint32(os.ModeDir | 0755)}}
 	}
 
 	return toFileInfo(fullpath, entry), nil
@@ -1271,7 +1304,7 @@ func (f *WebDavFile) Write(buf []byte) (int, error) {
 			byCreate := f.replacing || f.createdEntry && f.keptOver == nil
 			// checked after the manifest uploads, so a lock taken during
 			// them still refuses the commit
-			err := f.fs.checkWritable(ctx, f.name)
+			stored, err := f.fs.checkWritable(ctx, f.name)
 			if err == nil && byCreate {
 				// the create below would bring back a folder deleted meanwhile
 				err = f.fs.checkParentDir(ctx, dir)
@@ -1279,6 +1312,17 @@ func (f *WebDavFile) Write(buf []byte) (int, error) {
 			if err != nil {
 				f.fs.deleteChunks(append(f.saved, manifests...))
 				return err
+			}
+			// like open(2) on an existing file, a PUT keeps the mode and
+			// owner of the file it replaces, as they are now; a zero mode is
+			// an entry written without one. A COPY stores the file a copy to
+			// a new path would, as if webdav.Handler had deleted the old one
+			outcome, _ := f.requestContext().Value(putOutcomeKey{}).(*putOutcome)
+			if attr := stored.GetAttributes(); f.replacing && attr != nil && (outcome == nil || !outcome.copying) {
+				if mode := os.FileMode(attr.FileMode).Perm(); mode != 0 {
+					f.entry.Attributes.FileMode = uint32(mode)
+				}
+				f.entry.Attributes.Uid, f.entry.Attributes.Gid = attr.Uid, attr.Gid
 			}
 
 			flushErr := f.fs.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
@@ -1296,7 +1340,6 @@ func (f *WebDavFile) Write(buf []byte) (int, error) {
 					}
 					// as the create at open would have: the filer decides
 					// under its path lock whether this replaced a file
-					outcome, _ := f.requestContext().Value(putOutcomeKey{}).(*putOutcome)
 					request := &filer_pb.CreateEntryRequest{
 						Directory:  dir,
 						Entry:      f.entry,

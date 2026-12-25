@@ -249,6 +249,88 @@ func TestExtractPostPolicyFormValues(t *testing.T) {
 	}
 }
 
+// A part is a form field by its name, with or without a filename, as AWS reads
+// the form; only "file" is the upload.
+func TestExtractPostPolicyFormValuesWithFilenames(t *testing.T) {
+	extract := func(t *testing.T, write func(*multipart.Writer)) (io.ReadCloser, string, http.Header, error) {
+		var buf bytes.Buffer
+		writer := multipart.NewWriter(&buf)
+		write(writer)
+		require.NoError(t, writer.Close())
+		form, err := multipart.NewReader(&buf, writer.Boundary()).ReadForm(5 * 1024 * 1024)
+		require.NoError(t, err)
+		t.Cleanup(func() { form.RemoveAll() })
+		filePart, fileName, _, _, formValues, err := extractPostPolicyFormValues(form)
+		return filePart, fileName, formValues, err
+	}
+	withFilename := func(writer *multipart.Writer, name, value string) {
+		part, err := writer.CreateFormFile(name, name)
+		require.NoError(t, err)
+		_, err = io.WriteString(part, value)
+		require.NoError(t, err)
+	}
+	content := func(t *testing.T, filePart io.ReadCloser) string {
+		require.NotNil(t, filePart)
+		data, err := io.ReadAll(filePart)
+		require.NoError(t, err)
+		return string(data)
+	}
+
+	t.Run("fields with a filename", func(t *testing.T) {
+		filePart, fileName, formValues, err := extract(t, func(w *multipart.Writer) {
+			withFilename(w, "key", "a/b.txt")
+			withFilename(w, "x-amz-meta-color", "blue")
+			withFilename(w, "file", "payload")
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "a/b.txt", formValues.Get("Key"))
+		assert.Equal(t, "blue", formValues.Get("X-Amz-Meta-Color"))
+		assert.Empty(t, formValues["File"])
+		assert.Equal(t, "file", fileName)
+		assert.Equal(t, "payload", content(t, filePart))
+	})
+	t.Run("file sent without a filename", func(t *testing.T) {
+		filePart, _, formValues, err := extract(t, func(w *multipart.Writer) {
+			withFilename(w, "key", "a/b.txt")
+			require.NoError(t, w.WriteField("file", "payload"))
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "a/b.txt", formValues.Get("Key"))
+		assert.Equal(t, "payload", content(t, filePart))
+	})
+	t.Run("empty file without a filename", func(t *testing.T) {
+		filePart, _, _, err := extract(t, func(w *multipart.Writer) {
+			withFilename(w, "key", "a/b.txt")
+			require.NoError(t, w.WriteField("file", ""))
+		})
+		require.NoError(t, err)
+		assert.Empty(t, content(t, filePart))
+	})
+	t.Run("no file", func(t *testing.T) {
+		filePart, _, _, err := extract(t, func(w *multipart.Writer) {
+			withFilename(w, "key", "a/b.txt")
+		})
+		require.NoError(t, err)
+		assert.Nil(t, filePart)
+	})
+	t.Run("field too large", func(t *testing.T) {
+		_, _, _, err := extract(t, func(w *multipart.Writer) {
+			withFilename(w, "x-amz-meta-big", strings.Repeat("a", 1024*1024+1))
+			withFilename(w, "file", "payload")
+		})
+		assert.Error(t, err)
+	})
+	t.Run("too many large fields", func(t *testing.T) {
+		_, _, _, err := extract(t, func(w *multipart.Writer) {
+			for i := 0; i < 11; i++ {
+				withFilename(w, fmt.Sprintf("x-amz-meta-%d", i), strings.Repeat("a", 1024*1024))
+			}
+			withFilename(w, "file", "payload")
+		})
+		assert.Error(t, err)
+	})
+}
+
 // TestPostPolicyPathConstruction is an integration-style test that verifies
 // the complete path construction logic
 func TestPostPolicyPathConstruction(t *testing.T) {
@@ -784,6 +866,80 @@ func TestPostPolicyBucketHandler_RejectsControlCharsInHeaderFields(t *testing.T)
 
 			assert.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
 			assert.Contains(t, rec.Body.String(), "MalformedPOSTRequest")
+		})
+	}
+}
+
+func TestPostPolicyBucketHandlerTaggingField(t *testing.T) {
+	tagSet := func(tags ...string) string {
+		return "<Tagging><TagSet>" + strings.Join(tags, "") + "</TagSet></Tagging>"
+	}
+	tag := func(key, value string) string {
+		return "<Tag><Key>" + key + "</Key><Value>" + value + "</Value></Tag>"
+	}
+
+	for _, tc := range []struct {
+		name, tagging string
+		amzTagging    []string
+		status        int
+		code          string
+		stored        map[string]string
+	}{
+		{"stored", tagSet(tag("env", "prod"), tag("team", "a b+c")), nil, http.StatusNoContent, "",
+			map[string]string{"env": "prod", "team": "a b+c"}},
+		{"same x-amz-tagging", tagSet(tag("team", "a b+c"), tag("env", "prod")), []string{"env=prod&team=a+b%2Bc"}, http.StatusNoContent, "",
+			map[string]string{"env": "prod", "team": "a b+c"}},
+		{"different x-amz-tagging", tagSet(tag("env", "prod")), []string{"env=dev"}, http.StatusBadRequest, "InvalidRequest", nil},
+		{"empty x-amz-tagging", tagSet(tag("env", "prod")), []string{""}, http.StatusBadRequest, "InvalidRequest", nil},
+		{"both empty", tagSet(), []string{""}, http.StatusNoContent, "", map[string]string{}},
+		{"empty tagging, x-amz-tagging set", "", []string{"env=prod"}, http.StatusBadRequest, "InvalidRequest", nil},
+		{"empty tagging only", "", nil, http.StatusNoContent, "", map[string]string{}},
+		{"duplicate key", tagSet(tag("env", "a"), tag("env", "b")), nil, http.StatusBadRequest, "InvalidTag", nil},
+		{"empty key", tagSet(tag("", "a")), nil, http.StatusBadRequest, "InvalidTag", nil},
+		{"11 tags", tagSet(tag("0", ""), tag("1", ""), tag("2", ""), tag("3", ""), tag("4", ""), tag("5", ""),
+			tag("6", ""), tag("7", ""), tag("8", ""), tag("9", ""), tag("10", "")), nil, http.StatusBadRequest, "InvalidTag", nil},
+		{"key too long", tagSet(tag(strings.Repeat("k", 129), "")), nil, http.StatusBadRequest, "InvalidTag", nil},
+		{"value too long", tagSet(tag("k", strings.Repeat("v", 257))), nil, http.StatusBadRequest, "InvalidTag", nil},
+		{"not xml", "env=prod", nil, http.StatusBadRequest, "MalformedXML", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s3a, filer, _ := newHeaderTestServer(t, "")
+			var buf bytes.Buffer
+			writer := multipart.NewWriter(&buf)
+			require.NoError(t, writer.WriteField("key", "o"))
+			require.NoError(t, writer.WriteField("tagging", tc.tagging))
+			for _, value := range tc.amzTagging {
+				require.NoError(t, writer.WriteField("x-amz-tagging", value))
+			}
+			filePart, err := writer.CreateFormFile("file", "a.txt")
+			require.NoError(t, err)
+			_, err = filePart.Write([]byte("payload"))
+			require.NoError(t, err)
+			require.NoError(t, writer.Close())
+
+			req := httptest.NewRequest(http.MethodPost, "/b", &buf)
+			req.Header.Set("Content-Type", writer.FormDataContentType())
+			rec := httptest.NewRecorder()
+			s3a.PostPolicyBucketHandler(rec, mux.SetURLVars(req, map[string]string{"bucket": "b"}))
+
+			assert.Equal(t, tc.status, rec.Code, "body: %s", rec.Body.String())
+			assert.Contains(t, rec.Body.String(), tc.code)
+
+			filer.mu.Lock()
+			defer filer.mu.Unlock()
+			entry := filer.entries["/buckets/b/o"]
+			if tc.stored == nil {
+				assert.Nil(t, entry)
+				return
+			}
+			require.NotNil(t, entry)
+			stored := map[string]string{}
+			for key, value := range entry.Extended {
+				if tagKey, ok := strings.CutPrefix(key, s3_constants.AmzObjectTagging+"-"); ok {
+					stored[tagKey] = string(value)
+				}
+			}
+			assert.Equal(t, tc.stored, stored)
 		})
 	}
 }

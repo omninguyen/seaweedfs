@@ -35,11 +35,13 @@ var startsWithConds = map[string]bool{
 	"$content-type":            true,
 	"$content-disposition":     true,
 	"$content-encoding":        true,
+	"$content-language":        true,
 	"$expires":                 true,
 	"$key":                     true,
 	"$success_action_redirect": true,
 	"$redirect":                true,
 	"$success_action_status":   false,
+	"$tagging":                 true,
 	"$x-amz-algorithm":         false,
 	"$x-amz-credential":        false,
 	"$x-amz-date":              false,
@@ -114,28 +116,39 @@ type PostPolicyForm struct {
 func ParsePostPolicyForm(policy string) (ppf PostPolicyForm, e error) {
 	// Convert po into interfaces and
 	// perform strict type conversion using reflection.
-	var rawPolicy struct {
-		Expiration string        `json:"expiration"`
-		Conditions []interface{} `json:"conditions"`
-	}
-
-	err := json.Unmarshal([]byte(policy), &rawPolicy)
+	// A policy's element names are case-sensitive, unlike a struct's fields.
+	var elements map[string]json.RawMessage
+	err := json.Unmarshal([]byte(policy), &elements)
 	if err != nil {
 		return ppf, err
+	}
+	var expiration string
+	if err = json.Unmarshal(elements["expiration"], &expiration); err != nil {
+		return ppf, fmt.Errorf("Invalid Policy: expiration: %w", err)
+	}
+	var conditions []interface{}
+	if err = json.Unmarshal(elements["conditions"], &conditions); err != nil {
+		return ppf, fmt.Errorf("Invalid Policy: conditions: %w", err)
+	}
+	if conditions == nil { // null
+		return ppf, fmt.Errorf("Invalid Policy: Policy missing conditions")
 	}
 
 	parsedPolicy := PostPolicyForm{}
 
 	// Parse expiry time.
-	parsedPolicy.Expiration, err = time.Parse(time.RFC3339Nano, rawPolicy.Expiration)
+	parsedPolicy.Expiration, err = time.Parse(time.RFC3339Nano, expiration)
 	if err != nil {
 		return ppf, err
 	}
 
 	// Parse conditions.
-	for _, val := range rawPolicy.Conditions {
+	for _, val := range conditions {
 		switch condt := val.(type) {
 		case map[string]interface{}: // Handle key:value map types.
+			if len(condt) == 0 {
+				return parsedPolicy, fmt.Errorf("Invalid Policy: Empty condition")
+			}
 			for k, v := range condt {
 				if !isString(v) { // Pre-check value type.
 					// All values must be of type string.
@@ -196,8 +209,8 @@ func ParsePostPolicyForm(policy string) (ppf PostPolicyForm, e error) {
 					reflect.TypeOf(condt).String(), condt)
 			}
 		default:
-			return parsedPolicy, fmt.Errorf("Unknown field %s of type %s found in POST policy form",
-				condt, reflect.TypeOf(condt).String())
+			return parsedPolicy, fmt.Errorf("Unknown field %v of type %T found in POST policy form",
+				condt, condt)
 		}
 	}
 	return parsedPolicy, nil
@@ -252,7 +265,7 @@ func CheckPostPolicy(formValues http.Header, postPolicyForm PostPolicyForm) erro
 	policyXAmzKeys := make(map[string]bool)
 	var policyXAmzPrefixes []xAmzPrefixRule
 	for _, policy := range postPolicyForm.Conditions.Policies {
-		if policy.Key != "$acl" && !strings.HasPrefix(policy.Key, "$x-amz-") {
+		if policy.Key != "$acl" && policy.Key != "$tagging" && !strings.HasPrefix(policy.Key, "$x-amz-") {
 			continue
 		}
 		formCanonicalName := http.CanonicalHeaderKey(strings.TrimPrefix(policy.Key, "$"))
@@ -266,7 +279,7 @@ func CheckPostPolicy(formValues http.Header, postPolicyForm PostPolicyForm) erro
 		}
 		policyXAmzKeys[formCanonicalName] = true
 	}
-	// Reject any acl or X-Amz-* form field that has no matching policy
+	// Reject any acl, tagging or X-Amz-* form field that has no matching policy
 	// condition, except for the reserved auth/signing fields clients must always send.
 	// A field may be covered by an exact-key condition, by any number of
 	// prefix-stem rules, or both. Check every applicable rule: AWS requires
@@ -276,7 +289,7 @@ func CheckPostPolicy(formValues http.Header, postPolicyForm PostPolicyForm) erro
 	// Prefix-stem conditions are then skipped in the main loop below because
 	// no single form field corresponds to the prefix itself.
 	for key := range formValues {
-		if key != "Acl" && !strings.HasPrefix(key, "X-Amz-") {
+		if key != "Acl" && key != "Tagging" && !strings.HasPrefix(key, "X-Amz-") {
 			continue
 		}
 		if postPolicyAuthFields[key] {

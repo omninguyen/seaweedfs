@@ -1034,17 +1034,68 @@ struct ReplicaJwt {
     file_id: String,
 }
 
-/// `query` without its `jwt` fields, which replicas read before the
-/// Authorization header (Go's `GetJwt` decodes the name first).
-fn without_query_jwt(query: &str) -> String {
+/// `query` without its `removed` fields. Go decodes a name before it compares.
+fn without_query_field(query: &str, removed: &str) -> String {
     query
         .split('&')
         .filter(|field| {
             !serde_urlencoded::from_str::<Vec<(String, String)>>(field)
-                .is_ok_and(|decoded| decoded.iter().any(|(name, _)| name == "jwt"))
+                .is_ok_and(|decoded| decoded.iter().any(|(name, _)| name == removed))
         })
         .collect::<Vec<_>>()
         .join("&")
+}
+
+/// Go's url.Values.Get: the first `name` field, decoded. Go's ParseQuery skips
+/// a field holding a ';' or a bad % escape.
+fn first_query_value(query: &str, name: &str) -> Option<String> {
+    query
+        .split('&')
+        .filter(|field| {
+            !field.contains(';')
+                && field.split('%').skip(1).all(|escape| {
+                    escape
+                        .as_bytes()
+                        .get(..2)
+                        .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+                })
+        })
+        .filter_map(|field| serde_urlencoded::from_str::<Vec<(String, String)>>(field).ok())
+        .flatten()
+        .find_map(|(key, value)| (key == name).then_some(value))
+}
+
+/// The headers and query of a delete forward, as Go's `ReplicatedDelete` sends
+/// them: the JWT the delete was authorized with is the bearer, also when the
+/// client sent it in the query or the `AT` cookie, and replaces the query's.
+fn delete_forward(headers: &HeaderMap, query: &str, jwt: Option<&str>) -> (HeaderMap, String) {
+    let mut forward = headers.clone();
+    forward.remove(header::AUTHORIZATION);
+    let Some(value) =
+        jwt.and_then(|jwt| header::HeaderValue::from_str(&format!("Bearer {jwt}")).ok())
+    else {
+        return (forward, query.to_string());
+    };
+    forward.insert(header::AUTHORIZATION, value);
+    (forward, without_query_field(query, "jwt"))
+}
+
+/// Go's `ReplicatedDelete` sends a client's JWT to the replicas only over
+/// verified HTTPS, and this client verifies every HTTPS peer.
+fn delete_authorization_refusal(
+    state: &VolumeServerState,
+    headers: &HeaderMap,
+    replicas: &[VolumeLocation],
+) -> Option<String> {
+    let replica = replicas.first()?;
+    (headers.contains_key(header::AUTHORIZATION) && state.outgoing_http_scheme != "https").then(
+        || {
+            format!(
+                "refusing to forward delete authorization to {} without HTTPS",
+                replica.url
+            )
+        },
+    )
 }
 
 /// Why a replicated request failed: the peers' errors, and whether a peer
@@ -1165,6 +1216,14 @@ async fn do_replicated_request(
     let probes = &probes;
     if remote_locations.is_empty() {
         return Ok(());
+    }
+    if allow_delete
+        && let Some(message) = delete_authorization_refusal(state, headers, &remote_locations)
+    {
+        return Err(ReplicationError {
+            message,
+            overloaded: false,
+        });
     }
 
     let new_query = override_query_fields(query, &[("type", "replicate".to_string())], &["src"])?;
@@ -1293,8 +1352,6 @@ struct ProxyRequestInfo {
     original_headers: HeaderMap,
     original_query: String,
     path: String,
-    vid_str: String,
-    fid_str: String,
 }
 
 fn build_proxy_request_info(
@@ -1303,17 +1360,13 @@ fn build_proxy_request_info(
     query_string: &str,
     method: &Method,
 ) -> Option<ProxyRequestInfo> {
-    // Go redirects to "vid,fid" built from parseURLPath, so the extension must
-    // already be off the fid here (volume_server_handlers_read.go:128-137).
-    let parsed = parse_needle_path(path)?;
+    parse_needle_path(path)?;
 
     Some(ProxyRequestInfo {
         method: method.clone(),
         original_headers: headers.clone(),
         original_query: query_string.to_string(),
         path: path.to_string(),
-        vid_str: parsed.vid.to_string(),
-        fid_str: parsed.fid.to_string(),
     })
 }
 
@@ -1401,30 +1454,33 @@ fn hop_by_hop_names(headers: &HeaderMap, extra: &[&str]) -> std::collections::Ha
     names
 }
 
+/// The client's query marked proxied=true. Go's query.Set replaces any proxied
+/// params the client sent, so a stale proxied=false cannot outrank the marker
+/// this hop adds.
+fn proxied_query(original_query: &str) -> String {
+    let mut query = without_query_field(original_query, "proxied");
+    if !query.is_empty() {
+        query.push('&');
+    }
+    query + "proxied=true"
+}
+
 /// Proxy the request to the target volume server.
 async fn proxy_request(
     state: &VolumeServerState,
     info: &ProxyRequestInfo,
     target: &VolumeLocation,
 ) -> Response {
-    // Build target URL, adding proxied=true query param. Go's query.Set
-    // replaces any proxied params the client sent, so a stale proxied=false
-    // cannot outrank the marker this hop adds.
     let path = info.path.trim_start_matches('/');
     // Defensively strip a `.grpcPort` suffix in case target.url carries it.
     let target_http = to_http_address(&target.url);
 
-    let forwarded_query = info
-        .original_query
-        .split('&')
-        .filter(|kv| kv.split('=').next() != Some("proxied"))
-        .collect::<Vec<_>>()
-        .join("&");
-    let raw_target = if forwarded_query.is_empty() {
-        format!("{}/{}?proxied=true", target_http, path)
-    } else {
-        format!("{}/{}?{}&proxied=true", target_http, path, forwarded_query)
-    };
+    let raw_target = format!(
+        "{}/{}?{}",
+        target_http,
+        path,
+        proxied_query(&info.original_query)
+    );
     let target_url = match normalize_outgoing_http_url(&state.outgoing_http_scheme, &raw_target) {
         Ok(url) => url,
         Err(e) => {
@@ -1485,26 +1541,14 @@ async fn proxy_request(
 
 /// Return a redirect response to the target volume server.
 fn redirect_request(info: &ProxyRequestInfo, target: &VolumeLocation, scheme: &str) -> Response {
-    // Build query string: preserve collection, add proxied=true, drop readDeleted (Go parity)
-    let mut query_params = Vec::new();
-    if !info.original_query.is_empty() {
-        for param in info.original_query.split('&') {
-            if let Some((key, value)) = param.split_once('=')
-                && key == "collection"
-            {
-                query_params.push(format!("collection={}", value));
-            }
-            // Intentionally drop readDeleted and other params (Go parity)
-        }
-    }
-    query_params.push("proxied=true".to_string());
-    let query = query_params.join("&");
-
     // Defensively strip a `.grpcPort` suffix in case target.url carries it.
     let target_http = to_http_address(&target.url);
+    // The client keeps its path and query, jwt and resizing included.
     let raw_target = format!(
-        "{}/{},{}?{}",
-        target_http, info.vid_str, info.fid_str, query
+        "{}/{}?{}",
+        target_http,
+        info.path.trim_start_matches('/'),
+        proxied_query(&info.original_query)
     );
     let location = match normalize_outgoing_http_url(scheme, &raw_target) {
         Ok(url) => url,
@@ -1932,7 +1976,6 @@ async fn proxy_missing_volume(
         return StatusCode::NOT_FOUND.into_response();
     }
 
-    // For redirect, fid must be stripped of extension (Go parity: parseURLPath returns raw fid).
     let info = match build_proxy_request_info(path, request_headers, &query_string, method) {
         Some(info) => info,
         None => return StatusCode::NOT_FOUND.into_response(),
@@ -4676,7 +4719,8 @@ async fn store_upload(
         let state_clone = state.clone();
         let path_clone = path.clone();
         let query_clone = match replica_jwt {
-            Some(_) => without_query_jwt(&query),
+            // Replicas read a query jwt before the Authorization header.
+            Some(_) => without_query_field(&query, "jwt"),
             None => query.clone(),
         };
         let mut overrides = vec![("ts", n.last_modified.to_string())];
@@ -5214,6 +5258,39 @@ pub async fn delete_handler(
     };
     let is_replicate = del_field("type") == Some("replicate");
     let fsync = del_field("fsync") == Some("true");
+    let (replica_headers, replica_query) = delete_forward(&headers, &del_query, token.as_deref());
+    let replication_failed = |e: String| {
+        tracing::error!("replicated delete failed: {}", e);
+        json_error_with_query(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("replication failed: {}", e),
+            Some(&del_query),
+        )
+    };
+    let replicated = {
+        let store = state.store.read().unwrap();
+        store
+            .find_volume(vid)
+            .is_some_and(|(_, v)| v.super_block().replica_placement.get_copy_count() > 1)
+    };
+    // Looked up before the delete cancels or deletes anything, as Go's
+    // DeleteHandler does, so a failed lookup or a refused forward leaves every
+    // copy as it was.
+    let replicas = if !is_replicate && replicated {
+        let locations = match replica_locations(&state, vid.0, true).await {
+            Ok(locations) => locations,
+            Err(e) => return replication_failed(e),
+        };
+        if let Some(e) = delete_authorization_refusal(&state, &replica_headers, &locations) {
+            return replication_failed(e);
+        }
+        Some(AdmittedReplicas {
+            locations,
+            probes: Vec::new(),
+        })
+    } else {
+        None
+    };
     {
         let vol = {
             let store = state.store.read().unwrap();
@@ -5252,27 +5329,21 @@ pub async fn delete_handler(
                 }
                 // a retry of a delete whose replica fan-out failed finds nothing
                 // here, but the other replicas may still hold the needle
-                if !is_replicate
-                    && replicated
+                if replicas.is_some()
                     && let Err(e) = do_replicated_request(
                         &state,
                         vid.0,
                         Method::DELETE,
                         &path,
-                        &del_query,
-                        &headers,
+                        &replica_query,
+                        &replica_headers,
                         None,
                         None,
-                        None,
+                        replicas,
                     )
                     .await
                 {
-                    tracing::error!("replicated delete failed: {}", e);
-                    return json_error_with_query(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("replication failed: {}", e),
-                        Some(&del_query),
-                    );
+                    return replication_failed(e.to_string());
                 }
                 let result = DeleteResult { size: 0 };
                 return json_response_with_params(
@@ -5299,6 +5370,32 @@ pub async fn delete_handler(
     let delete_size_override = match delete_manifest_chunks(&state, &n, &del_query).await {
         Ok(manifest_size) => manifest_size,
         Err(response) => return response,
+    };
+    // Deleting the chunks takes a while: a replica published meanwhile gets
+    // the delete too. When the replicas cannot be looked up again, or the JWT
+    // may not reach them, the delete fails after the rest, so a retry asks them.
+    let mut unreached = None;
+    let replicas = match replicas {
+        Some(found) if delete_size_override.is_some() => Some(
+            match replica_locations(&state, vid.0, true)
+                .await
+                .and_then(|locations| {
+                    match delete_authorization_refusal(&state, &replica_headers, &locations) {
+                        Some(e) => Err(e),
+                        None => Ok(locations),
+                    }
+                }) {
+                Ok(locations) => AdmittedReplicas {
+                    locations,
+                    probes: Vec::new(),
+                },
+                Err(e) => {
+                    unreached = Some(e);
+                    found
+                }
+            },
+        ),
+        replicas => replicas,
     };
 
     let delete_result = {
@@ -5328,34 +5425,27 @@ pub async fn delete_handler(
         }
     };
 
-    if !is_replicate && delete_result.is_ok() {
-        let needs_replication = {
-            let store = state.store.read().unwrap();
-            store
-                .find_volume(vid)
-                .is_some_and(|(_, v)| v.super_block().replica_placement.get_copy_count() > 1)
-        };
-        if needs_replication
-            && let Err(e) = do_replicated_request(
-                &state,
-                vid.0,
-                Method::DELETE,
-                &path,
-                &del_query,
-                &headers,
-                None,
-                None,
-                None,
-            )
-            .await
-        {
-            tracing::error!("replicated delete failed: {}", e);
-            return json_error_with_query(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("replication failed: {}", e),
-                Some(&del_query),
-            );
-        }
+    if delete_result.is_ok()
+        && replicas.is_some()
+        && let Err(e) = do_replicated_request(
+            &state,
+            vid.0,
+            Method::DELETE,
+            &path,
+            &replica_query,
+            &replica_headers,
+            None,
+            None,
+            replicas,
+        )
+        .await
+    {
+        return replication_failed(e.to_string());
+    }
+    if delete_result.is_ok()
+        && let Some(e) = unreached
+    {
+        return replication_failed(e);
     }
 
     match delete_result {
@@ -6392,15 +6482,13 @@ fn json_result_with_query<T: Serialize>(status: StatusCode, body: &T, query: &st
 /// Extract JWT token from query param, Authorization header, or Cookie.
 /// Query param takes precedence over header, header over cookie.
 fn extract_jwt(headers: &HeaderMap, uri: &axum::http::Uri) -> Option<String> {
-    // 1. Check ?jwt= query parameter
-    if let Some(query) = uri.query() {
-        for pair in query.split('&') {
-            if let Some(value) = pair.strip_prefix("jwt=")
-                && !value.is_empty()
-            {
-                return Some(value.to_string());
-            }
-        }
+    // 1. Go's r.URL.Query().Get("jwt"); an empty value falls through
+    if let Some(value) = uri
+        .query()
+        .and_then(|query| first_query_value(query, "jwt"))
+        .filter(|value| !value.is_empty())
+    {
+        return Some(value);
     }
 
     // 2. Check Authorization: Bearer <token> (case-insensitive prefix)
@@ -6972,7 +7060,7 @@ pub(crate) mod tests {
         assert_eq!(claims.fid.as_deref(), Some("1,01ab"));
         assert!(claims.exp.is_some());
         assert_eq!(
-            without_query_jwt("jwt=stale&%6Awt=x&ts=1&xjwt=y"),
+            without_query_field("jwt=stale&%6Awt=x&ts=1&xjwt=y", "jwt"),
             "ts=1&xjwt=y"
         );
     }
@@ -7421,6 +7509,13 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn test_extract_jwt_decodes_the_query_value() {
+        let headers = HeaderMap::new();
+        let uri: axum::http::Uri = "/test?ts=1&jwt=a%2Eb.c&jwt=other".parse().unwrap();
+        assert_eq!(extract_jwt(&headers, &uri), Some("a.b.c".to_string()));
+    }
+
+    #[test]
     fn test_extract_jwt_query_over_header() {
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -7429,6 +7524,22 @@ pub(crate) mod tests {
         );
         let uri: axum::http::Uri = "/test?jwt=query_token".parse().unwrap();
         assert_eq!(extract_jwt(&headers, &uri), Some("query_token".to_string()));
+        // a redirect keeps the client's query, and Go's holder decodes names
+        // and takes the first jwt value
+        for (query, want) in [
+            ("%6Awt=stale", "stale"),
+            ("jwt=first&jwt=second", "first"),
+            ("jwt=&jwt=second", "header_token"),
+            ("%6Awt=bad;field&jwt=second", "second"),
+            ("jwt=bad%zz&jwt=second", "second"),
+        ] {
+            let uri: axum::http::Uri = format!("/test?{query}").parse().unwrap();
+            assert_eq!(
+                extract_jwt(&headers, &uri).as_deref(),
+                Some(want),
+                "{query}"
+            );
+        }
     }
 
     #[test]
@@ -7710,8 +7821,6 @@ pub(crate) mod tests {
             original_headers: HeaderMap::new(),
             original_query: "collection=photos&readDeleted=true".to_string(),
             path: "/3,01637037d6".to_string(),
-            vid_str: "3".to_string(),
-            fid_str: "01637037d6".to_string(),
         };
         let target = VolumeLocation {
             url: "volume.internal:8080".to_string(),
@@ -7725,7 +7834,7 @@ pub(crate) mod tests {
         assert_eq!(response.status(), StatusCode::MOVED_PERMANENTLY);
         assert_eq!(
             response.headers().get(header::LOCATION).unwrap(),
-            "https://volume.internal:8080/3,01637037d6?collection=photos&proxied=true"
+            "https://volume.internal:8080/3,01637037d6?collection=photos&readDeleted=true&proxied=true"
         );
     }
 
@@ -7739,8 +7848,6 @@ pub(crate) mod tests {
             original_headers: HeaderMap::new(),
             original_query: String::new(),
             path: "/3,01637037d6".to_string(),
-            vid_str: "3".to_string(),
-            fid_str: "01637037d6".to_string(),
         };
         let target = VolumeLocation {
             url: "volume.internal:8080.18080".to_string(),
@@ -7758,20 +7865,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// Go redirects to `vid,fid` with the extension already stripped: its
-    /// `parseURLPath` case 2 splits `.jpg` off the fid and
-    /// `proxyReqToTargetServer` formats `"%s/%s,%s"` from what is left
-    /// (common.go:224-233, volume_server_handlers_read.go:128-137). Built from
-    /// the real `build_proxy_request_info` so the parse and the Location header
-    /// are covered together.
+    /// Go's TestRedirectKeepsPathAndQuery: the redirect asks the holder for
+    /// what the client asked, proxied=true stopping a second hop.
     #[test]
-    fn test_redirect_location_drops_extension_for_slash_form() {
-        let info =
-            build_proxy_request_info("/3/01637037d6.jpg", &HeaderMap::new(), "", &Method::GET)
-                .expect("parses");
-        assert_eq!(info.vid_str, "3");
-        assert_eq!(info.fid_str, "01637037d6");
-
+    fn test_redirect_location_keeps_path_and_query() {
         let target = VolumeLocation {
             url: "volume.internal:8080".to_string(),
             public_url: "volume.public:8080".to_string(),
@@ -7779,12 +7876,32 @@ pub(crate) mod tests {
             read_only: false,
             read_only_can_delete: false,
         };
-        let response = redirect_request(&info, &target, "http");
-        assert_eq!(response.status(), StatusCode::MOVED_PERMANENTLY);
-        assert_eq!(
-            response.headers().get(header::LOCATION).unwrap(),
-            "http://volume.internal:8080/3,01637037d6?proxied=true"
-        );
+        for (path, query, location) in [
+            (
+                "/3,01637037d6.jpg",
+                "jwt=a.b.c&width=50&proxied=false",
+                "/3,01637037d6.jpg?jwt=a.b.c&width=50&proxied=true",
+            ),
+            (
+                "/3/01637037d6/my%20photo.jpg",
+                "dl=true",
+                "/3/01637037d6/my%20photo.jpg?dl=true&proxied=true",
+            ),
+            (
+                "/3,01637037d6",
+                "%70roxied=false&w%69dth=50",
+                "/3,01637037d6?w%69dth=50&proxied=true",
+            ),
+        ] {
+            let info = build_proxy_request_info(path, &HeaderMap::new(), query, &Method::GET)
+                .expect("parses");
+            let response = redirect_request(&info, &target, "http");
+            assert_eq!(response.status(), StatusCode::MOVED_PERMANENTLY);
+            assert_eq!(
+                response.headers().get(header::LOCATION).unwrap(),
+                &format!("http://volume.internal:8080{location}")
+            );
+        }
     }
 
     type LookupAnswer =
@@ -7870,6 +7987,50 @@ pub(crate) mod tests {
     }
 
     /// A master that places every volume on this server and `peer`.
+    /// Serves `app` over TLS, and returns its address and a client that
+    /// accepts the test certificate.
+    async fn spawn_https(app: axum::Router) -> (std::net::SocketAddr, reqwest::Client) {
+        use crate::server::grpc_client::tests::{TEST_CERT_PEM, TEST_KEY_PEM};
+        struct TlsListener(tokio::net::TcpListener, tokio_rustls::TlsAcceptor);
+        impl axum::serve::Listener for TlsListener {
+            type Io = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
+            type Addr = std::net::SocketAddr;
+            async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+                loop {
+                    if let Ok((tcp, addr)) = self.0.accept().await
+                        && let Ok(tls) = self.1.accept(tcp).await
+                    {
+                        return (tls, addr);
+                    }
+                }
+            }
+            fn local_addr(&self) -> std::io::Result<Self::Addr> {
+                self.0.local_addr()
+            }
+        }
+        crate::security::tls::install_default_crypto_provider();
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                rustls_pemfile::certs(&mut TEST_CERT_PEM.as_bytes())
+                    .map(Result::unwrap)
+                    .collect(),
+                rustls_pemfile::private_key(&mut TEST_KEY_PEM.as_bytes())
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let tls = TlsListener(listener, tokio_rustls::TlsAcceptor::from(Arc::new(config)));
+        tokio::spawn(async move { axum::serve(tls, app).await.unwrap() });
+        let client = reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .build()
+            .unwrap();
+        (addr, client)
+    }
+
     async fn spawn_replica_master(peer: std::net::SocketAddr) -> String {
         spawn_lookup_master(move |vid| {
             let location = |url: String| master_pb::Location {
@@ -8031,8 +8192,6 @@ pub(crate) mod tests {
             original_headers: HeaderMap::new(),
             original_query: String::new(),
             path: "/3,01637037d6".to_string(),
-            vid_str: "3".to_string(),
-            fid_str: "01637037d6".to_string(),
         };
         let target = VolumeLocation {
             url: addr.to_string(),
@@ -8109,8 +8268,6 @@ pub(crate) mod tests {
                 original_headers: HeaderMap::new(),
                 original_query: String::new(),
                 path: "/3,01637037d6".to_string(),
-                vid_str: "3".to_string(),
-                fid_str: "01637037d6".to_string(),
             };
             let response = proxy_request(&state, &info, &target).await;
             assert_eq!(response.status(), StatusCode::OK);
@@ -8164,8 +8321,6 @@ pub(crate) mod tests {
             original_headers: HeaderMap::new(),
             original_query: "proxied=false&collection=photos&proxied".to_string(),
             path: "/3,01637037d6".to_string(),
-            vid_str: "3".to_string(),
-            fid_str: "01637037d6".to_string(),
         };
         let response = proxy_request(&state, &info, &target).await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -8264,8 +8419,6 @@ pub(crate) mod tests {
             original_headers,
             original_query: String::new(),
             path: "/3,01637037d6".to_string(),
-            vid_str: "3".to_string(),
-            fid_str: "01637037d6".to_string(),
         };
         let response = proxy_request(&streaming_test_state(), &info, &target).await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -13608,19 +13761,20 @@ pub(crate) mod tests {
                 async move { next.run(request).await }
             },
         ));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let peer_addr = listener.local_addr().unwrap();
-        let peer_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (peer_addr, client) = spawn_https(app).await;
+        let s = Arc::get_mut(&mut state).unwrap();
+        s.http_client = client;
+        s.outgoing_http_scheme = "https".to_string();
         *state.current_master_url.write().await = spawn_replica_master(peer_addr).await;
         let id = 0x6e7a_0c05u64;
         let fid = format!("1,{id:x}{TEST_COOKIE:08x}");
         let token = gen_jwt(&key, 60, &fid).unwrap();
-        let query =
-            "%6Awt=expired&tag=a%2Fb+%2B&tag=x%20y&bare&ts=1700000000&%74ype=client&type=old";
-        let expected_query =
-            "%6Awt=expired&tag=a%2Fb+%2B&tag=x%20y&bare&ts=1700000000&type=replicate";
-        // A write forward carries a fresh JWT, so it drops the query token.
-        let expected_write_query = "tag=a%2Fb+%2B&tag=x%20y&bare&ts=1700000000&type=replicate";
+        // Go reads the encoded query jwt before the stale bearer.
+        let query = format!(
+            "%6Awt={token}&tag=a%2Fb+%2B&tag=x%20y&bare&ts=1700000000&%74ype=client&type=old"
+        );
+        // Forwards carry their JWT as the bearer, so they drop the query token.
+        let expected_query = "tag=a%2Fb+%2B&tag=x%20y&bare&ts=1700000000&type=replicate";
         let payload = b"authenticated replica bytes";
         for method in [Method::POST, Method::DELETE] {
             let response = tokio::time::timeout(
@@ -13629,7 +13783,7 @@ pub(crate) mod tests {
                     Request::builder()
                         .method(method.clone())
                         .uri(format!("/{fid}?{query}"))
-                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .header(header::AUTHORIZATION, "Bearer stale")
                         .body(Body::from(if method == Method::POST {
                             payload.as_slice()
                         } else {
@@ -13664,11 +13818,234 @@ pub(crate) mod tests {
                 }
             }
         }
-        assert_eq!(
-            *queries.lock().unwrap(),
-            [expected_write_query, expected_query]
-        );
-        peer_server.abort();
+        assert_eq!(*queries.lock().unwrap(), [expected_query, expected_query]);
+    }
+
+    /// A query jwt this server did not read stays in the forward rather than
+    /// being dropped without a bearer to replace it.
+    #[test]
+    fn test_delete_forward_replaces_only_a_found_jwt() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, "Basic dTpw".parse().unwrap());
+        let (forward, query) = delete_forward(&headers, "%6Awt=t&ts=1", None);
+        assert!(forward.get(header::AUTHORIZATION).is_none());
+        assert_eq!(query, "%6Awt=t&ts=1");
+        let (forward, query) = delete_forward(&headers, "%6Awt=t&ts=1", Some("t"));
+        assert_eq!(forward[header::AUTHORIZATION], "Bearer t");
+        assert_eq!(query, "ts=1");
+    }
+
+    /// A delete authorized by the AT cookie alone forwards that JWT as the
+    /// bearer, so a replica that checks it drops its copy too. Without HTTPS
+    /// the delete is refused before either copy goes, as Go refuses it, and
+    /// before a manifest's chunks are touched.
+    #[tokio::test]
+    async fn http_replicated_delete_forwards_a_cookie_jwt() {
+        use crate::security::{SigningKey, gen_jwt};
+        use crate::storage::super_block::ReplicaPlacement;
+        use tower::ServiceExt;
+
+        let key = SigningKey(b"replication-secret".to_vec());
+        let id = 0x6e7a_0c06u64;
+        let holds = |state: &VolumeServerState| {
+            let volume = state
+                .store
+                .read()
+                .unwrap()
+                .find_volume(VolumeId(1))
+                .unwrap()
+                .1;
+            let mut n = Needle {
+                id: NeedleId(id),
+                cookie: Cookie(TEST_COOKIE),
+                ..Needle::default()
+            };
+            volume.read_needle(&mut n).is_ok()
+        };
+        for https in [true, false] {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let mut state = volume_test_state(&tmp);
+            let peer_tmp = tempfile::TempDir::new().unwrap();
+            let peer = volume_test_state(&peer_tmp);
+            let path = put_test_needle(&state, id, b"x");
+            put_test_needle(&peer, id, b"x");
+            state
+                .store
+                .read()
+                .unwrap()
+                .find_volume(VolumeId(1))
+                .unwrap()
+                .1
+                .set_replica_placement(ReplicaPlacement::from_string("001").unwrap())
+                .unwrap();
+            state.guard.write().unwrap().signing_key = key.clone();
+            peer.guard.write().unwrap().signing_key = key.clone();
+
+            let app = super::super::volume_server::build_admin_router(peer.clone());
+            let s = Arc::get_mut(&mut state).unwrap();
+            s.self_url = "127.0.0.1:8080".to_string();
+            let peer_addr = if https {
+                let (addr, client) = spawn_https(app).await;
+                s.http_client = client;
+                s.outgoing_http_scheme = "https".to_string();
+                addr
+            } else {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                addr
+            };
+            *state.current_master_url.write().await = spawn_replica_master(peer_addr).await;
+            let delete = |path: String| {
+                let token = gen_jwt(&key, 60, &path[1..]).unwrap();
+                let app = super::super::volume_server::build_admin_router(state.clone());
+                async move {
+                    let response = app
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::DELETE)
+                                .uri(&path)
+                                .header(header::COOKIE, format!("AT={token}"))
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    let status = response.status();
+                    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                        .await
+                        .unwrap();
+                    (status, String::from_utf8_lossy(&body).into_owned())
+                }
+            };
+            let (status, body) = delete(path).await;
+            if https {
+                assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+                assert!(!holds(&state) && !holds(&peer));
+            } else {
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+                assert!(body.contains("without HTTPS"), "{body}");
+                assert!(holds(&state) && holds(&peer));
+                let (status, body) = delete(put_manifest(&state, id + 1, "not-json")).await;
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+                assert!(body.contains("without HTTPS"), "{body}");
+            }
+        }
+    }
+
+    /// A replica published while a manifest's chunks are deleted gets the
+    /// delete too. When the replicas cannot be looked up again, or the
+    /// delete's JWT may not reach the new one without HTTPS, the delete fails
+    /// once the copies found first have it.
+    #[tokio::test]
+    async fn http_delete_asks_a_replica_published_during_the_chunk_deletes() {
+        use crate::storage::super_block::ReplicaPlacement;
+        use tower::ServiceExt;
+
+        let id = 0x6e7a_0c07u64;
+        let manifest = r#"{"size":5}"#;
+        let holds = |state: &VolumeServerState| {
+            let volume = state
+                .store
+                .read()
+                .unwrap()
+                .find_volume(VolumeId(1))
+                .unwrap()
+                .1;
+            let mut n = Needle {
+                id: NeedleId(id),
+                cookie: Cookie(TEST_COOKIE),
+                ..Needle::default()
+            };
+            volume.read_needle(&mut n).is_ok()
+        };
+        // 0 is this server; a second lookup of None fails
+        let cases: [(Option<&str>, &[usize], Option<&[usize]>, [bool; 2], &str); 3] = [
+            (None, &[0, 1], Some(&[0, 1, 2]), [false, false], ""),
+            // degraded to this copy, so at first there is no one to send the
+            // JWT to
+            (
+                Some("token"),
+                &[0],
+                Some(&[0, 2]),
+                [true, true],
+                "without HTTPS",
+            ),
+            (None, &[0, 1], None, [false, true], "lookup volume failed"),
+        ];
+        for (jwt, before, after, peers_hold, err) in cases {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let mut state = volume_test_state(&tmp);
+            Arc::get_mut(&mut state).unwrap().self_url = "127.0.0.1:8080".to_string();
+            let path = put_manifest(&state, id, manifest);
+            state
+                .store
+                .read()
+                .unwrap()
+                .find_volume(VolumeId(1))
+                .unwrap()
+                .1
+                .set_replica_placement(ReplicaPlacement::from_string("001").unwrap())
+                .unwrap();
+            let mut urls = vec!["127.0.0.1:8080".to_string()];
+            let mut peers = Vec::new();
+            for _ in 0..2 {
+                let peer_tmp = tempfile::TempDir::new().unwrap();
+                let peer = volume_test_state(&peer_tmp);
+                put_manifest(&peer, id, manifest);
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                urls.push(listener.local_addr().unwrap().to_string());
+                let app = super::super::volume_server::build_admin_router(peer.clone());
+                tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                peers.push((peer_tmp, peer));
+            }
+            let pick = move |indexes: &[usize]| -> Vec<master_pb::Location> {
+                indexes
+                    .iter()
+                    .map(|&i| master_pb::Location {
+                        url: urls[i].clone(),
+                        ..Default::default()
+                    })
+                    .collect()
+            };
+            let (before, after) = (pick(before), after.map(&pick));
+            let lookups = std::sync::atomic::AtomicUsize::new(0);
+            *state.current_master_url.write().await = spawn_lookup_master(move |vid| {
+                let locations = match lookups.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                    0 => before.clone(),
+                    _ => after
+                        .clone()
+                        .ok_or_else(|| tonic::Status::unavailable("no leader"))?,
+                };
+                let mut answer = lookup_answer(vid, locations, "");
+                answer.volume_id_locations[0].min_writable_copies = 1;
+                Ok(answer)
+            })
+            .await;
+
+            let mut request = Request::builder().method(Method::DELETE).uri(&path);
+            if let Some(jwt) = jwt {
+                request = request.header(header::COOKIE, format!("AT={jwt}"));
+            }
+            let response = super::super::volume_server::build_admin_router(state.clone())
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body = String::from_utf8_lossy(&body);
+            if err.is_empty() {
+                assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+            } else {
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+                assert!(body.contains(err), "{body}");
+            }
+            assert!(!holds(&state), "{body}");
+            let held: Vec<_> = peers.iter().map(|(_, peer)| holds(peer)).collect();
+            assert_eq!(held, peers_hold);
+        }
     }
 
     #[tokio::test]

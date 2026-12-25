@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -115,7 +116,7 @@ func (s3a *S3ApiServer) PostPolicyBucketHandler(w http.ResponseWriter, r *http.R
 
 		postPolicyForm, err := policy.ParsePostPolicyForm(string(policyBytes))
 		if err != nil {
-			s3err.WriteErrorResponse(w, r, s3err.ErrPostPolicyConditionInvalidFormat)
+			s3err.WriteErrorResponse(w, r, s3err.ErrInvalidPolicyDocument)
 			return
 		}
 
@@ -158,7 +159,10 @@ func (s3a *S3ApiServer) PostPolicyBucketHandler(w http.ResponseWriter, r *http.R
 		return
 	}
 	// Forward validated POST form fields to the underlying PUT as headers.
-	applyPostPolicyFormHeaders(r, formValues)
+	if errCode := applyPostPolicyFormHeaders(r, formValues); errCode != s3err.ErrNone {
+		s3err.WriteErrorResponse(w, r, errCode)
+		return
+	}
 	if !validHeaderValues(r.Header) {
 		s3err.WriteErrorResponse(w, r, s3err.ErrMalformedPOSTRequest)
 		return
@@ -232,10 +236,19 @@ func (s3a *S3ApiServer) PostPolicyBucketHandler(w http.ResponseWriter, r *http.R
 	var versionId string
 	var sseMetadata SSEResponseMetadata
 	r, commit := withObjectCommit(r)
-	switch versioningState {
-	case s3_constants.VersioningEnabled:
+	// A "dir/" key is stored as PutObject stores it: a marker, except for a body
+	// only a versioned write can keep under the key.
+	isDirectoryMarker := strings.HasSuffix(object, "/") &&
+		(versioningState != s3_constants.VersioningEnabled || fileSize <= maxDirectoryMarkerContentSize)
+	switch {
+	case isDirectoryMarker:
+		var tagSet map[string]string
+		if tagSet, errCode = validatePutHeaders(r); errCode == s3err.ErrNone {
+			etag, errCode, sseMetadata = s3a.putDirectoryMarker(r, bucket, object, fileBody, tagSet, objectLockEnabled)
+		}
+	case versioningState == s3_constants.VersioningEnabled:
 		versionId, etag, errCode, sseMetadata = s3a.putVersionedObject(r, bucket, object, fileBody, contentType)
-	case s3_constants.VersioningSuspended:
+	case versioningState == s3_constants.VersioningSuspended:
 		etag, errCode, sseMetadata = s3a.putSuspendedVersioningObject(r, bucket, object, fileBody, contentType)
 	default:
 		filePath := fmt.Sprintf("%s/%s", s3a.bucketDir(bucket), object)
@@ -337,8 +350,9 @@ var postPolicyReservedFormFields = map[string]struct{}{
 // request headers so they are applied to the resulting PUT. Reserved fields
 // that are part of the POST policy mechanism itself (signature, key, etc.) are
 // skipped. The acl form field is translated to the X-Amz-Acl header to match
-// how AWS promotes the form value to the underlying PUT.
-func applyPostPolicyFormHeaders(r *http.Request, formValues http.Header) {
+// how AWS promotes the form value to the underlying PUT. The tagging form field
+// is an XML tag set and becomes the X-Amz-Tagging header.
+func applyPostPolicyFormHeaders(r *http.Request, formValues http.Header) s3err.ErrorCode {
 	// The policy signs form fields only, so object settings come from the form.
 	for k := range r.Header {
 		if ck := http.CanonicalHeaderKey(k); strings.HasPrefix(ck, "X-Amz-") || slices.Contains(postObjectHeaders, ck) || ck == "Response-Content-Disposition" {
@@ -352,10 +366,34 @@ func applyPostPolicyFormHeaders(r *http.Request, formValues http.Header) {
 		switch {
 		case k == "Acl":
 			r.Header.Set(s3_constants.AmzCannedAcl, formValues.Get(k))
+		case strings.HasPrefix(k, "X-Amz-Copy-Source"):
+			// A POST stores the file field and never copies, so policies must not see a copy.
 		case slices.Contains(postObjectHeaders, k), strings.HasPrefix(k, "X-Amz-"):
 			r.Header.Set(k, formValues.Get(k))
 		}
 	}
+	if _, sent := formValues["Tagging"]; sent {
+		// An empty tagging field is an empty tag set.
+		tags := url.Values{}
+		if value := formValues.Get("Tagging"); value != "" {
+			tagging := &Tagging{}
+			if err := xml.Unmarshal([]byte(value), tagging); err != nil {
+				return s3err.ErrMalformedXML
+			}
+			// Add keeps a repeated key, which the upload then rejects.
+			for _, tag := range tagging.TagSet.Tag {
+				tags.Add(tag.Key, tag.Value)
+			}
+		}
+		// tagging and x-amz-tagging both set the tags; differing sets are ambiguous.
+		if _, sent := r.Header[s3_constants.AmzObjectTagging]; sent {
+			if headerTags, err := url.ParseQuery(r.Header.Get(s3_constants.AmzObjectTagging)); err != nil || headerTags.Encode() != tags.Encode() {
+				return s3err.ErrInvalidRequest
+			}
+		}
+		r.Header.Set(s3_constants.AmzObjectTagging, tags.Encode())
+	}
+	return s3err.ErrNone
 }
 
 // postObjectHeaders are the standard headers the upload stores on the object.
@@ -398,6 +436,29 @@ func extractPostPolicyFormValues(form *multipart.Form) (filePart io.ReadCloser, 
 		formValues[http.CanonicalHeaderKey(k)] = v
 	}
 
+	// A part is a field by its name, whether or not it carries a filename; only
+	// the one named "file" is the upload. ReadForm keeps those with a filename
+	// apart from the values.
+	var fileHeaders []*multipart.FileHeader
+	var fieldBytes int64
+	for k, headers := range form.File {
+		name := http.CanonicalHeaderKey(k)
+		if name == "File" {
+			fileHeaders = headers
+			continue
+		}
+		for _, header := range headers {
+			if fieldBytes += header.Size; header.Size > maxPostFieldSize || fieldBytes > maxPostFileFieldsSize {
+				return nil, "", "", 0, nil, errors.New("Data size larger than expected")
+			}
+			value, readErr := readPostFormPart(header)
+			if readErr != nil {
+				return nil, "", "", 0, nil, readErr
+			}
+			formValues.Add(name, value)
+		}
+	}
+
 	// Validate form values.
 	if err = validateFormFieldSize(formValues); err != nil {
 		return nil, "", "", 0, nil, err
@@ -406,9 +467,13 @@ func extractPostPolicyFormValues(form *multipart.Form) (filePart io.ReadCloser, 
 	// this means that filename="" was not specified for file key and Go has
 	// an ugly way of handling this situation. Refer here
 	// https://golang.org/src/mime/multipart/formdata.go#L61
-	if len(form.File) == 0 {
+	if len(fileHeaders) == 0 {
+		values, sent := formValues["File"]
+		if !sent {
+			return nil, "", "", 0, formValues, nil
+		}
 		var b = &bytes.Buffer{}
-		for _, v := range formValues["File"] {
+		for _, v := range values {
 			b.WriteString(v)
 		}
 		fileSize = int64(b.Len())
@@ -416,39 +481,46 @@ func extractPostPolicyFormValues(form *multipart.Form) (filePart io.ReadCloser, 
 		return filePart, fileName, fileContentType, fileSize, formValues, nil
 	}
 
-	// Iterator until we find a valid File field and break
-	for k, v := range form.File {
-		canonicalFormName := http.CanonicalHeaderKey(k)
-		if canonicalFormName == "File" {
-			if len(v) == 0 {
-				return nil, "", "", 0, nil, errors.New("Invalid arguments specified")
-			}
-			// Fetch fileHeader which has the uploaded file information
-			fileHeader := v[0]
-			// Set filename
-			fileName = fileHeader.Filename
-			// Set contentType
-			fileContentType = fileHeader.Header.Get("Content-Type")
-			// Open the uploaded part
-			filePart, err = fileHeader.Open()
-			if err != nil {
-				return nil, "", "", 0, nil, err
-			}
-			// Compute file size
-			fileSize, err = filePart.(io.Seeker).Seek(0, 2)
-			if err != nil {
-				return nil, "", "", 0, nil, err
-			}
-			// Reset Seek to the beginning
-			_, err = filePart.(io.Seeker).Seek(0, 0)
-			if err != nil {
-				return nil, "", "", 0, nil, err
-			}
-			// File found and ready for reading
-			break
-		}
+	// Fetch fileHeader which has the uploaded file information
+	fileHeader := fileHeaders[0]
+	// Set filename
+	fileName = fileHeader.Filename
+	// Set contentType
+	fileContentType = fileHeader.Header.Get("Content-Type")
+	// Open the uploaded part
+	filePart, err = fileHeader.Open()
+	if err != nil {
+		return nil, "", "", 0, nil, err
+	}
+	// Compute file size
+	fileSize, err = filePart.(io.Seeker).Seek(0, 2)
+	if err != nil {
+		return nil, "", "", 0, nil, err
+	}
+	// Reset Seek to the beginning
+	_, err = filePart.(io.Seeker).Seek(0, 0)
+	if err != nil {
+		return nil, "", "", 0, nil, err
 	}
 	return filePart, fileName, fileContentType, fileSize, formValues, nil
+}
+
+const (
+	// maxPostFieldSize is the most one form field may hold.
+	maxPostFieldSize = int64(1 * humanize.MiByte)
+	// maxPostFileFieldsSize bounds the fields sent with a filename together,
+	// which ReadForm does not count against its memory limit.
+	maxPostFileFieldsSize = int64(10 * humanize.MiByte)
+)
+
+func readPostFormPart(header *multipart.FileHeader) (string, error) {
+	part, err := header.Open()
+	if err != nil {
+		return "", err
+	}
+	defer part.Close()
+	value, err := io.ReadAll(part)
+	return string(value), err
 }
 
 // Validate form field size for s3 specification requirement.
@@ -456,7 +528,7 @@ func validateFormFieldSize(formValues http.Header) error {
 	// Iterate over form values
 	for k := range formValues {
 		// Check if value's field exceeds S3 limit
-		if int64(len(formValues.Get(k))) > int64(1*humanize.MiByte) {
+		if int64(len(formValues.Get(k))) > maxPostFieldSize {
 			return errors.New("Data size larger than expected")
 		}
 	}

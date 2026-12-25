@@ -474,6 +474,7 @@ func NewSeaweedFileSystem(option *Option) *WFS {
 		}, wfs.onEntryInvalidation, nil)
 	wfs.metaCache.SetPinnedChildFn(wfs.isLocalOnlyEntry)
 	wfs.metaCache.SetDropListingFn(wfs.inodeToPath.InvalidateChildrenCache)
+	wfs.metaCache.SetUncacheFn(wfs.inodeToPath.UncacheChildren)
 	grace.OnInterrupt(func() {
 		// grace calls os.Exit(0) after all hooks, so WaitForAsyncFlush
 		// after server.Serve() would never execute.  Drain here first.
@@ -1338,11 +1339,19 @@ func (wfs *WFS) onEntryInvalidation(invalidation meta_cache.EntryInvalidation) {
 	if listener != nil {
 		listener(invalidation)
 	}
+	if invalidation.Deleted && invalidation.WasDirectory {
+		wfs.inodeToPath.ForgetFileInode(invalidation.Path, invalidation.Inode)
+	}
 	// Noted before the names move, so that no request finds them moved and
 	// nothing noted.
 	losing := wfs.losingName(invalidation)
 	wfs.inodeToPath.LoseName(losing...)
-	wfs.invalidateKernelDirListing(invalidation.Path)
+	parent, _ := invalidation.Path.DirAndName()
+	wfs.invalidateKernelDirListing(util.FullPath(parent))
+	if invalidation.WasDirectory && invalidation.Entry == nil {
+		// A directory made at the name since can list a row the event took out.
+		wfs.invalidateKernelDirListing(invalidation.Path)
+	}
 	if !wfs.ownEvent(invalidation) {
 		wfs.nameOpenHardLink(invalidation)
 	}
@@ -1351,6 +1360,7 @@ func (wfs *WFS) onEntryInvalidation(invalidation meta_cache.EntryInvalidation) {
 	// on addressing a moved inode by nodeid whether or not anything holds it
 	// open.
 	handled, replacedInode, detached := wfs.invalidateOpenFileHandle(invalidation)
+	wfs.followFromTakenName(invalidation)
 	if len(invalidation.LiveHardLinkId) > 0 && !wfs.ownEvent(invalidation) {
 		wfs.hardLinkLostName(invalidation)
 	}
@@ -1361,6 +1371,7 @@ func (wfs *WFS) onEntryInvalidation(invalidation meta_cache.EntryInvalidation) {
 			wfs.refreshKernelAttr(inode, kernelAttrOf(entry))
 		}
 	}
+	laterDirectory := false
 	if !handled && invalidation.RenamedTo != "" {
 		// Only the file this mount's own rename moved: a later file at the old
 		// name stays. A peer's rename names a file by a number another file
@@ -1369,11 +1380,26 @@ func (wfs *WFS) onEntryInvalidation(invalidation meta_cache.EntryInvalidation) {
 		if wfs.ownEvent(invalidation) {
 			fileInode = invalidation.FileInode()
 		}
-		if wfs.holdsFileAt(invalidation.RenamedTo, invalidation) {
+		if fileInode == 0 && invalidation.WasDirectory {
+			// A later directory at the old name stays as well: a program working
+			// in it goes by its inode alone.
+			moved := false
+			if !wfs.laterFileAt(invalidation) {
+				replacedInode, moved = wfs.inodeToPath.MoveDirectory(invalidation.Path, invalidation.RenamedTo, invalidation.Inode, invalidation.TsNs)
+			}
+			laterDirectory = !moved
+		} else if wfs.holdsFileAt(invalidation.RenamedTo, invalidation) {
 			// The new name was opened here since the rename, once the filer or
 			// the cache had the file there, under the inode the name had. It
 			// keeps it, and the vacated name no longer leads to the inode it had.
 			detached = !wfs.laterFileAt(invalidation) && wfs.dropVacatedName(invalidation, fileInode)
+		} else if wfs.holdsLaterFileAt(invalidation.RenamedTo, invalidation) {
+			// What the rename moved has left the new name again, and a file
+			// made since has it. The old name goes too, if it is still that of
+			// the renamed file: a hard link cannot tell.
+			if renamed := invalidation.FileInode(); renamed != 0 {
+				detached = wfs.dropVacatedName(invalidation, renamed)
+			}
 		} else if !wfs.holdsHardLinkAt(invalidation.RenamedTo, invalidation.HardLinkId) && !wfs.laterFileAt(invalidation) {
 			// A handle at the target already holds the hard-linked file the
 			// rename moved: a flush or an open here moved it off the source name
@@ -1405,12 +1431,18 @@ func (wfs *WFS) onEntryInvalidation(invalidation meta_cache.EntryInvalidation) {
 		wfs.inodeToPath.KeepName(invalidation.Path)
 	}
 	// The kernel holds a lookup of an inode without a handle as well.
-	detached = detached || len(losing) > 0 && invalidation.RenamedTo != ""
+	detached = detached || len(losing) > 0 && invalidation.RenamedTo != "" && !laterDirectory
 	// A rename over an existing file destroys it, so its handle must not flush
 	// the old content back over what took the name. Marked from here, holding
 	// no other handle's lock.
 	if replacedInode != 0 {
 		wfs.markHandleReplaced(replacedInode, invalidation)
+	}
+	if laterDirectory {
+		// The new name is the renamed directory's all the same.
+		if inode, found := wfs.inodeToPath.GetInode(invalidation.RenamedTo); found {
+			wfs.markNameTaken(inode, invalidation)
+		}
 	}
 	// The kernel still resolves the name to the inode whose handle just lost
 	// it, for as long as it trusts its lookup. With that lookup dropped, a
@@ -1460,18 +1492,17 @@ var kernelEntryNotify = func(server *fuse.Server, parent uint64, name string) fu
 }
 
 // invalidateKernelDirListing drops the kernel's cached listing of the directory
-// holding path. Safe here because invalidations run on their own worker, never
+// dir. Safe here because invalidations run on their own worker, never
 // on a thread serving a kernel request; notifying from a handler can deadlock
 // against the page it holds, which is why a handler drops attributes at most.
 // A directory the kernel has not looked up has no inode here and nothing
 // cached, so it is skipped.
-func (wfs *WFS) invalidateKernelDirListing(path util.FullPath) {
+func (wfs *WFS) invalidateKernelDirListing(dir util.FullPath) {
 	server := wfs.fuseServer
 	if server == nil {
 		return
 	}
-	dir, _ := path.DirAndName()
-	dirInode, found := wfs.inodeToPath.GetInode(util.FullPath(dir))
+	dirInode, found := wfs.inodeToPath.GetInode(dir)
 	if !found {
 		return
 	}
@@ -1560,6 +1591,11 @@ func (wfs *WFS) invalidateOpenFileHandle(invalidation meta_cache.EntryInvalidati
 	if !fhFound {
 		return
 	}
+	laterAtTarget := false
+	if invalidation.RenamedTo != "" {
+		target, found := wfs.inodeToPath.GetInode(invalidation.RenamedTo)
+		laterAtTarget = found && target != inode && wfs.holdsLaterFileAt(invalidation.RenamedTo, invalidation)
+	}
 	handled = true
 	fhActiveLock := wfs.fhLockTable.AcquireLock("invalidateFunc", fh.fh, util.ExclusiveLock)
 	defer wfs.fhLockTable.ReleaseLock(fh.fh, fhActiveLock)
@@ -1596,6 +1632,12 @@ func (wfs *WFS) invalidateOpenFileHandle(invalidation meta_cache.EntryInvalidati
 			wfs.holdsHardLinkAt(invalidation.RenamedTo, invalidation.HardLinkId) {
 			return
 		}
+		// What the rename moved has left the target, and a file made since has
+		// it: the caller keeps that name and drops the vacated one.
+		if laterAtTarget {
+			handled = false
+			return
+		}
 	} else if wfs.ownEvent(invalidation) && fh.holdsLaterFileThan(invalidation) {
 		return
 	}
@@ -1613,6 +1655,9 @@ func (wfs *WFS) invalidateOpenFileHandle(invalidation meta_cache.EntryInvalidati
 				replacedInode = replaced
 			}
 			wfs.followRename(fh, invalidation.RenamedTo, eventTsNs)
+			if wfs.fhMap.IsRenamedTo(fh) {
+				wfs.noteRenamedTo(fh, invalidation.RenamedTo, eventTsNs)
+			}
 		}
 	}
 
@@ -1818,6 +1863,76 @@ func (wfs *WFS) invalidateOpenFileHandle(invalidation meta_cache.EntryInvalidati
 	fh.baseEntry.Store(proto.Clone(candidate).(*filer_pb.Entry))
 	fh.advanceEntryVersion(candidateTsNs, 0)
 	return
+}
+
+// followFromTakenName applies a rename or a delete to the handle of a file that
+// a late rename brought to the event's path while a file made since had it here
+// (see dropVacatedName): the name does not lead to it. A rename onto such a
+// name destroys the file there, as MovePath reports for one the name leads to.
+func (wfs *WFS) followFromTakenName(invalidation meta_cache.EntryInvalidation) {
+	if invalidation.RenamedTo == "" && !invalidation.Deleted {
+		return
+	}
+	if over := wfs.fhMap.FindRenamedTo(invalidation.RenamedTo); over != nil && invalidation.RenamedTo != "" {
+		lock := wfs.fhLockTable.AcquireLock("followFromTakenName", over.fh, util.SharedLock)
+		destroyed := wfs.followedOnlyTo(over, invalidation.RenamedTo, invalidation.TsNs)
+		wfs.fhLockTable.ReleaseLock(over.fh, lock)
+		if destroyed {
+			wfs.markHandleReplaced(over.inode, invalidation)
+		}
+	}
+	fh := wfs.fhMap.FindRenamedTo(invalidation.Path)
+	if fh == nil {
+		return
+	}
+	lock := wfs.fhLockTable.AcquireLock("followFromTakenName", fh.fh, util.ExclusiveLock)
+	defer wfs.fhLockTable.ReleaseLock(fh.fh, lock)
+	fh.entryLock.Lock()
+	defer fh.entryLock.Unlock()
+	if !wfs.followedOnlyTo(fh, invalidation.Path, invalidation.TsNs) || !fh.holdsFileOf(invalidation) {
+		return
+	}
+	if invalidation.Deleted {
+		fh.isDeleted = true
+		fh.deleteEpoch++
+		wfs.dropNameLease(fh)
+		return
+	}
+	wfs.followRename(fh, invalidation.RenamedTo, invalidation.TsNs)
+	if !wfs.noteRenamedTo(fh, invalidation.RenamedTo, invalidation.TsNs) {
+		return
+	}
+	// The rename destroyed a file looked up at the new name, as MovePath has
+	// it. One open there has a handle that tells.
+	if holder, taken := wfs.inodeToPath.GetInode(invalidation.RenamedTo); taken && holder != fh.inode {
+		if _, open := wfs.fhMap.FindFileHandle(holder); !open {
+			wfs.inodeToPath.RemovePathOf(holder, invalidation.RenamedTo)
+		}
+	}
+	wfs.inodeToPath.AddAlias(fh.inode, invalidation.RenamedTo)
+}
+
+// noteRenamedTo notes the handle by the name the rename at tsNs brought its file
+// to. A later rename that brought another file there destroyed this one, which
+// it marks deleted, reporting false. Caller holds fh's lock.
+func (wfs *WFS) noteRenamedTo(fh *FileHandle, name util.FullPath, tsNs int64) bool {
+	if wfs.fhMap.SetRenamedTo(name, fh, tsNs, nil) {
+		return true
+	}
+	fh.isDeleted = true
+	fh.deleteEpoch++
+	wfs.dropNameLease(fh)
+	return false
+}
+
+// followedOnlyTo reports whether the handle, not deleted, has no name here and
+// the last rename it followed, one before tsNs, brought it to name. Caller holds
+// fh's lock.
+func (wfs *WFS) followedOnlyTo(fh *FileHandle, name util.FullPath, tsNs int64) bool {
+	if _, status := wfs.inodeToPath.GetPath(fh.inode); status == fuse.OK || fh.isDeleted {
+		return false
+	}
+	return fh.followedRename.to == name && fh.followedRename.tsNs < tsNs
 }
 
 // replacedByAnotherFile reports whether stored is provably not the file base

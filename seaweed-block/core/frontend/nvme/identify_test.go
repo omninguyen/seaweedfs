@@ -10,12 +10,14 @@ package nvme_test
 import (
 	"bytes"
 	"encoding/binary"
+	"net"
 	"strings"
 	"testing"
 
 	"github.com/seaweedfs/seaweed-block/core/frontend"
 	"github.com/seaweedfs/seaweed-block/core/frontend/nvme"
 	"github.com/seaweedfs/seaweed-block/core/frontend/testback"
+	"github.com/seaweedfs/seaweed-block/internal/testutil/waits"
 )
 
 // newIdentifyHarness spins up a Target + client pair ready for
@@ -478,6 +480,49 @@ func TestT2Batch11a_IOConnect_UnknownCNTLID_Rejected(t *testing.T) {
 	// ConnectInvalidHost = SCT 1 (CommandSpecific) / SC 0x82.
 	if sct != 1 || sc != 0x82 {
 		t.Fatalf("unknown-CNTLID status=0x%04x SCT=%d SC=0x%02x want 1/0x82 (ConnectInvalidHost)",
+			resp.Status, sct, sc)
+	}
+}
+
+// An I/O queue attaches to a controller only for the host that made its
+// admin Connect, as Linux nvmet checks.
+func TestIOConnectRefusesAnotherHostNQN(t *testing.T) {
+	rec := testback.NewRecordingBackend(frontend.Identity{VolumeID: "v1", ReplicaID: "r1"})
+	ln := waits.Listen(t)
+	tg := nvme.NewTarget(nvme.TargetConfig{
+		ListenerFactory: func(nvme.Transport, string) (net.Listener, error) { return ln, nil },
+		SubsysNQN:       "nqn.2026-04.example.v3:subsys",
+		VolumeID:        "v1",
+		Provider:        testback.NewStaticProvider(rec),
+	})
+	addr, err := tg.Start()
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer tg.Close()
+	cli := dialAndConnectOpts(t, addr, connectOptions{SkipIOQueue: true})
+	defer cli.close()
+
+	conn := dialAndHandshake(t, addr)
+	defer conn.Close()
+	r := nvme.NewReader(conn)
+	w := nvme.NewWriter(conn)
+	cmd := nvme.CapsuleCommand{OpCode: 0x7F, FCType: 0x01, CID: 1, D10: uint32(1) << 16}
+	cd := nvme.ConnectData{
+		CNTLID:  cli.cntlID,
+		SubNQN:  "nqn.2026-04.example.v3:subsys",
+		HostNQN: "nqn.2026-04.example.host:2",
+	}
+	cdBuf := make([]byte, 1024)
+	cd.Marshal(cdBuf)
+	if err := w.SendWithData(0x4, 0, &cmd, 64, cdBuf); err != nil {
+		t.Fatalf("send IO Connect: %v", err)
+	}
+	resp := recvCapsuleResp(t, r)
+	sct := (resp.Status >> 9) & 0x7
+	sc := (resp.Status >> 1) & 0xff
+	if sct != 1 || sc != 0x82 {
+		t.Fatalf("IO Connect from another host: status=0x%04x SCT=%d SC=0x%02x want 1/0x82",
 			resp.Status, sct, sc)
 	}
 }
