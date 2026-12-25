@@ -31,13 +31,29 @@ WORKER_FILE_DIRS = [REPO / 'weed/worker/tasks/iceberg']
 # the code generated from filer.proto are collapsed by arrange.py.
 FILER_FILE_DIRS = [REPO / 'weed/filer', REPO / 'weed/filer/empty_folder_cleanup', REPO / 'weed/pb/filer_pb']
 FILER_COLLAPSED = [REPO / 'weed/filer/abstract_sql']
+# What the filer's write routing and the gateway's locks stand on (lane 21): the
+# cluster membership and lock ring, the distributed lock manager and the POSIX
+# lock table; and the ring of buffers behind the filer's metadata log (lane 17).
+CLUSTER_FILE_DIRS = [REPO / 'weed/cluster', REPO / 'weed/cluster/lock_manager',
+                     REPO / 'weed/filer/posixlock', REPO / 'weed/util/log_buffer']
+# IAM behind the gateway's auth lane (lane 22): the advanced IAM manager, STS,
+# its policy engine, the shared IAM vocabulary, and the credential manager with
+# its propagating store. The identity providers and the generic cache are
+# collapsed by arrange.py; the credential store backends stay out.
+IAM_FILE_DIRS = [REPO / 'weed/iam', REPO / 'weed/iam/integration', REPO / 'weed/iam/sts',
+                 REPO / 'weed/iam/policy', REPO / 'weed/iam/utils', REPO / 'weed/credential']
+IAM_COLLAPSED = [REPO / 'weed/iam/providers', REPO / 'weed/iam/oidc', REPO / 'weed/iam/ldap',
+                 REPO / 'weed/iam/util']
 FILER_SERVER_GLOBS = [(REPO / 'weed/server', 'filer_grpc_*.go')]
 EXCLUDE = {'weed/s3api/kms_azure.go', 'weed/s3api/policy_engine/examples.go',
            # test-support hooks other packages' tests call; not production paths
            'weed/filer/filer_notify_read_testing.go', 'weed/filer/meta_aggregator_testing.go',
            'weed/filer/filer_hardlink_testing.go', 'weed/s3api/s3_sse/testing_hooks.go',
            # exported wrappers the test/s3tables integration tests call
-           'weed/worker/tasks/iceberg/testing_api.go'}
+           'weed/worker/tasks/iceberg/testing_api.go',
+           # two lock names of the admin shell, and test doubles of the providers
+           'weed/cluster/admin_locks.go', 'weed/iam/sts/test_utils.go',
+           'weed/iam/oidc/mock_provider.go', 'weed/iam/ldap/mock_provider.go'}
 def ok(p):
     rel = str(p.relative_to(REPO))
     return p.suffix == '.go' and not p.name.endswith('_test.go') and rel not in EXCLUDE
@@ -47,9 +63,9 @@ for d in NEIGH:
     neigh += sorted(p for p in (S3/d).glob('*.go') if ok(p))
 for d in FILE_PKGS:
     seeds += sorted(p for p in (S3/d).glob('*.go') if ok(p))
-for d in FILER_COLLAPSED:
+for d in FILER_COLLAPSED + IAM_COLLAPSED:
     neigh += sorted(p for p in d.glob('*.go') if ok(p))
-for d in WORKER_FILE_DIRS + FILER_FILE_DIRS:
+for d in WORKER_FILE_DIRS + FILER_FILE_DIRS + CLUSTER_FILE_DIRS + IAM_FILE_DIRS:
     seeds += sorted(p for p in d.glob('*.go') if ok(p))
 for d, pattern in FILER_SERVER_GLOBS:
     seeds += sorted(p for p in d.glob(pattern) if ok(p))

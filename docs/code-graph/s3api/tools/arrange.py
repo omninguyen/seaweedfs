@@ -7,11 +7,15 @@ layers = json.load(open(sys.argv[2])) if len(sys.argv) > 3 else {}
 out = sys.argv[-1]
 CORE = 'weed/s3api/'
 FILE_PKGS = ('s3tables/', 'iceberg/', 'lance/', 's3vectors/')     # graphed file by file
-COLLAPSED_EXTRA = ('weed/filer/abstract_sql/',)                # outside s3api, one node
+COLLAPSED_EXTRA = ('weed/filer/abstract_sql/',                 # outside s3api, one node each
+                   'weed/iam/providers/', 'weed/iam/oidc/', 'weed/iam/ldap/', 'weed/iam/util/')
 # The Iceberg maintenance worker, graphed one node per file (lane 11).
 WORKER_FILE_DIRS = ('weed/worker/tasks/iceberg/',)
 # Filer files graphed one node per file (lanes 12-19).
 FILER_FILE_DIRS = ('weed/filer/', 'weed/filer/empty_folder_cleanup/', 'weed/pb/filer_pb/')
+# Cluster, locks and the log buffer (lanes 21 and 17), and IAM (lane 22).
+CLUSTER_FILE_DIRS = ('weed/cluster/', 'weed/cluster/lock_manager/', 'weed/filer/posixlock/', 'weed/util/log_buffer/')
+IAM_FILE_DIRS = ('weed/iam/', 'weed/iam/integration/', 'weed/iam/sts/', 'weed/iam/policy/', 'weed/iam/utils/', 'weed/credential/')
 FILER_SERVER_PREFIXES = ('weed/server/filer_grpc_',)
 # Code generated from weed/pb/filer.proto: one node, named after its source.
 GENERATED = {'weed/pb/filer_pb/filer.pb.go', 'weed/pb/filer_pb/filer_grpc.pb.go',
@@ -20,7 +24,7 @@ GENERATED_NODE = 'weed/pb/filer.proto'
 def node_key(sf):
     if not sf: return None
     if sf in GENERATED: return GENERATED_NODE
-    for d in FILER_FILE_DIRS:
+    for d in FILER_FILE_DIRS + CLUSTER_FILE_DIRS + IAM_FILE_DIRS:
         if sf.startswith(d) and '/' not in sf[len(d):]: return sf
     if sf.startswith(FILER_SERVER_PREFIXES) and '/' not in sf[len('weed/server/'):]: return sf
     for d in WORKER_FILE_DIRS:
@@ -182,6 +186,16 @@ NAME_COLLISIONS = {
      'weed/s3api/s3tables/catalog_mutation.go', '.release()'),     # release := func
     ('weed/s3api/s3tables/rowchannel/mutate.go', '.mutateGroup()',
      'weed/s3api/s3notification/publisher.go', '.stop()'),         # stop := context.AfterFunc
+    # found at 0fcbbba85c by resolving every call edge with go/types; the last
+    # one predates it
+    ('weed/filer/filer.go', '.CreateEntry()',
+     'weed/filer/posixlock/posixlock.go', '.insert()'),            # insert := func
+    ('weed/filer/filer.go', '.ReplaceFileForRename()',
+     'weed/filer/posixlock/posixlock.go', '.insert()'),            # insert := func
+    ('weed/filer/posixlock/posixlock.go', '.remove()',
+     'weed/s3api/s3notification/match.go', '.matches()'),          # parameter matches
+    ('weed/s3api/s3tables/iceberg_schema.go', '.IcebergSchema()',
+     'weed/s3api/s3tables/rowingest/schema.go', 'field'),          # field :=
 }
 # Types defined outside the graphed files. graphify pins such a type to the
 # first input file that mentions it, so a reference to it would point at a file
@@ -189,6 +203,12 @@ NAME_COLLISIONS = {
 # it was pinned to filer_grpc_server.go, and to filer_grpc_scope.go once that
 # file sorted first (#12904).
 OUT_OF_SCOPE_TYPES = {'server_filerserver'}
+# graphify lower-cases the ids of symbols, so two types of one package whose
+# names differ only in case become one node. BucketMetadata
+# (s3api_bucket_config.go) merges into BucketMetaData (bucket_metadata.go),
+# which only its own file uses: every edge from it to another file, or to it
+# from another file, belongs to the other type.
+MERGED_BY_CASE = {'s3api_bucketmetadata'}
 fmap = {nid: node_key(n.get('source_file')) for nid, n in nodes.items()}
 agg = collections.defaultdict(lambda: {'w': 0, 'via': []})
 dropped = collections.Counter()
@@ -201,6 +221,8 @@ for e in raw['edges']:
     if s is None or t is None:
         dropped['out_of_scope' if s else 'sourceless_src'] += 1; continue
     if s == t: continue
+    if e['source'] in MERGED_BY_CASE or e['target'] in MERGED_BY_CASE:
+        dropped['merged_by_case'] += 1; continue
     src, dst = nodes[e['source']], nodes[e['target']]
     if e.get('confidence') == 'INFERRED' and (src.get('source_file'), src.get('label'),
                                               dst.get('source_file'), dst.get('label')) in NAME_COLLISIONS:

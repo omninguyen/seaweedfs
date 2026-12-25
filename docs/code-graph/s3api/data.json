@@ -1,6 +1,146 @@
 {
  "nodes": [
   {
+   "id": "weed/cluster/cluster.go",
+   "label": "cluster/cluster.go",
+   "file": "weed/cluster/cluster.go",
+   "kind": "file",
+   "layer": 21,
+   "in": 2,
+   "out": 1,
+   "symbols": 24
+  },
+  {
+   "id": "weed/cluster/group_members.go",
+   "label": "cluster/group_members.go",
+   "file": "weed/cluster/group_members.go",
+   "kind": "file",
+   "layer": 21,
+   "in": 1,
+   "out": 1,
+   "symbols": 6
+  },
+  {
+   "id": "weed/cluster/lock_client.go",
+   "label": "cluster/lock_client.go",
+   "file": "weed/cluster/lock_client.go",
+   "kind": "file",
+   "layer": 21,
+   "in": 8,
+   "out": 2,
+   "symbols": 32
+  },
+  {
+   "id": "weed/cluster/lock_manager/distributed_lock_manager.go",
+   "label": "cluster/lock_manager/distributed_lock_manager.go",
+   "file": "weed/cluster/lock_manager/distributed_lock_manager.go",
+   "kind": "file",
+   "layer": 21,
+   "in": 1,
+   "out": 2,
+   "symbols": 29
+  },
+  {
+   "id": "weed/cluster/lock_manager/hash_ring.go",
+   "label": "cluster/lock_manager/hash_ring.go",
+   "file": "weed/cluster/lock_manager/hash_ring.go",
+   "kind": "file",
+   "layer": 21,
+   "in": 2,
+   "out": 0,
+   "symbols": 15
+  },
+  {
+   "id": "weed/cluster/lock_manager/lock_manager.go",
+   "label": "cluster/lock_manager/lock_manager.go",
+   "file": "weed/cluster/lock_manager/lock_manager.go",
+   "kind": "file",
+   "layer": 21,
+   "in": 1,
+   "out": 0,
+   "symbols": 31
+  },
+  {
+   "id": "weed/cluster/lock_manager/lock_ring.go",
+   "label": "cluster/lock_manager/lock_ring.go",
+   "file": "weed/cluster/lock_manager/lock_ring.go",
+   "kind": "file",
+   "layer": 21,
+   "in": 2,
+   "out": 1,
+   "symbols": 20
+  },
+  {
+   "id": "weed/cluster/lock_ring_manager.go",
+   "label": "cluster/lock_ring_manager.go",
+   "file": "weed/cluster/lock_ring_manager.go",
+   "kind": "file",
+   "layer": 21,
+   "in": 0,
+   "out": 1,
+   "symbols": 15
+  },
+  {
+   "id": "weed/cluster/master_client.go",
+   "label": "cluster/master_client.go",
+   "file": "weed/cluster/master_client.go",
+   "kind": "file",
+   "layer": 21,
+   "in": 2,
+   "out": 0,
+   "symbols": 3
+  },
+  {
+   "id": "weed/credential/config_loader.go",
+   "label": "credential/config_loader.go",
+   "file": "weed/credential/config_loader.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 1,
+   "out": 2,
+   "symbols": 4
+  },
+  {
+   "id": "weed/credential/credential_manager.go",
+   "label": "credential/credential_manager.go",
+   "file": "weed/credential/credential_manager.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 4,
+   "out": 4,
+   "symbols": 58
+  },
+  {
+   "id": "weed/credential/credential_store.go",
+   "label": "credential/credential_store.go",
+   "file": "weed/credential/credential_store.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 4,
+   "out": 1,
+   "symbols": 59
+  },
+  {
+   "id": "weed/credential/propagating_store.go",
+   "label": "credential/propagating_store.go",
+   "file": "weed/credential/propagating_store.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 1,
+   "out": 2,
+   "symbols": 43
+  },
+  {
+   "id": "weed/credential/validation.go",
+   "label": "credential/validation.go",
+   "file": "weed/credential/validation.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 2,
+   "out": 0,
+   "symbols": 3
+  },
+  {
    "id": "weed/filer/abstract_sql/",
    "label": "filer/abstract_sql/",
    "file": "weed/filer/abstract_sql/",
@@ -57,7 +197,7 @@
    "kind": "file",
    "layer": 19,
    "in": 1,
-   "out": 2,
+   "out": 3,
    "symbols": 40
   },
   {
@@ -177,7 +317,7 @@
    "kind": "file",
    "layer": 14,
    "in": 18,
-   "out": 22,
+   "out": 25,
    "symbols": 57
   },
   {
@@ -337,7 +477,7 @@
    "kind": "file",
    "layer": 17,
    "in": 3,
-   "out": 7,
+   "out": 9,
    "symbols": 36
   },
   {
@@ -357,7 +497,7 @@
    "kind": "file",
    "layer": 17,
    "in": 1,
-   "out": 4,
+   "out": 5,
    "symbols": 34
   },
   {
@@ -397,7 +537,7 @@
    "kind": "file",
    "layer": 18,
    "in": 1,
-   "out": 4,
+   "out": 5,
    "symbols": 28
   },
   {
@@ -547,7 +687,7 @@
    "kind": "file",
    "layer": 17,
    "in": 2,
-   "out": 9,
+   "out": 11,
    "symbols": 54
   },
   {
@@ -629,6 +769,26 @@
    "in": 1,
    "out": 1,
    "symbols": 4
+  },
+  {
+   "id": "weed/filer/posixlock/manager.go",
+   "label": "filer/posixlock/manager.go",
+   "file": "weed/filer/posixlock/manager.go",
+   "kind": "file",
+   "layer": 21,
+   "in": 2,
+   "out": 1,
+   "symbols": 31
+  },
+  {
+   "id": "weed/filer/posixlock/posixlock.go",
+   "label": "filer/posixlock/posixlock.go",
+   "file": "weed/filer/posixlock/posixlock.go",
+   "kind": "file",
+   "layer": 21,
+   "in": 2,
+   "out": 1,
+   "symbols": 19
   },
   {
    "id": "weed/filer/read_remote.go",
@@ -736,7 +896,7 @@
    "file": "weed/filer/s3iam_conf.go",
    "kind": "file",
    "layer": 15,
-   "in": 3,
+   "in": 4,
    "out": 0,
    "symbols": 5
   },
@@ -781,12 +941,282 @@
    "symbols": 4
   },
   {
+   "id": "weed/iam/constants.go",
+   "label": "iam/constants.go",
+   "file": "weed/iam/constants.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 0,
+   "out": 0,
+   "symbols": 1
+  },
+  {
+   "id": "weed/iam/helpers.go",
+   "label": "iam/helpers.go",
+   "file": "weed/iam/helpers.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 1,
+   "out": 1,
+   "symbols": 11
+  },
+  {
+   "id": "weed/iam/integration/cached_role_store_generic.go",
+   "label": "iam/integration/cached_role_store_generic.go",
+   "file": "weed/iam/integration/cached_role_store_generic.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 1,
+   "out": 3,
+   "symbols": 15
+  },
+  {
+   "id": "weed/iam/integration/iam_manager.go",
+   "label": "iam/integration/iam_manager.go",
+   "file": "weed/iam/integration/iam_manager.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 9,
+   "out": 11,
+   "symbols": 96
+  },
+  {
+   "id": "weed/iam/integration/iam_manager_trust.go",
+   "label": "iam/integration/iam_manager_trust.go",
+   "file": "weed/iam/integration/iam_manager_trust.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 0,
+   "out": 2,
+   "symbols": 3
+  },
+  {
+   "id": "weed/iam/integration/oidc_provider_audit.go",
+   "label": "iam/integration/oidc_provider_audit.go",
+   "file": "weed/iam/integration/oidc_provider_audit.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 1,
+   "out": 0,
+   "symbols": 15
+  },
+  {
+   "id": "weed/iam/integration/oidc_provider_store.go",
+   "label": "iam/integration/oidc_provider_store.go",
+   "file": "weed/iam/integration/oidc_provider_store.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 2,
+   "out": 5,
+   "symbols": 36
+  },
+  {
+   "id": "weed/iam/integration/role_store.go",
+   "label": "iam/integration/role_store.go",
+   "file": "weed/iam/integration/role_store.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 5,
+   "out": 4,
+   "symbols": 40
+  },
+  {
+   "id": "weed/iam/integration/session_revocation.go",
+   "label": "iam/integration/session_revocation.go",
+   "file": "weed/iam/integration/session_revocation.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 1,
+   "out": 3,
+   "symbols": 19
+  },
+  {
+   "id": "weed/iam/integration/stored_name_rekey.go",
+   "label": "iam/integration/stored_name_rekey.go",
+   "file": "weed/iam/integration/stored_name_rekey.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 2,
+   "out": 3,
+   "symbols": 7
+  },
+  {
+   "id": "weed/iam/ldap/",
+   "label": "iam/ldap/",
+   "file": "weed/iam/ldap/",
+   "kind": "package",
+   "layer": 22,
+   "in": 2,
+   "out": 1,
+   "symbols": 17
+  },
+  {
+   "id": "weed/iam/oidc/",
+   "label": "iam/oidc/",
+   "file": "weed/iam/oidc/",
+   "kind": "package",
+   "layer": 22,
+   "in": 2,
+   "out": 1,
+   "symbols": 37
+  },
+  {
+   "id": "weed/iam/policy/cached_policy_store_generic.go",
+   "label": "iam/policy/cached_policy_store_generic.go",
+   "file": "weed/iam/policy/cached_policy_store_generic.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 1,
+   "out": 3,
+   "symbols": 14
+  },
+  {
+   "id": "weed/iam/policy/policy_engine.go",
+   "label": "iam/policy/policy_engine.go",
+   "file": "weed/iam/policy/policy_engine.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 4,
+   "out": 4,
+   "symbols": 63
+  },
+  {
+   "id": "weed/iam/policy/policy_store.go",
+   "label": "iam/policy/policy_store.go",
+   "file": "weed/iam/policy/policy_store.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 2,
+   "out": 2,
+   "symbols": 27
+  },
+  {
+   "id": "weed/iam/providers/",
+   "label": "iam/providers/",
+   "file": "weed/iam/providers/",
+   "kind": "package",
+   "layer": 22,
+   "in": 6,
+   "out": 0,
+   "symbols": 19
+  },
+  {
+   "id": "weed/iam/redact.go",
+   "label": "iam/redact.go",
+   "file": "weed/iam/redact.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 1,
+   "out": 0,
+   "symbols": 2
+  },
+  {
+   "id": "weed/iam/responses.go",
+   "label": "iam/responses.go",
+   "file": "weed/iam/responses.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 3,
+   "out": 0,
+   "symbols": 81
+  },
+  {
+   "id": "weed/iam/sts/constants.go",
+   "label": "iam/sts/constants.go",
+   "file": "weed/iam/sts/constants.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 0,
+   "out": 0,
+   "symbols": 1
+  },
+  {
+   "id": "weed/iam/sts/provider_factory.go",
+   "label": "iam/sts/provider_factory.go",
+   "file": "weed/iam/sts/provider_factory.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 2,
+   "out": 3,
+   "symbols": 12
+  },
+  {
+   "id": "weed/iam/sts/session_claims.go",
+   "label": "iam/sts/session_claims.go",
+   "file": "weed/iam/sts/session_claims.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 7,
+   "out": 2,
+   "symbols": 21
+  },
+  {
+   "id": "weed/iam/sts/session_policy.go",
+   "label": "iam/sts/session_policy.go",
+   "file": "weed/iam/sts/session_policy.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 2,
+   "out": 1,
+   "symbols": 2
+  },
+  {
+   "id": "weed/iam/sts/sts_service.go",
+   "label": "iam/sts/sts_service.go",
+   "file": "weed/iam/sts/sts_service.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 6,
+   "out": 6,
+   "symbols": 52
+  },
+  {
+   "id": "weed/iam/sts/token_utils.go",
+   "label": "iam/sts/token_utils.go",
+   "file": "weed/iam/sts/token_utils.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 3,
+   "out": 3,
+   "symbols": 16
+  },
+  {
+   "id": "weed/iam/util/",
+   "label": "iam/util/",
+   "file": "weed/iam/util/",
+   "kind": "package",
+   "layer": 22,
+   "in": 2,
+   "out": 0,
+   "symbols": 16
+  },
+  {
+   "id": "weed/iam/utils/arn_utils.go",
+   "label": "iam/utils/arn_utils.go",
+   "file": "weed/iam/utils/arn_utils.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 6,
+   "out": 0,
+   "symbols": 7
+  },
+  {
+   "id": "weed/iam/validation.go",
+   "label": "iam/validation.go",
+   "file": "weed/iam/validation.go",
+   "kind": "file",
+   "layer": 22,
+   "in": 1,
+   "out": 0,
+   "symbols": 6
+  },
+  {
    "id": "weed/pb/filer.proto",
    "label": "pb/filer.proto (generated Go)",
    "file": "weed/pb/filer.proto",
    "kind": "package",
    "layer": 12,
-   "in": 167,
+   "in": 175,
    "out": 0,
    "symbols": 1843
   },
@@ -836,7 +1266,7 @@
    "file": "weed/pb/filer_pb/filer_client.go",
    "kind": "file",
    "layer": 12,
-   "in": 27,
+   "in": 28,
    "out": 3,
    "symbols": 26
   },
@@ -886,7 +1316,7 @@
    "file": "weed/pb/filer_pb/filer_pb_helper.go",
    "kind": "file",
    "layer": 12,
-   "in": 60,
+   "in": 63,
    "out": 2,
    "symbols": 58
   },
@@ -927,7 +1357,7 @@
    "kind": "file",
    "layer": 2,
    "in": 31,
-   "out": 17,
+   "out": 20,
    "symbols": 138
   },
   {
@@ -987,7 +1417,7 @@
    "kind": "file",
    "layer": 2,
    "in": 6,
-   "out": 9,
+   "out": 10,
    "symbols": 53
   },
   {
@@ -997,7 +1427,7 @@
    "kind": "file",
    "layer": 3,
    "in": 6,
-   "out": 8,
+   "out": 7,
    "symbols": 13
   },
   {
@@ -1017,7 +1447,7 @@
    "kind": "file",
    "layer": 3,
    "in": 1,
-   "out": 4,
+   "out": 5,
    "symbols": 9
   },
   {
@@ -1036,7 +1466,7 @@
    "file": "weed/s3api/cors/",
    "kind": "package",
    "layer": 3,
-   "in": 3,
+   "in": 2,
    "out": 2,
    "symbols": 29
   },
@@ -1476,7 +1906,7 @@
    "file": "weed/s3api/policy_engine/",
    "kind": "package",
    "layer": 2,
-   "in": 14,
+   "in": 19,
    "out": 1,
    "symbols": 162
   },
@@ -1516,7 +1946,7 @@
    "file": "weed/s3api/s3_constants/",
    "kind": "package",
    "layer": 0,
-   "in": 127,
+   "in": 131,
    "out": 0,
    "symbols": 58
   },
@@ -1537,7 +1967,7 @@
    "kind": "file",
    "layer": 2,
    "in": 4,
-   "out": 4,
+   "out": 8,
    "symbols": 35
   },
   {
@@ -1777,7 +2207,7 @@
    "kind": "file",
    "layer": 3,
    "in": 4,
-   "out": 13,
+   "out": 14,
    "symbols": 16
   },
   {
@@ -1867,7 +2297,7 @@
    "kind": "file",
    "layer": 2,
    "in": 3,
-   "out": 7,
+   "out": 14,
    "symbols": 146
   },
   {
@@ -1877,7 +2307,7 @@
    "kind": "file",
    "layer": 2,
    "in": 2,
-   "out": 1,
+   "out": 4,
    "symbols": 17
   },
   {
@@ -1887,7 +2317,7 @@
    "kind": "file",
    "layer": 2,
    "in": 1,
-   "out": 2,
+   "out": 6,
    "symbols": 19
   },
   {
@@ -1907,7 +2337,7 @@
    "kind": "file",
    "layer": 2,
    "in": 1,
-   "out": 1,
+   "out": 2,
    "symbols": 13
   },
   {
@@ -2357,7 +2787,7 @@
    "kind": "file",
    "layer": 1,
    "in": 36,
-   "out": 61,
+   "out": 65,
    "symbols": 34
   },
   {
@@ -2397,7 +2827,7 @@
    "kind": "file",
    "layer": 2,
    "in": 1,
-   "out": 4,
+   "out": 10,
    "symbols": 33
   },
   {
@@ -2547,7 +2977,7 @@
    "kind": "package",
    "layer": 5,
    "in": 16,
-   "out": 1,
+   "out": 2,
    "symbols": 155
   },
   {
@@ -2557,7 +2987,7 @@
    "kind": "file",
    "layer": 20,
    "in": 9,
-   "out": 6,
+   "out": 7,
    "symbols": 18
   },
   {
@@ -2577,7 +3007,7 @@
    "kind": "file",
    "layer": 20,
    "in": 15,
-   "out": 7,
+   "out": 8,
    "symbols": 40
   },
   {
@@ -2677,7 +3107,7 @@
    "kind": "file",
    "layer": 20,
    "in": 4,
-   "out": 3,
+   "out": 4,
    "symbols": 23
   },
   {
@@ -2717,7 +3147,7 @@
    "kind": "file",
    "layer": 20,
    "in": 1,
-   "out": 1,
+   "out": 0,
    "symbols": 3
   },
   {
@@ -2757,7 +3187,7 @@
    "kind": "file",
    "layer": 20,
    "in": 14,
-   "out": 3,
+   "out": 4,
    "symbols": 44
   },
   {
@@ -2767,7 +3197,7 @@
    "kind": "package",
    "layer": 20,
    "in": 3,
-   "out": 11,
+   "out": 12,
    "symbols": 143
   },
   {
@@ -2776,7 +3206,7 @@
    "file": "weed/s3api/s3tables/rowingest/",
    "kind": "package",
    "layer": 20,
-   "in": 3,
+   "in": 2,
    "out": 0,
    "symbols": 121
   },
@@ -3027,7 +3457,7 @@
    "kind": "file",
    "layer": 13,
    "in": 3,
-   "out": 0,
+   "out": 1,
    "symbols": 4
   },
   {
@@ -3227,7 +3657,7 @@
    "kind": "file",
    "layer": 13,
    "in": 0,
-   "out": 7,
+   "out": 9,
    "symbols": 10
   },
   {
@@ -3287,7 +3717,7 @@
    "kind": "file",
    "layer": 13,
    "in": 1,
-   "out": 6,
+   "out": 8,
    "symbols": 56
   },
   {
@@ -3319,6 +3749,46 @@
    "in": 0,
    "out": 3,
    "symbols": 5
+  },
+  {
+   "id": "weed/util/log_buffer/log_buffer.go",
+   "label": "util/log_buffer/log_buffer.go",
+   "file": "weed/util/log_buffer/log_buffer.go",
+   "kind": "file",
+   "layer": 17,
+   "in": 7,
+   "out": 3,
+   "symbols": 75
+  },
+  {
+   "id": "weed/util/log_buffer/log_read.go",
+   "label": "util/log_buffer/log_read.go",
+   "file": "weed/util/log_buffer/log_read.go",
+   "kind": "file",
+   "layer": 17,
+   "in": 7,
+   "out": 1,
+   "symbols": 9
+  },
+  {
+   "id": "weed/util/log_buffer/log_read_stateless.go",
+   "label": "util/log_buffer/log_read_stateless.go",
+   "file": "weed/util/log_buffer/log_read_stateless.go",
+   "kind": "file",
+   "layer": 17,
+   "in": 0,
+   "out": 3,
+   "symbols": 14
+  },
+  {
+   "id": "weed/util/log_buffer/sealed_buffer.go",
+   "label": "util/log_buffer/sealed_buffer.go",
+   "file": "weed/util/log_buffer/sealed_buffer.go",
+   "kind": "file",
+   "layer": 17,
+   "in": 1,
+   "out": 1,
+   "symbols": 11
   },
   {
    "id": "weed/worker/tasks/iceberg/compact.go",
@@ -3497,7 +3967,7 @@
    "kind": "file",
    "layer": 11,
    "in": 1,
-   "out": 10,
+   "out": 11,
    "symbols": 20
   },
   {
@@ -3607,7 +4077,7 @@
    "kind": "file",
    "layer": 11,
    "in": 2,
-   "out": 6,
+   "out": 7,
    "symbols": 16
   },
   {
@@ -3617,7 +4087,7 @@
    "kind": "file",
    "layer": 11,
    "in": 1,
-   "out": 7,
+   "out": 8,
    "symbols": 14
   },
   {
@@ -3632,6 +4102,297 @@
   }
  ],
  "edges": [
+  {
+   "s": "weed/cluster/cluster.go",
+   "t": "weed/cluster/group_members.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".getGroupMembers() \u2192 newGroupMembers()"
+   ]
+  },
+  {
+   "s": "weed/cluster/cluster.go",
+   "t": "weed/cluster/group_members.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "ClusterNodeGroups \u2192 GroupMembers",
+    ".getGroupMembers() \u2192 GroupMembers"
+   ]
+  },
+  {
+   "s": "weed/cluster/group_members.go",
+   "t": "weed/cluster/cluster.go",
+   "r": "references",
+   "w": 4,
+   "via": [
+    "GroupMembers \u2192 ClusterNode",
+    ".addMember() \u2192 DataCenter",
+    ".addMember() \u2192 Rack",
+    ".addMember() \u2192 ClusterNode"
+   ]
+  },
+  {
+   "s": "weed/cluster/lock_client.go",
+   "t": "weed/cluster/lock_manager/hash_ring.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".SetRing() \u2192 NewHashRing()"
+   ]
+  },
+  {
+   "s": "weed/cluster/lock_client.go",
+   "t": "weed/cluster/lock_manager/hash_ring.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "LockClient \u2192 HashRing",
+    "LockClient \u2192 HashRing"
+   ]
+  },
+  {
+   "s": "weed/cluster/lock_client.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 3,
+   "via": [
+    "LockClient \u2192 SeaweedFilerClient",
+    "NewLockClientVia() \u2192 SeaweedFilerClient",
+    ".withFiler() \u2192 SeaweedFilerClient"
+   ]
+  },
+  {
+   "s": "weed/cluster/lock_manager/distributed_lock_manager.go",
+   "t": "weed/cluster/lock_manager/lock_manager.go",
+   "r": "calls",
+   "w": 16,
+   "via": [
+    "NewDistributedLockManager() \u2192 NewLockManager()",
+    ".WithLock() \u2192 .checkHeld()",
+    ".FindLockOwner() \u2192 .GetLockOwner()",
+    ".Unlock() \u2192 .Unlock()"
+   ]
+  },
+  {
+   "s": "weed/cluster/lock_manager/distributed_lock_manager.go",
+   "t": "weed/cluster/lock_manager/lock_manager.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "DistributedLockManager \u2192 LockManager"
+   ]
+  },
+  {
+   "s": "weed/cluster/lock_manager/distributed_lock_manager.go",
+   "t": "weed/cluster/lock_manager/lock_ring.go",
+   "r": "calls",
+   "w": 9,
+   "via": [
+    "NewDistributedLockManager() \u2192 NewLockRing()",
+    ".SelectNotOwnedLocks() \u2192 hashKeyToServer()",
+    ".CalculateTargetServer() \u2192 hashKeyToServer()",
+    ".serverLocked() \u2192 .GetPrimaryAndBackup()"
+   ]
+  },
+  {
+   "s": "weed/cluster/lock_manager/distributed_lock_manager.go",
+   "t": "weed/cluster/lock_manager/lock_ring.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "DistributedLockManager \u2192 LockRing"
+   ]
+  },
+  {
+   "s": "weed/cluster/lock_manager/lock_ring.go",
+   "t": "weed/cluster/lock_manager/hash_ring.go",
+   "r": "calls",
+   "w": 8,
+   "via": [
+    "NewLockRing() \u2192 NewHashRing()",
+    ".addOneSnapshotLocked() \u2192 NewHashRing()",
+    "hashKeyToServer() \u2192 NewHashRing()",
+    ".SetSnapshot() \u2192 .SetServers()"
+   ]
+  },
+  {
+   "s": "weed/cluster/lock_manager/lock_ring.go",
+   "t": "weed/cluster/lock_manager/hash_ring.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "LockRingSnapshot \u2192 HashRing",
+    "LockRing \u2192 HashRing"
+   ]
+  },
+  {
+   "s": "weed/cluster/lock_ring_manager.go",
+   "t": "weed/cluster/cluster.go",
+   "r": "references",
+   "w": 17,
+   "via": [
+    "LockRingManager \u2192 FilerGroupName",
+    "LockRingManager \u2192 FilerGroupName",
+    "LockRingManager \u2192 FilerGroupName",
+    "LockRingManager \u2192 FilerGroupName"
+   ]
+  },
+  {
+   "s": "weed/credential/config_loader.go",
+   "t": "weed/credential/credential_manager.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    "LoadCredentialConfiguration() \u2192 GetAvailableStores()",
+    "NewCredentialManagerWithDefaults() \u2192 NewCredentialManager()"
+   ]
+  },
+  {
+   "s": "weed/credential/config_loader.go",
+   "t": "weed/credential/credential_manager.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "NewCredentialManagerWithDefaults() \u2192 CredentialManager"
+   ]
+  },
+  {
+   "s": "weed/credential/config_loader.go",
+   "t": "weed/credential/credential_store.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "NewCredentialManagerWithDefaults() \u2192 CredentialStoreTypeName"
+   ]
+  },
+  {
+   "s": "weed/credential/config_loader.go",
+   "t": "weed/credential/credential_store.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "NewCredentialManagerWithDefaults() \u2192 CredentialStoreTypeName"
+   ]
+  },
+  {
+   "s": "weed/credential/credential_manager.go",
+   "t": "weed/credential/credential_store.go",
+   "r": "calls",
+   "w": 33,
+   "via": [
+    "NewCredentialManager() \u2192 .Initialize()",
+    ".GetStoreName() \u2192 .GetName()",
+    ".LoadConfiguration() \u2192 .LoadConfiguration()",
+    ".SaveConfiguration() \u2192 .SaveConfiguration()"
+   ]
+  },
+  {
+   "s": "weed/credential/credential_manager.go",
+   "t": "weed/credential/credential_store.go",
+   "r": "references",
+   "w": 4,
+   "via": [
+    "CredentialManager \u2192 CredentialStore",
+    "NewCredentialManager() \u2192 CredentialStoreTypeName",
+    ".GetStore() \u2192 CredentialStore",
+    "GetAvailableStores() \u2192 CredentialStoreTypeName"
+   ]
+  },
+  {
+   "s": "weed/credential/credential_manager.go",
+   "t": "weed/credential/propagating_store.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".SetMasterClient() \u2192 NewPropagatingCredentialStore()"
+   ]
+  },
+  {
+   "s": "weed/credential/credential_manager.go",
+   "t": "weed/filer/s3iam_conf.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".LoadS3ConfigFile() \u2192 ParseS3ConfigurationFromBytes()"
+   ]
+  },
+  {
+   "s": "weed/credential/credential_manager.go",
+   "t": "weed/s3api/policy_engine/",
+   "r": "imports_from",
+   "w": 7,
+   "via": []
+  },
+  {
+   "s": "weed/credential/credential_manager.go",
+   "t": "weed/s3api/policy_engine/",
+   "r": "references",
+   "w": 11,
+   "via": [
+    ".GetPolicies() \u2192 PolicyDocument",
+    ".PutPolicy() \u2192 PolicyDocument",
+    ".GetPolicy() \u2192 PolicyDocument",
+    ".CreatePolicy() \u2192 PolicyDocument"
+   ]
+  },
+  {
+   "s": "weed/credential/credential_store.go",
+   "t": "weed/s3api/policy_engine/",
+   "r": "imports_from",
+   "w": 7,
+   "via": []
+  },
+  {
+   "s": "weed/credential/credential_store.go",
+   "t": "weed/s3api/policy_engine/",
+   "r": "references",
+   "w": 13,
+   "via": [
+    ".GetPolicies() \u2192 PolicyDocument",
+    ".PutPolicy() \u2192 PolicyDocument",
+    ".GetPolicy() \u2192 PolicyDocument",
+    ".GetPolicies() \u2192 PolicyDocument"
+   ]
+  },
+  {
+   "s": "weed/credential/propagating_store.go",
+   "t": "weed/credential/credential_store.go",
+   "r": "embeds",
+   "w": 1,
+   "via": [
+    "PropagatingCredentialStore \u2192 CredentialStore"
+   ]
+  },
+  {
+   "s": "weed/credential/propagating_store.go",
+   "t": "weed/credential/credential_store.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "NewPropagatingCredentialStore() \u2192 CredentialStore"
+   ]
+  },
+  {
+   "s": "weed/credential/propagating_store.go",
+   "t": "weed/s3api/policy_engine/",
+   "r": "imports_from",
+   "w": 7,
+   "via": []
+  },
+  {
+   "s": "weed/credential/propagating_store.go",
+   "t": "weed/s3api/policy_engine/",
+   "r": "references",
+   "w": 10,
+   "via": [
+    ".LoadInlinePolicies() \u2192 PolicyDocument",
+    ".PutPolicy() \u2192 PolicyDocument",
+    ".LoadInlinePolicies() \u2192 PolicyDocument",
+    ".PutUserInlinePolicy() \u2192 PolicyDocument"
+   ]
+  },
   {
    "s": "weed/filer/abstract_sql/",
    "t": "weed/filer/entry.go",
@@ -3699,6 +4460,16 @@
    "via": [
     ".LoadConfiguration() \u2192 .SetStore()",
     ".LoadConfiguration() \u2192 .settleFilerStoreSignature()"
+   ]
+  },
+  {
+   "s": "weed/filer/empty_folder_cleanup/empty_folder_cleaner.go",
+   "t": "weed/cluster/lock_manager/lock_ring.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "EmptyFolderCleaner \u2192 LockRing",
+    "NewEmptyFolderCleaner() \u2192 LockRing"
    ]
   },
   {
@@ -4281,6 +5052,34 @@
   },
   {
    "s": "weed/filer/filer.go",
+   "t": "weed/cluster/lock_manager/distributed_lock_manager.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "NewFiler() \u2192 NewDistributedLockManager()"
+   ]
+  },
+  {
+   "s": "weed/filer/filer.go",
+   "t": "weed/cluster/lock_manager/distributed_lock_manager.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "Filer \u2192 DistributedLockManager"
+   ]
+  },
+  {
+   "s": "weed/filer/filer.go",
+   "t": "weed/cluster/master_client.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".ListExistingPeerUpdates() \u2192 LookupClusterLeader()",
+    ".ListExistingPeerUpdates() \u2192 ListExistingPeerUpdates()"
+   ]
+  },
+  {
+   "s": "weed/filer/filer.go",
    "t": "weed/filer/assign_pool.go",
    "r": "references",
    "w": 1,
@@ -4582,6 +5381,24 @@
    "r": "imports_from",
    "w": 1,
    "via": []
+  },
+  {
+   "s": "weed/filer/filer.go",
+   "t": "weed/util/log_buffer/log_buffer.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "NewFiler() \u2192 NewLogBuffer()"
+   ]
+  },
+  {
+   "s": "weed/filer/filer.go",
+   "t": "weed/util/log_buffer/log_buffer.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "Filer \u2192 LogBuffer"
+   ]
   },
   {
    "s": "weed/filer/filer_clock.go",
@@ -5050,6 +5867,26 @@
    ]
   },
   {
+   "s": "weed/filer/filer_notify.go",
+   "t": "weed/util/log_buffer/log_buffer.go",
+   "r": "references",
+   "w": 3,
+   "via": [
+    "notifyRenameTarget() \u2192 LogBuffer",
+    ".logFlushFunc() \u2192 LogBuffer",
+    ".ReadPersistedLogBuffer() \u2192 EachLogEntryFuncType"
+   ]
+  },
+  {
+   "s": "weed/filer/filer_notify.go",
+   "t": "weed/util/log_buffer/log_read.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".ReadPersistedLogBuffer() \u2192 MessagePosition"
+   ]
+  },
+  {
    "s": "weed/filer/filer_notify_append.go",
    "t": "weed/filer/filechunks.go",
    "r": "calls",
@@ -5142,6 +5979,18 @@
     ".lastShippedLogEntryTsNs() \u2192 FileChunk",
     ".lastStreamedLogEntryTsNs() \u2192 FileChunk",
     ".CollectLogFileRefs() \u2192 LogFileChunkRef"
+   ]
+  },
+  {
+   "s": "weed/filer/filer_notify_read.go",
+   "t": "weed/util/log_buffer/log_read.go",
+   "r": "references",
+   "w": 5,
+   "via": [
+    ".collectPersistedLogBuffer() \u2192 MessagePosition",
+    ".CollectLogFileRefs() \u2192 MessagePosition",
+    ".HasPersistedLogFiles() \u2192 MessagePosition",
+    "NewOrderedLogVisitor() \u2192 MessagePosition"
    ]
   },
   {
@@ -5249,6 +6098,15 @@
    "via": [
     ".onRemoteDeletionEvents() \u2192 MetadataEventSourceFullPath()",
     ".onRemoteDeletionEvents() \u2192 MetadataEventTargetFullPath()"
+   ]
+  },
+  {
+   "s": "weed/filer/filer_remote_tombstone.go",
+   "t": "weed/util/log_buffer/log_read.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".rebuildRemoteDeletionTombstones() \u2192 NewMessagePosition()"
    ]
   },
   {
@@ -5560,6 +6418,15 @@
   },
   {
    "s": "weed/filer/meta_aggregator.go",
+   "t": "weed/cluster/master_client.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".listMasterFilers() \u2192 ListExistingPeerUpdates()"
+   ]
+  },
+  {
+   "s": "weed/filer/meta_aggregator.go",
    "t": "weed/filer/entry.go",
    "r": "calls",
    "w": 2,
@@ -5665,6 +6532,24 @@
    "via": [
     ".doSubscribeToOneFiler() \u2192 MetadataEventSourceFullPath()",
     ".doSubscribeToOneFiler() \u2192 MetadataEventTargetFullPath()"
+   ]
+  },
+  {
+   "s": "weed/filer/meta_aggregator.go",
+   "t": "weed/util/log_buffer/log_buffer.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "NewMetaAggregator() \u2192 NewLogBuffer()"
+   ]
+  },
+  {
+   "s": "weed/filer/meta_aggregator.go",
+   "t": "weed/util/log_buffer/log_buffer.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "MetaAggregator \u2192 LogBuffer"
    ]
   },
   {
@@ -5782,6 +6667,42 @@
    "w": 1,
    "via": [
     "RegisterPlacementOverlay() \u2192 Filer"
+   ]
+  },
+  {
+   "s": "weed/filer/posixlock/manager.go",
+   "t": "weed/filer/posixlock/posixlock.go",
+   "r": "references",
+   "w": 4,
+   "via": [
+    "Manager \u2192 Set",
+    ".live() \u2192 Set",
+    ".afterRelease() \u2192 Set",
+    "setHasSession() \u2192 Set"
+   ]
+  },
+  {
+   "s": "weed/filer/posixlock/posixlock.go",
+   "t": "weed/filer/posixlock/manager.go",
+   "r": "calls",
+   "w": 5,
+   "via": [
+    ".ReleaseOwner() \u2192 Session",
+    ".ReleaseFlockOwner() \u2192 Session",
+    ".ReleasePosixOwner() \u2192 Session",
+    ".ReleaseSession() \u2192 Session"
+   ]
+  },
+  {
+   "s": "weed/filer/posixlock/posixlock.go",
+   "t": "weed/filer/posixlock/manager.go",
+   "r": "references",
+   "w": 6,
+   "via": [
+    ".Session() \u2192 Session",
+    ".ReleaseOwner() \u2192 Session",
+    ".ReleaseFlockOwner() \u2192 Session",
+    ".ReleasePosixOwner() \u2192 Session"
    ]
   },
   {
@@ -6308,6 +7229,842 @@
    ]
   },
   {
+   "s": "weed/iam/helpers.go",
+   "t": "weed/s3api/s3_constants/",
+   "r": "imports_from",
+   "w": 14,
+   "via": []
+  },
+  {
+   "s": "weed/iam/integration/cached_role_store_generic.go",
+   "t": "weed/iam/integration/iam_manager.go",
+   "r": "references",
+   "w": 7,
+   "via": [
+    ".Get() \u2192 RoleDefinition",
+    ".Store() \u2192 RoleDefinition",
+    "GenericCachedRoleStore \u2192 RoleDefinition",
+    ".StoreRole() \u2192 RoleDefinition"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/cached_role_store_generic.go",
+   "t": "weed/iam/integration/role_store.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "NewGenericCachedRoleStore() \u2192 NewFilerRoleStore()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/cached_role_store_generic.go",
+   "t": "weed/iam/integration/role_store.go",
+   "r": "references",
+   "w": 3,
+   "via": [
+    "RoleStoreAdapter \u2192 RoleStore",
+    "NewRoleStoreAdapter() \u2192 RoleStore",
+    ".UpdateRole() \u2192 RoleUpdate"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/cached_role_store_generic.go",
+   "t": "weed/iam/util/",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "NewGenericCachedRoleStore() \u2192 NewCachedStore()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/cached_role_store_generic.go",
+   "t": "weed/iam/util/",
+   "r": "embeds",
+   "w": 1,
+   "via": [
+    "GenericCachedRoleStore \u2192 CachedStore"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/cached_role_store_generic.go",
+   "t": "weed/iam/util/",
+   "r": "imports_from",
+   "w": 1,
+   "via": []
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/iam/integration/cached_role_store_generic.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".createRoleStoreWithProvider() \u2192 NewGenericCachedRoleStore()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/iam/integration/oidc_provider_audit.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".emitOIDCAudit() \u2192 .Emit()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/iam/integration/oidc_provider_audit.go",
+   "r": "references",
+   "w": 3,
+   "via": [
+    "IAMManager \u2192 OIDCProviderAuditSink",
+    ".SetOIDCProviderAuditSink() \u2192 OIDCProviderAuditSink",
+    ".emitOIDCAudit() \u2192 OIDCProviderAuditEventType"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/iam/integration/oidc_provider_store.go",
+   "r": "calls",
+   "w": 22,
+   "via": [
+    ".GetOIDCProvider() \u2192 copyOIDCProviderRecord()",
+    ".ListOIDCProviders() \u2192 copyOIDCProviderRecord()",
+    ".installOIDCProviderStore() \u2192 copyOIDCProviderRecord()",
+    "staticOIDCProviderRecords() \u2192 DeriveOIDCProviderARN()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/iam/integration/oidc_provider_store.go",
+   "r": "references",
+   "w": 19,
+   "via": [
+    "IAMManager \u2192 OIDCProviderStore",
+    "IAMManager \u2192 OIDCProviderRecord",
+    ".SetOIDCProviderStore() \u2192 OIDCProviderStore",
+    ".GetOIDCProviderStore() \u2192 OIDCProviderStore"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/iam/integration/role_store.go",
+   "r": "calls",
+   "w": 8,
+   "via": [
+    ".createRoleStoreWithProvider() \u2192 NewFilerRoleStore()",
+    ".createRoleStoreWithProvider() \u2192 NewMemoryRoleStore()",
+    ".CreateRole() \u2192 .StoreRole()",
+    ".UpdateRole() \u2192 .UpdateRole()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/iam/integration/role_store.go",
+   "r": "references",
+   "w": 6,
+   "via": [
+    "IAMManager \u2192 RoleStore",
+    ".GetRoleStore() \u2192 RoleStore",
+    ".SetRoleStore() \u2192 RoleStore",
+    ".createRoleStoreWithProvider() \u2192 RoleStore"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/iam/integration/session_revocation.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".RevokeSession() \u2192 .Revoke()",
+    ".IsSessionRevoked() \u2192 .IsRevoked()",
+    ".PurgeRevokedSessions() \u2192 .Purge()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/iam/integration/session_revocation.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "IAMManager \u2192 SessionRevocationStore",
+    ".SetSessionRevocationStore() \u2192 SessionRevocationStore"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/iam/oidc/",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "buildOIDCProviderFromRecord() \u2192 NewOIDCProvider()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/iam/oidc/",
+   "r": "imports_from",
+   "w": 1,
+   "via": []
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/iam/oidc/",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "oidcManagedProvider \u2192 OIDCProvider",
+    "buildOIDCProviderFromRecord() \u2192 OIDCProvider"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/iam/policy/policy_engine.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".Initialize() \u2192 NewPolicyEngine()",
+    "PrepareRoleDefinition() \u2192 ValidateTrustPolicyDocument()",
+    ".IsActionAllowed() \u2192 ValidatePolicyDocument()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/iam/policy/policy_engine.go",
+   "r": "references",
+   "w": 7,
+   "via": [
+    "IAMManager \u2192 PolicyEngine",
+    "IAMConfig \u2192 PolicyEngineConfig",
+    "RoleDefinition \u2192 PolicyDocument",
+    ".CreatePolicy() \u2192 PolicyDocument"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/iam/providers/",
+   "r": "imports_from",
+   "w": 2,
+   "via": []
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/iam/providers/",
+   "r": "references",
+   "w": 2,
+   "via": [
+    ".RegisterIdentityProvider() \u2192 IdentityProvider",
+    ".ValidateTrustPolicyForCredentials() \u2192 ExternalIdentity"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/iam/sts/sts_service.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".Initialize() \u2192 NewSTSService()",
+    ".AssumeRoleWithWebIdentity() \u2192 IsClaimBasedPolicyRoleArn()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/iam/sts/sts_service.go",
+   "r": "references",
+   "w": 13,
+   "via": [
+    "IAMManager \u2192 STSService",
+    "IAMConfig \u2192 STSConfig",
+    ".checkSessionRoleBinding() \u2192 SessionInfo",
+    ".installOIDCProviderStore() \u2192 STSConfig"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/iam/utils/arn_utils.go",
+   "r": "calls",
+   "w": 11,
+   "via": [
+    ".checkSessionRoleBinding() \u2192 ExtractRoleNameFromArn()",
+    ".AssumeRoleWithWebIdentity() \u2192 ExtractRoleNameFromArn()",
+    ".enforceProviderAccountScope() \u2192 ParseRoleARN()",
+    ".AssumeRoleWithCredentials() \u2192 ExtractRoleNameFromArn()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/s3api/policy_engine/",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "setPrincipalContext() \u2192 ExtractPrincipalVariables()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/iam_manager.go",
+   "t": "weed/s3api/policy_engine/",
+   "r": "imports_from",
+   "w": 7,
+   "via": []
+  },
+  {
+   "s": "weed/iam/integration/iam_manager_trust.go",
+   "t": "weed/iam/integration/iam_manager.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".ResolveRoleForPrincipal() \u2192 .getFilerAddress()",
+    ".ResolveRoleForPrincipal() \u2192 .evaluateTrustPolicy()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/iam_manager_trust.go",
+   "t": "weed/iam/integration/iam_manager.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".ResolveRoleForPrincipal() \u2192 RoleDefinition"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/iam_manager_trust.go",
+   "t": "weed/iam/utils/arn_utils.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".ResolveRoleForPrincipal() \u2192 ExtractRoleNameFromArn()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/oidc_provider_store.go",
+   "t": "weed/iam/integration/role_store.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".UpdateProvider() \u2192 isEntryWriteConflict()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/oidc_provider_store.go",
+   "t": "weed/iam/integration/stored_name_rekey.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".withFilerClient() \u2192 .ensure()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/oidc_provider_store.go",
+   "t": "weed/iam/integration/stored_name_rekey.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "FilerOIDCProviderStore \u2192 storedNameRekey"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/oidc_provider_store.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 3,
+   "via": [
+    ".deleteProviderEntryIfUnchanged() \u2192 SeaweedFilerClient",
+    ".deleteProviderEntryIfUnchanged() \u2192 Entry",
+    ".withFilerClient() \u2192 SeaweedFilerClient"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/oidc_provider_store.go",
+   "t": "weed/pb/filer_pb/filer_pb_helper.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".GetProviderByARN() \u2192 LookupEntry()",
+    ".UpdateProvider() \u2192 LookupEntry()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/oidc_provider_store.go",
+   "t": "weed/s3api/s3_constants/",
+   "r": "imports_from",
+   "w": 14,
+   "via": []
+  },
+  {
+   "s": "weed/iam/integration/role_store.go",
+   "t": "weed/iam/integration/iam_manager.go",
+   "r": "references",
+   "w": 12,
+   "via": [
+    ".StoreRole() \u2192 RoleDefinition",
+    ".GetRole() \u2192 RoleDefinition",
+    "MemoryRoleStore \u2192 RoleDefinition",
+    ".StoreRole() \u2192 RoleDefinition"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/role_store.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 4,
+   "via": [
+    ".deleteRoleEntryIfUnchanged() \u2192 SeaweedFilerClient",
+    ".deleteRoleEntryIfUnchanged() \u2192 Entry",
+    "isEntryWriteConflict() \u2192 CreateEntryResponse",
+    ".withFilerClient() \u2192 SeaweedFilerClient"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/role_store.go",
+   "t": "weed/pb/filer_pb/filer_pb_helper.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".UpdateRole() \u2192 LookupEntry()",
+    ".GetRole() \u2192 LookupEntry()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/role_store.go",
+   "t": "weed/s3api/s3_constants/",
+   "r": "imports_from",
+   "w": 14,
+   "via": []
+  },
+  {
+   "s": "weed/iam/integration/session_revocation.go",
+   "t": "weed/iam/integration/stored_name_rekey.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".withFilerClient() \u2192 .ensure()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/session_revocation.go",
+   "t": "weed/iam/integration/stored_name_rekey.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "FilerSessionRevocationStore \u2192 storedNameRekey"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/session_revocation.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".withFilerClient() \u2192 SeaweedFilerClient"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/session_revocation.go",
+   "t": "weed/pb/filer_pb/filer_client.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".Purge() \u2192 DoRemove()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/stored_name_rekey.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 9,
+   "via": [
+    ".ensure() \u2192 SeaweedFilerClient",
+    ".run() \u2192 SeaweedFilerClient",
+    ".move() \u2192 SeaweedFilerClient",
+    ".move() \u2192 Entry"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/stored_name_rekey.go",
+   "t": "weed/pb/filer_pb/filer_pb_helper.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".move() \u2192 LookupEntry()"
+   ]
+  },
+  {
+   "s": "weed/iam/integration/stored_name_rekey.go",
+   "t": "weed/s3api/s3_constants/",
+   "r": "imports_from",
+   "w": 14,
+   "via": []
+  },
+  {
+   "s": "weed/iam/ldap/",
+   "t": "weed/iam/providers/",
+   "r": "imports_from",
+   "w": 2,
+   "via": []
+  },
+  {
+   "s": "weed/iam/ldap/",
+   "t": "weed/iam/providers/",
+   "r": "references",
+   "w": 3,
+   "via": [
+    ".Authenticate() \u2192 ExternalIdentity",
+    ".GetUserInfo() \u2192 ExternalIdentity",
+    ".ValidateToken() \u2192 TokenClaims"
+   ]
+  },
+  {
+   "s": "weed/iam/oidc/",
+   "t": "weed/iam/providers/",
+   "r": "imports_from",
+   "w": 2,
+   "via": []
+  },
+  {
+   "s": "weed/iam/oidc/",
+   "t": "weed/iam/providers/",
+   "r": "references",
+   "w": 10,
+   "via": [
+    "OIDCConfig \u2192 RoleMapping",
+    ".GetRoleMapping() \u2192 RoleMapping",
+    ".Authenticate() \u2192 ExternalIdentity",
+    ".GetUserInfo() \u2192 ExternalIdentity"
+   ]
+  },
+  {
+   "s": "weed/iam/policy/cached_policy_store_generic.go",
+   "t": "weed/iam/policy/policy_engine.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "PolicyStoreAdapter \u2192 PolicyStore",
+    "NewPolicyStoreAdapter() \u2192 PolicyStore"
+   ]
+  },
+  {
+   "s": "weed/iam/policy/cached_policy_store_generic.go",
+   "t": "weed/iam/policy/policy_store.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "NewGenericCachedPolicyStore() \u2192 NewFilerPolicyStore()"
+   ]
+  },
+  {
+   "s": "weed/iam/policy/cached_policy_store_generic.go",
+   "t": "weed/iam/util/",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "NewGenericCachedPolicyStore() \u2192 NewCachedStore()"
+   ]
+  },
+  {
+   "s": "weed/iam/policy/cached_policy_store_generic.go",
+   "t": "weed/iam/util/",
+   "r": "embeds",
+   "w": 1,
+   "via": [
+    "GenericCachedPolicyStore \u2192 CachedStore"
+   ]
+  },
+  {
+   "s": "weed/iam/policy/cached_policy_store_generic.go",
+   "t": "weed/iam/util/",
+   "r": "imports_from",
+   "w": 1,
+   "via": []
+  },
+  {
+   "s": "weed/iam/policy/policy_engine.go",
+   "t": "weed/iam/policy/cached_policy_store_generic.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".createPolicyStore() \u2192 NewGenericCachedPolicyStore()",
+    ".createPolicyStoreWithProvider() \u2192 NewGenericCachedPolicyStore()"
+   ]
+  },
+  {
+   "s": "weed/iam/policy/policy_engine.go",
+   "t": "weed/iam/policy/policy_store.go",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    ".createPolicyStore() \u2192 NewMemoryPolicyStore()",
+    ".createPolicyStore() \u2192 NewFilerPolicyStore()",
+    ".createPolicyStoreWithProvider() \u2192 NewMemoryPolicyStore()",
+    ".createPolicyStoreWithProvider() \u2192 NewFilerPolicyStore()"
+   ]
+  },
+  {
+   "s": "weed/iam/policy/policy_engine.go",
+   "t": "weed/iam/utils/arn_utils.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".statementMatches() \u2192 ExtractRoleNameFromArn()"
+   ]
+  },
+  {
+   "s": "weed/iam/policy/policy_engine.go",
+   "t": "weed/s3api/policy_engine/",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".contextValue() \u2192 CanonicalConditionKey()",
+    "expandPolicyVariables() \u2192 CanonicalConditionKey()"
+   ]
+  },
+  {
+   "s": "weed/iam/policy/policy_engine.go",
+   "t": "weed/s3api/policy_engine/",
+   "r": "imports_from",
+   "w": 7,
+   "via": []
+  },
+  {
+   "s": "weed/iam/policy/policy_store.go",
+   "t": "weed/credential/validation.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".isSupportedPolicyName() \u2192 ValidatePolicyName()"
+   ]
+  },
+  {
+   "s": "weed/iam/policy/policy_store.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 3,
+   "via": [
+    ".withFilerClient() \u2192 SeaweedFilerClient",
+    ".deleteLegacyPolicyFileIfPresent() \u2192 SeaweedFilerClient",
+    ".savePolicyFile() \u2192 SeaweedFilerClient"
+   ]
+  },
+  {
+   "s": "weed/iam/sts/provider_factory.go",
+   "t": "weed/iam/ldap/",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".createLDAPProvider() \u2192 NewLDAPProvider()"
+   ]
+  },
+  {
+   "s": "weed/iam/sts/provider_factory.go",
+   "t": "weed/iam/ldap/",
+   "r": "imports_from",
+   "w": 1,
+   "via": []
+  },
+  {
+   "s": "weed/iam/sts/provider_factory.go",
+   "t": "weed/iam/oidc/",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".createOIDCProvider() \u2192 NewOIDCProvider()"
+   ]
+  },
+  {
+   "s": "weed/iam/sts/provider_factory.go",
+   "t": "weed/iam/oidc/",
+   "r": "imports_from",
+   "w": 1,
+   "via": []
+  },
+  {
+   "s": "weed/iam/sts/provider_factory.go",
+   "t": "weed/iam/oidc/",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".convertToOIDCConfig() \u2192 OIDCConfig"
+   ]
+  },
+  {
+   "s": "weed/iam/sts/provider_factory.go",
+   "t": "weed/iam/providers/",
+   "r": "imports_from",
+   "w": 2,
+   "via": []
+  },
+  {
+   "s": "weed/iam/sts/provider_factory.go",
+   "t": "weed/iam/providers/",
+   "r": "references",
+   "w": 6,
+   "via": [
+    ".CreateProvider() \u2192 IdentityProvider",
+    ".createOIDCProvider() \u2192 IdentityProvider",
+    ".createLDAPProvider() \u2192 IdentityProvider",
+    ".createSAMLProvider() \u2192 IdentityProvider"
+   ]
+  },
+  {
+   "s": "weed/iam/sts/session_claims.go",
+   "t": "weed/iam/sts/sts_service.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".ToSessionInfo() \u2192 SessionInfo"
+   ]
+  },
+  {
+   "s": "weed/iam/sts/session_claims.go",
+   "t": "weed/iam/sts/token_utils.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".ToSessionInfo() \u2192 .GenerateTemporaryCredentials()"
+   ]
+  },
+  {
+   "s": "weed/iam/sts/session_claims.go",
+   "t": "weed/iam/sts/token_utils.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".ToSessionInfo() \u2192 CredentialGenerator"
+   ]
+  },
+  {
+   "s": "weed/iam/sts/session_policy.go",
+   "t": "weed/iam/policy/policy_engine.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "NormalizeSessionPolicy() \u2192 ValidatePolicyDocument()"
+   ]
+  },
+  {
+   "s": "weed/iam/sts/sts_service.go",
+   "t": "weed/iam/providers/",
+   "r": "imports_from",
+   "w": 2,
+   "via": []
+  },
+  {
+   "s": "weed/iam/sts/sts_service.go",
+   "t": "weed/iam/providers/",
+   "r": "references",
+   "w": 17,
+   "via": [
+    ".ValidateTrustPolicyForCredentials() \u2192 ExternalIdentity",
+    "STSService \u2192 IdentityProvider",
+    "STSService \u2192 IdentityProvider",
+    "ScopedOIDCProvider \u2192 IdentityProvider"
+   ]
+  },
+  {
+   "s": "weed/iam/sts/sts_service.go",
+   "t": "weed/iam/sts/provider_factory.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".loadProvidersFromConfig() \u2192 NewProviderFactory()"
+   ]
+  },
+  {
+   "s": "weed/iam/sts/sts_service.go",
+   "t": "weed/iam/sts/session_claims.go",
+   "r": "calls",
+   "w": 5,
+   "via": [
+    ".AssumeRoleWithWebIdentity() \u2192 ComputeParentUser()",
+    ".AssumeRoleWithWebIdentity() \u2192 NewSTSSessionClaims()",
+    ".issueSession() \u2192 NewSTSSessionClaims()",
+    ".AssumeRoleForPrincipal() \u2192 .WithSourceAccessKeyId()"
+   ]
+  },
+  {
+   "s": "weed/iam/sts/sts_service.go",
+   "t": "weed/iam/sts/session_policy.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".AssumeRoleWithWebIdentity() \u2192 NormalizeSessionPolicy()",
+    ".AssumeRoleWithCredentials() \u2192 NormalizeSessionPolicy()",
+    ".AssumeRoleForPrincipal() \u2192 NormalizeSessionPolicy()"
+   ]
+  },
+  {
+   "s": "weed/iam/sts/sts_service.go",
+   "t": "weed/iam/sts/token_utils.go",
+   "r": "calls",
+   "w": 12,
+   "via": [
+    ".Initialize() \u2192 NewTokenGenerator()",
+    ".Initialize() \u2192 NewCredentialGenerator()",
+    ".AssumeRoleWithWebIdentity() \u2192 GenerateSessionId()",
+    ".AssumeRoleWithWebIdentity() \u2192 GenerateAssumedRoleArn()"
+   ]
+  },
+  {
+   "s": "weed/iam/sts/sts_service.go",
+   "t": "weed/iam/sts/token_utils.go",
+   "r": "references",
+   "w": 4,
+   "via": [
+    "STSService \u2192 TokenGenerator",
+    "STSService \u2192 CredentialGenerator",
+    ".GetTokenGenerator() \u2192 TokenGenerator",
+    ".GetCredentialGenerator() \u2192 CredentialGenerator"
+   ]
+  },
+  {
+   "s": "weed/iam/sts/sts_service.go",
+   "t": "weed/iam/utils/arn_utils.go",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    ".AssumeRoleWithWebIdentity() \u2192 ParseRoleARN()",
+    "roleMappingRefuses() \u2192 ExtractRoleNameFromArn()",
+    ".validateRoleAssumptionForWebIdentity() \u2192 ParseRoleARN()",
+    ".validateRoleAssumptionForCredentials() \u2192 ParseRoleARN()"
+   ]
+  },
+  {
+   "s": "weed/iam/sts/token_utils.go",
+   "t": "weed/iam/sts/session_claims.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".GenerateSessionToken() \u2192 NewSTSSessionClaims()",
+    ".ValidateJWTWithClaims() \u2192 .IsValid()"
+   ]
+  },
+  {
+   "s": "weed/iam/sts/token_utils.go",
+   "t": "weed/iam/sts/session_claims.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    ".GenerateJWTWithClaims() \u2192 STSSessionClaims",
+    ".ValidateJWTWithClaims() \u2192 STSSessionClaims"
+   ]
+  },
+  {
+   "s": "weed/iam/sts/token_utils.go",
+   "t": "weed/iam/sts/sts_service.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".GenerateTemporaryCredentials() \u2192 Credentials"
+   ]
+  },
+  {
+   "s": "weed/iam/sts/token_utils.go",
+   "t": "weed/iam/utils/arn_utils.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "GenerateAssumedRoleArn() \u2192 ExtractRoleNameFromArn()"
+   ]
+  },
+  {
    "s": "weed/pb/filer_pb/append_resend.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
@@ -6463,6 +8220,35 @@
    "r": "imports_from",
    "w": 14,
    "via": []
+  },
+  {
+   "s": "weed/s3api/auth_credentials.go",
+   "t": "weed/credential/config_loader.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "NewIdentityAccessManagementWithStore() \u2192 NewCredentialManagerWithDefaults()"
+   ]
+  },
+  {
+   "s": "weed/s3api/auth_credentials.go",
+   "t": "weed/credential/credential_manager.go",
+   "r": "references",
+   "w": 3,
+   "via": [
+    "IdentityAccessManagement \u2192 CredentialManager",
+    ".GetCredentialManager() \u2192 CredentialManager",
+    ".SetCredentialManagerForTest() \u2192 CredentialManager"
+   ]
+  },
+  {
+   "s": "weed/s3api/auth_credentials.go",
+   "t": "weed/credential/credential_store.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "NewIdentityAccessManagementWithStore() \u2192 CredentialStoreTypeName"
+   ]
   },
   {
    "s": "weed/s3api/auth_credentials.go",
@@ -6989,6 +8775,15 @@
   },
   {
    "s": "weed/s3api/auth_signature_v4.go",
+   "t": "weed/iam/sts/session_claims.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".validateSTSSessionToken() \u2192 ResolveIdentityClaim()"
+   ]
+  },
+  {
+   "s": "weed/s3api/auth_signature_v4.go",
    "t": "weed/s3api/auth_credentials.go",
    "r": "calls",
    "w": 8,
@@ -7134,15 +8929,6 @@
    "w": 1,
    "via": [
     "buildBucketMetadata() \u2192 ScrubCipherKeys()"
-   ]
-  },
-  {
-   "s": "weed/s3api/bucket_metadata.go",
-   "t": "weed/s3api/cors/",
-   "r": "references",
-   "w": 1,
-   "via": [
-    "BucketMetaData \u2192 CORSConfiguration"
    ]
   },
   {
@@ -7326,6 +9112,15 @@
    "w": 1,
    "via": [
     ".isTableBucket() \u2192 IsTableBucketEntry()"
+   ]
+  },
+  {
+   "s": "weed/s3api/bucket_size_metrics.go",
+   "t": "weed/cluster/lock_client.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".startBucketSizeMetricsLoop() \u2192 NewLockClient()"
    ]
   },
   {
@@ -9956,6 +11751,55 @@
   },
   {
    "s": "weed/s3api/s3_iam_middleware.go",
+   "t": "weed/iam/integration/iam_manager.go",
+   "r": "references",
+   "w": 5,
+   "via": [
+    ".GetIAMManager() \u2192 IAMManager",
+    "S3IAMIntegration \u2192 IAMManager",
+    "NewS3IAMIntegration() \u2192 IAMManager",
+    ".GetIAMManager() \u2192 IAMManager"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3_iam_middleware.go",
+   "t": "weed/iam/providers/",
+   "r": "imports_from",
+   "w": 2,
+   "via": []
+  },
+  {
+   "s": "weed/s3api/s3_iam_middleware.go",
+   "t": "weed/iam/providers/",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".selectPrimaryRole() \u2192 ExternalIdentity"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3_iam_middleware.go",
+   "t": "weed/iam/sts/session_claims.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".AuthenticateJWT() \u2192 ComputeParentUser()",
+    ".AuthenticateJWT() \u2192 ResolveIdentityClaim()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3_iam_middleware.go",
+   "t": "weed/iam/sts/sts_service.go",
+   "r": "references",
+   "w": 3,
+   "via": [
+    ".ValidateSessionToken() \u2192 SessionInfo",
+    "S3IAMIntegration \u2192 STSService",
+    ".ValidateSessionToken() \u2192 SessionInfo"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3_iam_middleware.go",
    "t": "weed/s3api/auth_credentials.go",
    "r": "calls",
    "w": 2,
@@ -10454,18 +12298,6 @@
    "w": 1,
    "via": [
     ".newBucketConfigFromEntry() \u2192 bucketOwnerAccountId()"
-   ]
-  },
-  {
-   "s": "weed/s3api/s3api_bucket_config.go",
-   "t": "weed/s3api/bucket_metadata.go",
-   "r": "references",
-   "w": 7,
-   "via": [
-    "NewBucketMetadata() \u2192 BucketMetaData",
-    ".getBucketMetadata() \u2192 BucketMetaData",
-    ".loadBucketMetadataFromFiler() \u2192 BucketMetaData",
-    ".setBucketMetadata() \u2192 BucketMetaData"
    ]
   },
   {
@@ -11842,6 +13674,15 @@
   },
   {
    "s": "weed/s3api/s3api_bucket_policy_handlers.go",
+   "t": "weed/iam/integration/iam_manager.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".bucketPolicyIAMManager() \u2192 IAMManager"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_bucket_policy_handlers.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
    "w": 2,
@@ -12695,6 +14536,77 @@
   },
   {
    "s": "weed/s3api/s3api_embedded_iam.go",
+   "t": "weed/credential/credential_manager.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "EmbeddedIamApi \u2192 CredentialManager",
+    "NewEmbeddedIamApi() \u2192 CredentialManager"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_embedded_iam.go",
+   "t": "weed/credential/validation.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".CreateServiceAccount() \u2192 ValidateServiceAccountId()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_embedded_iam.go",
+   "t": "weed/iam/helpers.go",
+   "r": "calls",
+   "w": 10,
+   "via": [
+    "iamHash() \u2192 Hash()",
+    "iamStringWithCharset() \u2192 GenerateRandomString()",
+    "iamStringSlicesEqual() \u2192 StringSlicesEqual()",
+    "iamMapToStatementAction() \u2192 MapToStatementAction()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_embedded_iam.go",
+   "t": "weed/iam/integration/role_store.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".DeletePolicy() \u2192 RolesAttachingPolicy()",
+    ".ListEntitiesForPolicy() \u2192 RolesAttachingPolicy()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_embedded_iam.go",
+   "t": "weed/iam/redact.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".ExecuteAction() \u2192 RedactSensitiveFormValues()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_embedded_iam.go",
+   "t": "weed/iam/responses.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".ExecuteAction() \u2192 RequestIDSetter"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_embedded_iam.go",
+   "t": "weed/iam/validation.go",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    ".GetAccessKeyLastUsed() \u2192 FindAccessKeyOwner()",
+    ".CreateAccessKey() \u2192 ValidateCallerSuppliedAccessKeyId()",
+    ".CreateAccessKey() \u2192 ValidateCallerSuppliedSecretAccessKey()",
+    ".CreateAccessKey() \u2192 FindAccessKeyOwner()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_embedded_iam.go",
    "t": "weed/s3api/auth_credentials.go",
    "r": "calls",
    "w": 4,
@@ -12819,6 +14731,39 @@
   },
   {
    "s": "weed/s3api/s3api_embedded_iam_oidc.go",
+   "t": "weed/iam/integration/iam_manager.go",
+   "r": "references",
+   "w": 10,
+   "via": [
+    ".createOpenIDConnectProvider() \u2192 IAMManager",
+    ".deleteOpenIDConnectProvider() \u2192 IAMManager",
+    ".addClientIDToOpenIDConnectProvider() \u2192 IAMManager",
+    ".removeClientIDFromOpenIDConnectProvider() \u2192 IAMManager"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_embedded_iam_oidc.go",
+   "t": "weed/iam/integration/oidc_provider_store.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".createOpenIDConnectProvider() \u2192 DeriveOIDCProviderARN()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_embedded_iam_oidc.go",
+   "t": "weed/iam/responses.go",
+   "r": "references",
+   "w": 10,
+   "via": [
+    ".dispatchOIDCProviderAction() \u2192 RequestIDSetter",
+    ".createOpenIDConnectProvider() \u2192 CreateOpenIDConnectProviderResponse",
+    ".deleteOpenIDConnectProvider() \u2192 DeleteOpenIDConnectProviderResponse",
+    ".addClientIDToOpenIDConnectProvider() \u2192 AddClientIDToOpenIDConnectProviderResponse"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_embedded_iam_oidc.go",
    "t": "weed/s3api/s3api_embedded_iam.go",
    "r": "references",
    "w": 12,
@@ -12827,6 +14772,68 @@
     ".createOpenIDConnectProvider() \u2192 iamError",
     ".deleteOpenIDConnectProvider() \u2192 iamError",
     ".addClientIDToOpenIDConnectProvider() \u2192 iamError"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_embedded_iam_role.go",
+   "t": "weed/iam/integration/iam_manager.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    "roleID() \u2192 StaticRoleID()",
+    ".createRole() \u2192 NewRoleID()",
+    ".createRole() \u2192 PrepareRoleDefinition()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_embedded_iam_role.go",
+   "t": "weed/iam/integration/iam_manager.go",
+   "r": "references",
+   "w": 16,
+   "via": [
+    "requireRole() \u2192 IAMManager",
+    "requireRole() \u2192 RoleDefinition",
+    "requireMutableRole() \u2192 IAMManager",
+    "requireMutableRole() \u2192 RoleDefinition"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_embedded_iam_role.go",
+   "t": "weed/iam/integration/role_store.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".createRole() \u2192 ValidateRoleName()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_embedded_iam_role.go",
+   "t": "weed/iam/policy/policy_engine.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "parseTrustPolicy() \u2192 ValidateTrustPolicyDocument()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_embedded_iam_role.go",
+   "t": "weed/iam/policy/policy_engine.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "parseTrustPolicy() \u2192 PolicyDocument"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_embedded_iam_role.go",
+   "t": "weed/iam/responses.go",
+   "r": "references",
+   "w": 10,
+   "via": [
+    ".dispatchRoleAction() \u2192 RequestIDSetter",
+    "toIAMRole() \u2192 IAMRole",
+    ".createRole() \u2192 CreateRoleResponse",
+    ".getRole() \u2192 GetRoleResponse"
    ]
   },
   {
@@ -12937,6 +14944,17 @@
    "w": 1,
    "via": [
     "writeFailureResponse() \u2192 ErrorCode"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_iceberg_credentials.go",
+   "t": "weed/iam/sts/sts_service.go",
+   "r": "references",
+   "w": 3,
+   "via": [
+    ".icebergVendDuration() \u2192 STSService",
+    ".stsService() \u2192 STSService",
+    ".stsService() \u2192 STSService"
    ]
   },
   {
@@ -19785,6 +21803,34 @@
   },
   {
    "s": "weed/s3api/s3api_server.go",
+   "t": "weed/cluster/lock_client.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "newObjectWriteLockClient() \u2192 NewLockClient()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_server.go",
+   "t": "weed/cluster/lock_client.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "S3ApiServer \u2192 LockClient",
+    "newObjectWriteLockClient() \u2192 LockClient"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_server.go",
+   "t": "weed/credential/credential_manager.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "S3ApiServer \u2192 CredentialManager"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_server.go",
    "t": "weed/filer/reader_cache.go",
    "r": "calls",
    "w": 1,
@@ -19808,6 +21854,33 @@
    "w": 1,
    "via": [
     "NewS3ApiServerWithStore() \u2192 NewReaderCacheBudget()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_server.go",
+   "t": "weed/iam/integration/iam_manager.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "loadIAMManagerFromConfig() \u2192 NewIAMManager()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_server.go",
+   "t": "weed/iam/integration/iam_manager.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "loadIAMManagerFromConfig() \u2192 IAMManager"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_server.go",
+   "t": "weed/iam/sts/provider_factory.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "loadIAMManagerFromConfig() \u2192 NewProviderFactory()"
    ]
   },
   {
@@ -20678,6 +22751,78 @@
   },
   {
    "s": "weed/s3api/s3api_sts.go",
+   "t": "weed/iam/ldap/",
+   "r": "imports_from",
+   "w": 1,
+   "via": []
+  },
+  {
+   "s": "weed/s3api/s3api_sts.go",
+   "t": "weed/iam/sts/session_claims.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".handleGetFederationToken() \u2192 NewSTSSessionClaims()",
+    ".prepareSTSCredentials() \u2192 NewSTSSessionClaims()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_sts.go",
+   "t": "weed/iam/sts/session_claims.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".prepareSTSCredentials() \u2192 STSSessionClaims"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_sts.go",
+   "t": "weed/iam/sts/session_policy.go",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    ".handleAssumeRoleWithWebIdentity() \u2192 NormalizeSessionPolicy()",
+    ".handleAssumeRole() \u2192 NormalizeSessionPolicy()",
+    ".handleAssumeRoleWithLDAPIdentity() \u2192 NormalizeSessionPolicy()",
+    ".handleGetFederationToken() \u2192 NormalizeSessionPolicy()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_sts.go",
+   "t": "weed/iam/sts/sts_service.go",
+   "r": "references",
+   "w": 4,
+   "via": [
+    "STSHandlers \u2192 STSService",
+    "NewSTSHandlers() \u2192 STSService",
+    ".assumeRoleWithWebIdentity() \u2192 AssumeRoleWithWebIdentityRequest",
+    ".assumeRoleWithWebIdentity() \u2192 AssumeRoleResponse"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_sts.go",
+   "t": "weed/iam/sts/token_utils.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".handleGetFederationToken() \u2192 GenerateSessionId()",
+    ".prepareSTSCredentials() \u2192 GenerateSessionId()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_sts.go",
+   "t": "weed/iam/utils/arn_utils.go",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    ".handleAssumeRole() \u2192 ExtractRoleNameFromArn()",
+    ".prepareSTSCredentials() \u2192 ExtractRoleNameFromArn()",
+    ".prepareSTSCredentials() \u2192 ExtractRoleNameFromPrincipal()",
+    ".prepareSTSCredentials() \u2192 ExtractUserNameFromPrincipal()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_sts.go",
    "t": "weed/s3api/auth_credentials.go",
    "r": "calls",
    "w": 9,
@@ -21467,6 +23612,15 @@
   },
   {
    "s": "weed/s3api/s3notification/",
+   "t": "weed/cluster/lock_client.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "NewForwarder() \u2192 LockClient"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3notification/",
    "t": "weed/s3api/s3err/",
    "r": "calls",
    "w": 1,
@@ -21488,6 +23642,24 @@
    "w": 1,
    "via": [
     "ConfigError \u2192 ErrorCode"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3tables/catalog_mutation.go",
+   "t": "weed/cluster/lock_client.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".lock() \u2192 NewLockClientVia()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3tables/catalog_mutation.go",
+   "t": "weed/cluster/lock_client.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "tableLocks \u2192 LiveLock"
    ]
   },
   {
@@ -21675,6 +23847,15 @@
     ".loadNamespaceMetadata() \u2192 namespaceMetadata",
     "namespaceMetadataFromEntry() \u2192 namespaceMetadata",
     ".refuseUpdatedMetadataLocation() \u2192 tableMetadataInternal"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3tables/handler.go",
+   "t": "weed/iam/sts/session_claims.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".trustedIssuers() \u2192 IsParentUserID()"
    ]
   },
   {
@@ -22536,6 +24717,15 @@
   },
   {
    "s": "weed/s3api/s3tables/iam.go",
+   "t": "weed/iam/integration/iam_manager.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".IsActionAllowed() \u2192 ActionRequest"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3tables/iam.go",
    "t": "weed/s3api/s3_constants/",
    "r": "calls",
    "w": 6,
@@ -22583,15 +24773,6 @@
     ".EvaluateIAMPolicy() \u2192 PolicyContext",
     ".identityPolicyFor() \u2192 PolicyContext",
     ".authorizeIAMAction() \u2192 PolicyContext"
-   ]
-  },
-  {
-   "s": "weed/s3api/s3tables/iceberg_schema.go",
-   "t": "weed/s3api/s3tables/rowingest/",
-   "r": "calls",
-   "w": 1,
-   "via": [
-    ".IcebergSchema() \u2192 field"
    ]
   },
   {
@@ -22785,6 +24966,16 @@
   },
   {
    "s": "weed/s3api/s3tables/permissions.go",
+   "t": "weed/iam/sts/session_claims.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    "matchesLegacySubject() \u2192 IsParentUserID()",
+    "matchesLegacySubject() \u2192 ComputeParentUser()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3tables/permissions.go",
    "t": "weed/s3api/policy_engine/",
    "r": "calls",
    "w": 4,
@@ -22816,6 +25007,27 @@
    "w": 1,
    "via": [
     "matchPrincipalString() \u2192 normalizePrincipalID()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3tables/rowchannel/",
+   "t": "weed/cluster/lock_client.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "NewLockClient() \u2192 NewLockClientVia()"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3tables/rowchannel/",
+   "t": "weed/cluster/lock_client.go",
+   "r": "references",
+   "w": 4,
+   "via": [
+    "createChannel() \u2192 LiveLock",
+    "NewLockClient() \u2192 LockClient",
+    "mutateChannelHeld() \u2192 LiveLock",
+    "writeChannel() \u2192 LiveLock"
    ]
   },
   {
@@ -23756,6 +25968,24 @@
    "via": [
     "ValidateTags() \u2192 ValidateTags()",
     "ValidateBucketTags() \u2192 ValidateTagsWithLimit()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_peer.go",
+   "t": "weed/cluster/lock_client.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".newLockClient() \u2192 NewLockClient()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_peer.go",
+   "t": "weed/cluster/lock_client.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".newLockClient() \u2192 LockClient"
    ]
   },
   {
@@ -24834,6 +27064,26 @@
   },
   {
    "s": "weed/server/filer_grpc_server_posix_lock.go",
+   "t": "weed/filer/posixlock/manager.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "posixLockAuthority() \u2192 Lease"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_posix_lock.go",
+   "t": "weed/filer/posixlock/posixlock.go",
+   "r": "references",
+   "w": 3,
+   "via": [
+    ".posixCoolingOrWarmup() \u2192 Range",
+    "posixRangeFromPb() \u2192 Range",
+    "posixRangeToPb() \u2192 Range"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_posix_lock.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
    "w": 6,
@@ -25366,6 +27616,42 @@
    ]
   },
   {
+   "s": "weed/server/filer_grpc_server_sub_meta.go",
+   "t": "weed/util/log_buffer/log_buffer.go",
+   "r": "references",
+   "w": 4,
+   "via": [
+    "skipRingRedelivery() \u2192 EachLogEntryFuncType",
+    "skipRingRedelivery() \u2192 EachLogEntryFuncType",
+    "eachLogEntryFn() \u2192 EachLogEntryFuncType",
+    ".maybeSendIdleHeartbeat() \u2192 LogBuffer"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_sub_meta.go",
+   "t": "weed/util/log_buffer/log_read.go",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    ".resolve() \u2192 NewMessagePosition()",
+    ".park() \u2192 NewMessagePosition()",
+    ".SubscribeMetadata() \u2192 NewMessagePosition()",
+    ".subscribeLocalMetadata() \u2192 NewMessagePosition()"
+   ]
+  },
+  {
+   "s": "weed/server/filer_grpc_server_sub_meta.go",
+   "t": "weed/util/log_buffer/log_read.go",
+   "r": "references",
+   "w": 5,
+   "via": [
+    "diskReadAdvanced() \u2192 MessagePosition",
+    ".parkOnGap() \u2192 MessagePosition",
+    ".resolve() \u2192 MessagePosition",
+    ".park() \u2192 MessagePosition"
+   ]
+  },
+  {
    "s": "weed/server/filer_grpc_server_sub_meta_scope.go",
    "t": "weed/pb/filer.proto",
    "r": "embeds",
@@ -25472,6 +27758,123 @@
    "via": [
     ".TraverseBfsMetadata() \u2192 TraverseBfsMetadataRequest",
     ".TraverseBfsMetadata() \u2192 SeaweedFiler_TraverseBfsMetadataServer"
+   ]
+  },
+  {
+   "s": "weed/util/log_buffer/log_buffer.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 3,
+   "via": [
+    "CachedDiskChunk \u2192 LogEntry",
+    ".AddLogEntryToBuffer() \u2192 LogEntry",
+    "unmarshalLogEntryAliased() \u2192 LogEntry"
+   ]
+  },
+  {
+   "s": "weed/util/log_buffer/log_buffer.go",
+   "t": "weed/util/log_buffer/log_read.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    ".GetEarliestPosition() \u2192 MessagePosition",
+    ".ReadFromBuffer() \u2192 MessagePosition"
+   ]
+  },
+  {
+   "s": "weed/util/log_buffer/log_buffer.go",
+   "t": "weed/util/log_buffer/sealed_buffer.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    "NewLogBuffer() \u2192 newSealedBuffers()",
+    ".copyToFlushInternal() \u2192 .SealBuffer()",
+    "sharedBufferView() \u2192 .sharedSnapshot()"
+   ]
+  },
+  {
+   "s": "weed/util/log_buffer/log_buffer.go",
+   "t": "weed/util/log_buffer/sealed_buffer.go",
+   "r": "references",
+   "w": 3,
+   "via": [
+    "LogBuffer \u2192 SealedBuffers",
+    ".noteEvicted() \u2192 MemBuffer",
+    "sharedBufferView() \u2192 MemBuffer"
+   ]
+  },
+  {
+   "s": "weed/util/log_buffer/log_read.go",
+   "t": "weed/util/log_buffer/log_buffer.go",
+   "r": "calls",
+   "w": 14,
+   "via": [
+    ".LoopProcessLogData() \u2192 unmarshalLogEntryAliased()",
+    ".LoopProcessLogDataWithOffset() \u2192 unmarshalLogEntryAliased()",
+    ".LoopProcessLogData() \u2192 .RegisterSubscriber()",
+    ".LoopProcessLogData() \u2192 .UnregisterSubscriber()"
+   ]
+  },
+  {
+   "s": "weed/util/log_buffer/log_read.go",
+   "t": "weed/util/log_buffer/log_buffer.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    ".LoopProcessLogData() \u2192 EachLogEntryFuncType",
+    ".LoopProcessLogDataWithOffset() \u2192 EachLogEntryWithOffsetFuncType"
+   ]
+  },
+  {
+   "s": "weed/util/log_buffer/log_read_stateless.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 8,
+   "via": [
+    ".ReadMessagesAtOffset() \u2192 LogEntry",
+    "ReadFlushedMessagesAtOffset() \u2192 LogEntry",
+    "readHistoricalDataFromDisk() \u2192 LogEntry",
+    "getCachedDiskChunk() \u2192 LogEntry"
+   ]
+  },
+  {
+   "s": "weed/util/log_buffer/log_read_stateless.go",
+   "t": "weed/util/log_buffer/log_buffer.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".WaitForDataWithTimeout() \u2192 .RegisterSubscriber()",
+    ".WaitForDataWithTimeout() \u2192 .UnregisterSubscriber()"
+   ]
+  },
+  {
+   "s": "weed/util/log_buffer/log_read_stateless.go",
+   "t": "weed/util/log_buffer/log_buffer.go",
+   "r": "references",
+   "w": 8,
+   "via": [
+    "NewDiskChunkCache() \u2192 DiskChunkCache",
+    "ReadFlushedMessagesAtOffset() \u2192 LogReadFromDiskFuncType",
+    "ReadFlushedMessagesAtOffset() \u2192 DiskChunkCache",
+    "nextStoredOffset() \u2192 LogReadFromDiskFuncType"
+   ]
+  },
+  {
+   "s": "weed/util/log_buffer/log_read_stateless.go",
+   "t": "weed/util/log_buffer/log_read.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "nextStoredOffset() \u2192 NewMessagePositionFromOffset()"
+   ]
+  },
+  {
+   "s": "weed/util/log_buffer/sealed_buffer.go",
+   "t": "weed/util/log_buffer/log_buffer.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".locateByTs() \u2192 readTs()"
    ]
   },
   {
@@ -26774,6 +29177,16 @@
   },
   {
    "s": "weed/worker/tasks/iceberg/row_ingest.go",
+   "t": "weed/cluster/lock_client.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "rowIngest \u2192 LockClient",
+    ".commit() \u2192 LiveLock"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/row_ingest.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
    "w": 4,
@@ -27426,6 +29839,15 @@
   },
   {
    "s": "weed/worker/tasks/iceberg/topic_table_copy.go",
+   "t": "weed/util/log_buffer/log_read.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".copyPartition() \u2192 NewMessagePositionFromOffset()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_copy.go",
    "t": "weed/worker/tasks/iceberg/filer_io.go",
    "r": "calls",
    "w": 2,
@@ -27459,6 +29881,15 @@
    "w": 1,
    "via": [
     ".appender() \u2192 tableAppendWriter"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_handler.go",
+   "t": "weed/cluster/lock_client.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".Execute() \u2192 NewLockClient()"
    ]
   },
   {

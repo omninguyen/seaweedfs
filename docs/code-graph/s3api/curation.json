@@ -16,7 +16,8 @@
    "evaluateBucketPolicy chỉ đọc object khi lần đánh giá đầu từ chối và bucket có Deny theo ExistingObjectTag; object vắng hoặc lookup lỗi giữ nguyên Deny, và mỗi request như vậy tốn thêm một lần đọc entry trước handler (#13038).",
    "Một request bị từ chối trên bucket có thể tốn thêm một lần đọc bucket config để chọn giữa 403 và 404 (#13139); một request được phép không bao giờ tra bucket ở đây. isAnonymousIdentity nhận ra anonymous theo tên và account, không đọc iam.identityAnonymous, để khỏi race với lần reload cấu hình.",
    "Từ #13325, permissionBoundary chỉ là danh sách action kiểu cũ của service account; một key có boundary không được AssumeRole không RoleArn hay GetFederationToken (s3api_sts.go), vì session đó mang policy của chính caller, tức của cha.",
-   "Từ #13414, một header nội bộ mới phải được thêm vào internalHeaders để bị xoá; delete trên map chỉ khớp khoá dạng canonical, dạng net/http dùng khi parse request."
+   "Từ #13414, một header nội bộ mới phải được thêm vào internalHeaders để bị xoá; delete trên map chỉ khớp khoá dạng canonical, dạng net/http dùng khi parse request.",
+   "Policy trong iam.policies tới IAM manager bằng SyncRuntimePolicies, và hàm này dừng ở policy đầu tiên mà engine của manager từ chối, chẳng hạn policy chỉ có NotResource. Lỗi chỉ được log, và các policy còn lại có thể thiếu trong manager (xem iam/integration/iam_manager.go)."
   ],
   "if_broken": "Request bị từ chối hoặc cho phép sai trên toàn gateway; key đã thu hồi vẫn dùng được; credential admin tĩnh có thể biến mất khi reload; engine IAM nâng cao đánh giá policy cũ.",
   "ux": "Quyết định giữa 403 AccessDenied / InvalidAccessKeyId / SignatureDoesNotMatch và thành công với mọi client; quyết định một `docker run seaweedfs` chưa cấu hình có nhận request anonymous hay không.",
@@ -656,7 +657,8 @@
    "UploadPart/UploadPartCopy thừa hưởng thuật toán SSE đã chọn ở CreateMultipartUpload cho các condition s3:x-amz-server-side-encryption.",
    "Condition theo grant header (s3:x-amz-grant-*) còn được kiểm tra với giá trị header gốc trước khi chuẩn hoá cho các statement Deny.",
    "examples.go trong thư mục này bị loại (//go:build ignore).",
-   "RequestConditionValues (#12762) là phần trích condition key từ chính request, tách khỏi ExtractConditionValuesFromRequest để đường IAM/STS dùng chung; nó cố ý bỏ aws:SourceIp (phụ thuộc trusted proxy) và các key listing s3:prefix/s3:delimiter/s3:max-keys (mỗi đường tự thêm). s3:max-keys bị bỏ cho listing multipart (?uploads)."
+   "RequestConditionValues (#12762) là phần trích condition key từ chính request, tách khỏi ExtractConditionValuesFromRequest để đường IAM/STS dùng chung; nó cố ý bỏ aws:SourceIp (phụ thuộc trusted proxy) và các key listing s3:prefix/s3:delimiter/s3:max-keys (mỗi đường tự thêm). s3:max-keys bị bỏ cho listing multipart (?uploads).",
+   "Engine này và weed/iam/policy là hai bản riêng và không hiểu policy như nhau: bên đó không có ArnEquals, ArnLike, NotPrincipal, NotAction và NotResource. User có policy, role và phiên STS được đánh giá ở bên đó, kể cả với bản sao của bucket policy."
   ],
   "if_broken": "Policy thôi cấp hoặc từ chối đúng trên toàn gateway.",
   "issue": "bug",
@@ -1006,7 +1008,8 @@
    "BUCKET_POLICY_METADATA_KEY được weed/admin/dash đọc trực tiếp; đổi tên nó làm hỏng admin UI.",
    "Put và Delete trả thành công kể cả khi nạp vào policy engine hay bản sao IAM thất bại; chỉ subscription chữa được.",
    "Put/Get/DeletePublicAccessBlock yêu cầu action Admin (route ACTION_ADMIN), không phải các quyền kiểu s3:PutBucketPublicAccessBlock mà AWS dùng.",
-   "Khi cả 3 lần ghi có điều kiện của Put hay Delete đều thua một lần ghi khác, request trả 500 InternalError, không phải một lỗi xung đột để client thử lại."
+   "Khi cả 3 lần ghi có điều kiện của Put hay Delete đều thua một lần ghi khác, request trả 500 InternalError, không phải một lỗi xung đột để client thử lại.",
+   "Bản sao trong IAM manager dùng engine khác: policy có câu chỉ dùng NotResource bị engine đó từ chối, nên bản sao không được tạo và subscription cũng không chữa được; Allow kèm NotPrincipal thì cấp quyền cho cả principal bị loại trừ (xem iam/policy/policy_engine.go)."
   ],
   "if_broken": "Policy không được thực thi, hoặc được bộ đánh giá này thực thi còn bộ kia thì không: bucket public vẫn public sau một Deny, hoặc bucket chia sẻ ngừng được chia sẻ.",
   "ux": "aws s3api put-bucket-policy chạy như trên AWS và có hiệu lực ngay trên gateway nhận nó, và trong khoảng trễ của subscription ở nơi khác.",
@@ -1111,7 +1114,8 @@
    "DeleteAccessKey trả 200 cho key hoặc user không tồn tại (AWS trả NoSuchEntity).",
    "ListPolicies từ chối mọi PathPrefix khác '/' bằng NotImplemented; path của policy không được theo dõi.",
    "skipPersist của ExecuteAction trong production luôn là false (DoActions là caller duy nhất); comment gRPC về caller đã cũ.",
-   "Phân quyền đọc Action từ r.Form trong khi ExecuteAction đọc r.PostForm. Hai bên thống nhất vì giá trị trong body được ưu tiên trong r.Form; một Action chỉ có trong query string được cấp quyền nhưng thực thi thành InvalidAction."
+   "Phân quyền đọc Action từ r.Form trong khi ExecuteAction đọc r.PostForm. Hai bên thống nhất vì giá trị trong body được ưu tiên trong r.Form; một Action chỉ có trong query string được cấp quyền nhưng thực thi thành InvalidAction.",
+   "UpdateUser đổi tên user cần credential store có RenameUser. Gateway chạy với -master bọc store bằng PropagatingCredentialStore, lớp này không chuyển tiếp hàm đó, nên việc đổi tên luôn đi đường dự phòng chép từng policy inline (xem credential/propagating_store.go)."
   ],
   "if_broken": "Không tạo, xoay hay thu hồi được credential qua API, hoặc tệ hơn là tạo cho nhầm identity. Một lần reload bị bỏ lỡ khiến key đã thu hồi vẫn dùng được tới lần làm mới cấu hình kế tiếp.",
   "issue": "bug",
@@ -2609,7 +2613,8 @@
    "seconds_to_lock lấy từ request không có cận trên.",
    "Replication sang backup là bắn-rồi-quên; một lock lấy ngay trước khi primary của nó chết có thể không tồn tại trên backup được nâng lên.",
    "OnDlmChangeSnapshot reset đồng hồ sức khoẻ lock-ring mỗi khi filer thấy mình trong ring (#12709); /healthz và /readyz trả 503 khi filer vắng khỏi ring của chính nó quá 30s, để orchestrator restart nó thay vì để mọi thao tác lock treo.",
-   "wait_ms chỉ là gợi ý: filer cũ bỏ qua trường này và trả lời ngay, khi đó cluster.LockClient quay về hỏi lại theo nhịp."
+   "wait_ms chỉ là gợi ý: filer cũ bỏ qua trường này và trả lời ngay, khi đó cluster.LockClient quay về hỏi lại theo nhịp.",
+   "OnDlmChangeSnapshot được gọi khi lock ring đang giữ lock ghi của nó, và bàn giao từng lock qua RPC có thời hạn 5 giây; trong lúc đó mọi thao tác ghi trên filer này chờ ở WriteOwner (xem cluster/lock_manager/lock_ring.go)."
   ]
  },
  "weed/server/filer_grpc_server_posix_lock.go": {
@@ -4776,6 +4781,599 @@
    "Event tới sau khi log gộp đã qua thời điểm của nó được nối ở vị trí mới, nên thứ tự chỉ được đảm bảo khi peer chậm không quá 2 phút và hàng chờ chưa đầy.",
    "Người đọc có điểm kết thúc (UntilNs) và heartbeat phải hỏi FirstWaitingEventTsNs: event đang chờ chưa có trong MetaLogBuffer nên nhìn buffer thì tưởng đã hết (filer_grpc_server_sub_meta.go).",
    "Một filer không có peer cũng đi qua đây khi aggregator theo dõi chính nó; event khi đó được nối ngay ở lần watermark tiến kế tiếp."
+  ]
+ },
+ "weed/cluster/cluster.go": {
+  "character": "Danh bạ của master về các tiến trình đang nối tới nó: filer, broker, S3 gateway và vector worker, chia theo filer group",
+  "what": "Cluster giữ bốn ClusterNodeGroups (filer, broker, s3, vector), mỗi cái là một map filer group → GroupMembers sau một RWMutex. AddClusterNode và RemoveClusterNode trả về danh sách KeepConnectedResponse để master phát tới các client đang nối, và chỉ trả khi thành viên thực sự mới xuất hiện hoặc thực sự rời đi; node kiểu master không được lưu, chỉ sinh thông báo. ListClusterNodeUpdates dựng lại toàn bộ thành viên hiện tại dưới dạng thông báo thêm cho một client vừa nối lại (#10648). IsKnownNode trả lời một địa chỉ có đang đăng ký dưới một kiểu node ở bất kỳ group nào không; khi khớp thẳng thất bại nó so lại bằng ServerAddress.Equals để bỏ qua phần cổng gRPC bị thiếu (#9445). SetLancePort và SetS3Endpoint ghi địa chỉ Lance và S3 mà một gateway tự quảng bá, bằng con trỏ atomic vì chúng được đặt sau khi node đã nằm trong danh bạ.",
+  "why": "Master là nơi duy nhất mọi tiến trình đều nối tới, nên filer biết filer ngang hàng, shell và admin biết gateway, còn worker biết endpoint S3 đều nhờ danh bạ này. Trạng thái chỉ nằm trong bộ nhớ và sống theo stream KeepConnected: stream đứt là node rời danh bạ, không cần heartbeat riêng. #10648: thông báo thay đổi chỉ tới những client đang nối ở đúng lúc đó, nên một filer mất stream khi peer quay lại sẽ không bao giờ biết peer đó và ngừng đồng bộ metadata của nó; vì vậy client mới nối phải được kể lại toàn bộ. #9445: RPC Ping của master từng gọi tới địa chỉ bất kỳ, nên giờ chỉ được gọi tới địa chỉ có trong danh bạ đúng kiểu.",
+  "when": "Khi một stream KeepConnected mở hoặc đóng ở master leader, khi ai đó gọi ListClusterNodes, và khi master nhận một yêu cầu Ping.",
+  "ux": "`weed shell` và trang admin liệt kê đúng filer, broker và S3 gateway đang chạy; mount và client chọn được một S3 gateway mà không cần khai báo địa chỉ.",
+  "if_broken": "Filer không theo dõi peer mới nên metadata các filer lệch nhau; S3 gateway không nhận thay đổi IAM được đẩy tới; admin hiện sai số tiến trình.",
+  "gotchas": [
+   "Danh bạ chỉ có ở master leader và mất khi leader đổi; nó được dựng lại dần khi các client nối lại, nên ngay sau khi đổi leader một danh sách ngắn hơn thực tế là bình thường.",
+   "ListClusterNode trả con trỏ tới ClusterNode đang sống trong map, sau khi đã nhả lock; Lance và S3Endpoint vì thế phải là atomic, còn các trường khác được coi là không đổi."
+  ]
+ },
+ "weed/cluster/group_members.go": {
+  "character": "Tập thành viên của một kiểu node trong một filer group, đếm số kết nối trên mỗi địa chỉ",
+  "what": "addMember tạo một ClusterNode khi địa chỉ xuất hiện lần đầu và trả nó về; lần sau chỉ tăng counter và trả nil. removeMember giảm counter và chỉ xoá node, trả true, khi counter về 0. Cluster dùng hai kết quả đó để quyết định có phát thông báo thêm hay bớt hay không.",
+  "why": "Một tiến trình có thể mở lại stream KeepConnected trước khi master nhận ra stream cũ đã chết. Nếu chỉ lưu có hay không, việc dọn stream cũ sẽ gỡ luôn node vừa nối lại; đếm số kết nối giữ node ở lại tới khi stream cuối cùng đóng.",
+  "when": "Mỗi lần một stream KeepConnected mở hoặc đóng ở master.",
+  "if_broken": "Một node nối lại bị báo là đã rời đi dù vẫn sống, hoặc một node đã chết nằm lại danh bạ mãi.",
+  "gotchas": [
+   "Khi một địa chỉ đã có mặt, version, data center và rack của lần nối sau bị bỏ qua: một tiến trình được nâng cấp mà nối lại trước khi stream cũ được dọn vẫn hiện version cũ.",
+   "Không có lock riêng; ClusterNodeGroups giữ lock thay cho nó. GetMembers không còn ai gọi."
+  ]
+ },
+ "weed/cluster/lock_ring_manager.go": {
+  "character": "Bên phát hành lock ring trên master: gom các thay đổi thành viên filer rồi phát một danh sách hoàn chỉnh có version",
+  "what": "LockRingManager giữ tập filer của từng filer group. AddServer và RemoveServer chỉ sửa tập và đặt lại một timer 1 giây (LockRingStabilizationInterval); khi timer nổ, danh sách đầy đủ được đóng dấu version bằng đồng hồ nano giây và phát tới mọi client qua broadcastFn dưới dạng LockRingUpdate. Sau mỗi lần phát, một timer 30 giây phát lại ring hiện tại, trừ khi đang có thay đổi chờ ổn định (#11453). Một danh sách rỗng không bao giờ được phát. GetLastUpdate trả bản sao của ring phát gần nhất cho client vừa nối vào.",
+  "why": "Một filer khởi động lại sinh ra một lần rời và một lần vào sát nhau; phát từng cái sẽ làm mọi lock nhảy chủ hai lần, nên các thay đổi được gom lại. Version lấy từ đồng hồ vì master không lưu gì xuống đĩa: một master khởi động lại vẫn sinh version lớn hơn. #11453 sửa một lỗi treo cả cluster: sự kiện rời cuối cùng tới trễ trên leader cũ từng phát một ring rỗng với version mới hơn, client nhận ring rỗng và từ chối vĩnh viễn ring đúng của leader mới. Ring vốn chỉ được phát khi có thay đổi, nên một bản tin mất đi cũng sai mãi; việc phát lại định kỳ chữa cả hai.",
+  "when": "Khi một filer nối vào hoặc rời master leader, khi filer xin rời ring lúc tắt (#11604), và mỗi 30 giây.",
+  "ux": "Thêm hoặc bớt một filer chỉ làm các thao tác ghi chậm khoảng một giây thay vì lỗi hàng loạt.",
+  "if_broken": "Các filer và gateway tính ra chủ khác nhau cho cùng một key: mỗi thao tác khoá phải chuyển tiếp thêm một bước, hoặc báo không tìm thấy lock server.",
+  "gotchas": [
+   "Version là đồng hồ của máy chạy master: đồng hồ lùi lại sau khi đổi leader khiến ring mới bị từ chối; vì thế bên nhận xoá mốc version khi thấy leader đổi (LockRing.Reset, LockClient.ResetRing).",
+   "Không cạnh nào trong graph trỏ tới file này: người dùng nó là master (weed/server/master_grpc_server.go), nằm ngoài phạm vi.",
+   "GetServers, GetVersion và FlushPending chỉ được test gọi."
+  ]
+ },
+ "weed/cluster/master_client.go": {
+  "character": "Hai câu hỏi gửi thẳng tới một master: có những node nào, và ai đang là leader",
+  "what": "ListExistingPeerUpdates gọi ListClusterNodes và trả danh sách dưới dạng ClusterNodeUpdate; lỗi RPC được trả về chứ không biến thành danh sách rỗng. LookupClusterLeader gọi GetMasterConfiguration và trả leader raft mà master đó đang thấy, hoặc chuỗi rỗng khi đang bầu.",
+  "why": "Chỉ leader mới có danh bạ thành viên, nên filer khởi động phải tìm leader trước rồi mới hỏi. #11700 đổi hàm này để trả lỗi: trước đó một lần gọi thất bại trông giống hệt một cluster không có peer nào, và một filer mới tin rằng mình là filer đầu tiên thì sẽ bắt đầu với store trống thay vì chép metadata từ peer. #9775: caller hết giờ chờ không được đóng kết nối master dùng chung.",
+  "when": "Filer khởi động tìm peer để chép metadata, filer kiểm tra mình đã vào danh bạ chưa, và MetaAggregator theo dõi các filer ngang hàng.",
+  "ux": "Một filer mới thêm vào cluster có sẵn thấy đúng toàn bộ namespace.",
+  "if_broken": "Filer mới bắt đầu với metadata trống hoặc không theo dõi được peer.",
+  "gotchas": [
+   "NodeType trong kết quả luôn là filer dù clientType hỏi là gì; mọi caller hiện tại đều hỏi filer nên chưa sai ở đâu."
+  ]
+ },
+ "weed/cluster/lock_client.go": {
+  "character": "Client của khoá phân tán: lấy, gia hạn và nhả một lock có tên trên filer giữ nó, và tự tính filer nào là chủ của một key",
+  "what": "LockClient có ba cách lấy lock. NewShortLivedLock chờ tới khi lấy được một lock 5 giây không gia hạn. NewBlockingLongLivedLock (và các bản Within, Context) chờ rồi giữ lock bằng một goroutine gia hạn mỗi nửa TTL (mặc định 7 giây). StartLongLivedLock trả về ngay và tranh lock ở nền, báo qua callback khi chủ đổi, dùng để bầu một leader. Kết quả là LiveLock: IsLocked chỉ đúng khi lần cấp gần nhất chưa hết hạn tính từ lúc gửi yêu cầu, Token đổi sau mỗi lần gia hạn, Generation tăng mỗi lần lấy lock mới và dùng làm fencing token. SetRing nhận lock ring từ master và dựng cùng HashRing với filer, nên lần gọi đầu tới thẳng filer chủ (#9626); PrimaryForKey và PriorOwnerForKey dùng cùng ring đó để định tuyến đọc và ghi object tới filer chủ. retryUntilLocked phân biệt hai loại thất bại: lock đang có chủ thì chờ, giới hạn bằng maxWait nếu có; còn không liên lạc được lock server thì bỏ cuộc sau 15 giây cho mỗi tuyến, với một lần lùi về seed filer. Mỗi RPC bị chặn ở 10 giây. ContendedPause cho nhịp hỏi lại ngắn có jitter và ReleaseWait nhờ server giữ yêu cầu tới lúc lock được nhả (#13705). NewLockClientVia chạy mọi RPC qua một filer client có sẵn, cho bên không biết địa chỉ filer.",
+  "why": "S3 gateway, mount, broker, shell và worker đều cần loại trừ lẫn nhau trên toàn cluster, và đều phải chịu được việc filer giữ lock chết giữa chừng. Phần lớn độ phức tạp là để không mất một lease còn sống: token được giữ lại khi một lần gọi không có câu trả lời (#12113), vì server có thể đã gia hạn và xoay token rồi; Stop chờ goroutine gia hạn thoát hẳn rồi mới unlock, vì unlock bằng token vừa bị xoay sẽ bị từ chối và lock nằm lại tới khi hết TTL (#9590). Giới hạn 15 giây tồn tại vì một ring rỗng là lỗi hệ thống, chờ bao lâu cũng không hết (#11453), khác với tranh chấp thường. #12819: AppendToEntry từng dùng lock 5 giây không gia hạn, nên một lần append chậm mất lock giữa chừng và filer khác ghi đè; giờ nó dùng lock tự gia hạn và kiểm tra generation trước khi ghi.",
+  "when": "Ghi object qua đường khoá của S3 gateway, định tuyến object tới filer chủ, gộp các thay đổi catalog Iceberg và S3 Tables, ghi hàng vào table, đo kích thước bucket, chuyển tiếp sự kiện S3, mount với -dlm, AppendToEntry và s3.clean.uploads trong shell.",
+  "ux": "Hai gateway ghi cùng một object không trộn dữ liệu của nhau; mất một filer làm thao tác ghi chậm vài giây chứ không treo.",
+  "if_broken": "Hai bên cùng tin mình giữ lock và ghi đè nhau, hoặc một thao tác ghi treo vô hạn chờ một lock không ai giữ.",
+  "gotchas": [
+   "NewShortLivedLock và NewBlockingLongLivedLock trả nil khi không có lock server; caller phải kiểm tra trước khi dùng.",
+   "Loại lỗi được nhận ra bằng chuỗi `lock already owned` trong thông điệp của server, không phải bằng mã lỗi: đổi câu chữ ở lock_manager.go sẽ biến tranh chấp thường thành lỗi hệ thống và client bỏ cuộc sau 15 giây.",
+   "LiveLock.generation phải là trường đầu tiên để phép atomic 64 bit thẳng hàng trên ARM 32 bit (#11028).",
+   "IsLocked trả false khi lease đã hết dù goroutine gia hạn còn chạy; một thao tác dài phải kiểm tra lại IsLocked và Generation ngay trước khi ghi.",
+   "Stop không unlock khi goroutine gia hạn kẹt quá TTL + 2 giây: lock tự hết hạn sau đó."
+  ]
+ },
+ "weed/cluster/lock_manager/distributed_lock_manager.go": {
+  "character": "Phần lõi của khoá phân tán trên mỗi filer: quyết định filer nào phục vụ một key, gọi bảng lock cục bộ, sao sang filer dự phòng và bàn giao khi ring đổi",
+  "what": "DistributedLockManager ghép LockRing (ai là chủ), LockManager (bảng lock cục bộ) và một khoá theo key (mutations) để mọi thay đổi trên một key chạy lần lượt. LockWithTimeout, Unlock và WithLock đều đi qua serverLocked: nếu ring nói filer khác là chủ, lease đang giữ ở đây được bàn giao trước rồi trả movedTo để caller chuyển tiếp. Mỗi lần lấy hoặc gia hạn thành công được gửi bất đồng bộ tới filer dự phòng qua ReplicateFn. LockWaiting giữ một yêu cầu lấy lock mới tới khi chủ nhả lock hoặc lease hết, tối đa 5 giây (#13705). WithLock chạy một hàm trong lúc token còn giữ key, dùng cho CreateEntry có kiểm tra lock (#13669). TransferLockToOwner chụp lease, đóng băng quyền gia hạn cục bộ, gửi sang chủ mới và chỉ xoá hoặc hạ thành bản dự phòng khi bên nhận đã trả lời; lỗi được xếp lại hàng qua RetryTransferFn. InsertLock nhận lease được bàn giao, InsertBackupLock và RemoveBackupLockIfSeq nhận bản sao từ primary.",
+  "why": "Trước #8860 lock được chia theo hash modulo số filer, nên mất một filer làm gần như mọi lock đổi chủ và biến mất cùng nó. Giờ mỗi lock có một primary và một bản dự phòng ở filer kế tiếp trên vòng băm, chính là filer sẽ tiếp quản. #13083 siết phần bàn giao: chỉ một nơi được quyền xoay token tại một thời điểm, nên lease phải bị đóng băng trước khi gửi, kể cả khi lời gọi báo lỗi, vì bên nhận có thể đã nhận rồi. Các hàm gửi được tiêm từ filer server để package này không phải import gRPC server, tránh phụ thuộc vòng.",
+  "when": "Mỗi RPC DistributedLock, DistributedUnlock, ReplicateLock, TransferLocks, mỗi CreateEntry kèm lock_name, và mỗi lần lock ring thay đổi.",
+  "ux": "Khởi động lại một filer không làm rơi các lock đang giữ; người dùng chỉ thấy thao tác ghi chậm hơn một chút.",
+  "if_broken": "Hai filer cùng cấp một lock và hai bên ghi đè nhau, hoặc lease kẹt ở trạng thái bàn giao và mọi bên chờ tới khi nó hết hạn.",
+  "gotchas": [
+   "Sao sang bản dự phòng là bất đồng bộ và không chờ: primary chết ngay sau khi cấp lock thì bản dự phòng có thể không biết lock đó.",
+   "FindLockOwner trả lời từ lease cục bộ khi filer này vẫn còn giữ nó, kể cả khi ring đã chuyển key đi, và ghi một dòng log mức 0 mỗi lần chuyển tiếp.",
+   "SelectNotOwnedLocks, CalculateTargetServer, IsLocal và RemoveBackupLock là phần còn lại của cách bàn giao cũ, không còn ai gọi; DemoteLock chỉ được test gọi."
+  ]
+ },
+ "weed/cluster/lock_manager/hash_ring.go": {
+  "character": "Vòng băm nhất quán: từ một key và danh sách filer suy ra filer chính và filer dự phòng",
+  "what": "Mỗi server được đặt vào 50 vị trí (vnode) bằng CRC32 của `địa chỉ#số`. GetPrimary tìm vị trí đầu tiên không nhỏ hơn hash của key, quay vòng về đầu khi hết. GetPrimaryAndBackup đi tiếp theo chiều kim đồng hồ tới server khác đầu tiên và lấy nó làm dự phòng; một server thì không có dự phòng. SetServers, AddServer, RemoveServer dựng lại toàn bộ vòng.",
+  "why": "Khi một filer rời đi, chỉ các key của nó đổi chủ và chủ mới chính là bản dự phòng, nên lock sống sót (#8860). Danh sách server được sắp xếp trước khi đặt vnode để hai vị trí trùng hash rơi về cùng một server ở mọi tiến trình; thứ tự duyệt map ngẫu nhiên sẽ làm các filer và client bất đồng (#9626).",
+  "when": "Mỗi lần định vị chủ của một lock, một POSIX lock, hoặc một object được định tuyến theo key.",
+  "if_broken": "Các tiến trình tính ra chủ khác nhau cho cùng một key, tức là mất tính loại trừ.",
+  "gotchas": [
+   "Kết quả phụ thuộc chuỗi địa chỉ chính xác: cùng một filer viết với và không có hậu tố cổng gRPC là hai server khác nhau trên vòng.",
+   "DefaultVnodeCount và hàm hash là một phần giao thức: filer, S3 gateway, mount và broker phải dùng cùng giá trị, nên đổi chúng cần nâng cấp cả cluster cùng lúc.",
+   "CRC32 với 50 vnode chia tải tương đối đều chứ không đều hẳn; cluster hai filer có thể lệch rõ."
+  ]
+ },
+ "weed/cluster/lock_manager/lock_manager.go": {
+  "character": "Bảng lock trong bộ nhớ của một filer: cấp, gia hạn, nhả lease theo token và sắp thứ tự các bản sao đến từ filer khác",
+  "what": "Mỗi key có một Lock với Token, PrevToken, Owner, hạn, Generation và Seq. Lock cấp lease mới khi key trống hoặc đã hết hạn, gia hạn khi token khớp (token mới, giữ nguyên phần id trước dấu gạch chéo), và khi nhận token ngay trước đó từ cùng chủ thì trả lại token hiện tại, để bên giữ mất câu trả lời gia hạn vẫn tiếp tục được (#12113). Gia hạn không bao giờ rút ngắn hạn. Unlock xoá lease và ghi lại id của nó trong `removed` tới khi hết hạn nếu lease từng được sao đi nơi khác. insertCopyLocked nhận bản sao từ filer khác và từ chối bản đã hết hạn, đã nhả, hoặc không mới hơn (Generation, Seq) đang có. beginTransfer và finishTransfer đóng băng rồi kết thúc một lần bàn giao. checkHeld kiểm tra một token còn giữ lease không, cho WithLock. CleanUp chạy mỗi phút để xoá lock và dấu nhả đã hết hạn.",
+  "why": "Generation là bộ đếm cục bộ của từng filer, nên sau khi đổi primary hai lease khác nhau có thể mang cùng số; #13083 thêm một id ổn định vào token để một bản tin nhả tới trễ chỉ xoá đúng lease của nó, không xoá lease của người mới. Hạn tối đa được giữ và gửi kèm bản tin nhả để biết dấu nhả phải nhớ bao lâu. Lease chưa từng rời filer này thì không cần dấu nhả, nên cluster một filer không tốn bộ nhớ cho việc đó.",
+  "when": "Mọi thao tác lock mà filer này là chủ, mọi bản sao hoặc bàn giao gửi tới nó.",
+  "if_broken": "Lock bị cấp hai lần, một lock đã nhả sống lại vì một bản sao tới trễ, hoặc lock của người mới bị xoá bởi bản tin nhả của người cũ.",
+  "gotchas": [
+   "Câu `lock already owned` là hợp đồng với LockClient, được so bằng chuỗi.",
+   "Bảng chỉ nằm trong bộ nhớ: khởi động lại filer duy nhất của cluster là mất mọi lock, bên giữ sẽ bị từ chối vì gửi token cho một lock không tồn tại rồi mới lấy lại từ đầu.",
+   "Lease id dựa vào định dạng `id/bí mật`; một token cũ không có dấu gạch chéo được đối xử riêng để nâng cấp cuốn chiếu."
+  ]
+ },
+ "weed/cluster/lock_manager/lock_ring.go": {
+  "character": "Lock ring của một filer: vòng băm hiện tại, vài ảnh chụp trước đó, và cửa sổ 5 giây trong đó key vừa đổi chủ vẫn thuộc chủ cũ",
+  "what": "SetSnapshot nhận danh sách filer từ master, từ chối version cũ, chỉ cập nhật version khi danh sách không đổi, còn lại thì thay vòng băm và thêm một ảnh chụp trong cùng một lần giữ lock, rồi gọi callback để filer bàn giao lock. Reset chỉ xoá mốc version khi leader master đổi, vẫn giữ vòng cũ (#11453). PriorOwner trả chủ cũ của key khi ring vừa đổi trong 5 giây và chủ thực sự khác đi; WriteOwner trả chủ cũ nếu còn trong cửa sổ đó, ngược lại trả chủ hiện tại (#11108). PriorOwnerWindowEnd cho biết khi nào cửa sổ kết thúc. compactSnapshots giữ lại các ảnh chụp còn trong cửa sổ và một ảnh ngay trước đó.",
+  "why": "Khi ring đổi, chủ mới chưa có các lock mà chủ cũ đang giữ; nếu chuyển ngay thì hai filer cùng cấp một key. POSIX lock hỏi thêm chủ cũ trước khi cấp (#9672), còn ghi object thì tiếp tục đi tới chủ cũ tới hết cửa sổ (#11108). Không liên lạc được chủ cũ thì báo lỗi chứ không lùi về chủ mới: một yêu cầu mất câu trả lời có thể đã được áp rồi. Danh sách không đổi không được tạo ảnh chụp mới, nếu không mỗi lần master phát lại ring mỗi 30 giây sẽ mở lại cửa sổ chủ cũ. Version được đọc không cần lock để bên đang giữ khoá theo key không tự khoá chết với một lần đổi ring đang chờ chính khoá đó (#13669).",
+  "when": "Mỗi LockRingUpdate từ master, và mỗi thao tác ghi hoặc khoá cần biết chủ của key.",
+  "ux": "Thêm hoặc khởi động lại filer trong lúc có tải không làm mất thao tác ghi nào.",
+  "if_broken": "Hai filer cùng xử lý thao tác ghi trên một key trong lúc ring đổi, hoặc mọi yêu cầu bị đẩy qua lại giữa hai filer.",
+  "gotchas": [
+   "Cửa sổ được tính từ lúc từng filer nhận bản cập nhật, nên các filer mở và đóng cửa sổ lệch nhau vài trăm mili giây; bên gọi cộng thêm một khoảng đệm.",
+   "SetSnapshot sắp xếp tại chỗ slice mà caller đưa vào."
+  ],
+  "issue": "bug",
+  "issue_note": "SetSnapshot gọi onTakeSnapshot khi vẫn giữ lock ghi của ring, và callback đó (OnDlmChangeSnapshot) bàn giao từng lock một bằng RPC có thời hạn 5 giây. WriteOwner, PriorOwner và GetSnapshot cần lock đọc, nên mọi thao tác ghi trên filer này phải chờ tới khi bàn giao xong. Test nháp với 8 lock, mỗi lần bàn giao thất bại sau 0,5 giây: một WriteOwner cho key không liên quan chờ 3,5 giây. Nếu filer mới không liên lạc được, thời gian chờ có thể tới 5 giây nhân với số lock."
+ },
+ "weed/filer/posixlock/posixlock.go": {
+  "character": "Thuật toán khoá file kiểu POSIX trên một inode: xung đột, gộp dải và cắt dải, không có đồng bộ hoá riêng",
+  "what": "Set giữ các Range đang khoá của một inode, sắp theo Start. Conflict trả lock đầu tiên chặn yêu cầu: cùng loại (flock hay fcntl), khác chủ, chồng dải, và ít nhất một bên là khoá ghi. Acquire kiểm tra xung đột rồi chèn, gộp các dải kề hoặc chồng nhau cùng chủ cùng kiểu, và cắt dải cũ khác kiểu của cùng chủ. Release và các hàm ReleaseOwner, ReleaseFlockOwner, ReleasePosixOwner, ReleaseSession gỡ lock, giữ lại phần đầu và phần đuôi của một dải bị cắt ngang. Chủ của một lock là bộ ba (Principal, Sid, Owner). Grant chèn không kiểm tra, dành cho mount chép lại lock mà server đã cấp.",
+  "why": "Nhiều mount trên nhiều máy cần khoá file của nhau, nên filer sở hữu inode phải là nơi phân xử và phải theo đúng ngữ nghĩa của kernel (#9660). Thuật toán được tách khỏi mount để cả hai phía dùng chung. Kiểu lock có hằng số riêng vì giá trị F_RDLCK, F_WRLCK khác nhau theo hệ điều hành và filer phải build được ở mọi nơi. #13047 thêm Principal: sid và owner do client tự chọn, nên hai client dùng token khác nhau mà trùng số từng có thể gỡ lock của nhau.",
+  "when": "Mỗi lần một ứng dụng trên mount gọi flock hoặc fcntl, và khi đóng file.",
+  "ux": "SQLite, Samba và các phần mềm dùng khoá file chạy đúng khi cùng một thư mục được mount ở nhiều máy.",
+  "if_broken": "Hai máy cùng có khoá ghi trên một file và làm hỏng nó, hoặc một lock không bao giờ được nhả.",
+  "gotchas": [
+   "Set không an toàn khi dùng đồng thời; Manager giữ lock thay cho nó.",
+   "End là số cuối cùng được khoá, MaxUint64 nghĩa là tới hết file; các phép cộng 1 đều có kiểm tra tràn.",
+   "Locks trả thẳng slice bên trong, caller không được sửa."
+  ]
+ },
+ "weed/filer/posixlock/manager.go": {
+  "character": "Bảng khoá POSIX của filer cho mọi inode, cùng thời hạn của từng phiên mount",
+  "what": "Manager giữ một Set cho mỗi key inode (đường dẫn, hoặc `hl:` cộng id cho file hardlink) và một chỉ mục phiên → các key nó đang khoá, tất cả sau một mutex. TryLock cấp hoặc trả lock đang chặn; Unlock, GetLk, ReleasePosixOwner, ReleaseFlockOwner, ReleaseSession là các thao tác tương ứng. Phiên không có Principal được cho thuê theo cả phiên và chỉ từ lần gia hạn đầu tiên; ReapExpired gỡ mọi lock của phiên im lặng quá TTL. Phiên có Principal được cho thuê theo từng key, hạn là min(TTL, hạn token); hàm live dọn các lock hết hạn trước mọi thao tác trên key đó. Renew gia hạn key được nêu và mọi key khác lấy cùng một Grant, bỏ qua việc quét khi chúng còn đủ dài. Reassert dựng lại lock của một phiên từ danh sách mount gửi lên, trả về những lock đã bị phiên khác lấy mất. Track và Snapshot dành cho phía mount.",
+  "why": "Lock là trạng thái tạm thời nên nằm trong bộ nhớ, không đi vào meta-log, tránh làm nhiễu mọi subscriber (#9663). Cái giá là filer khởi động lại hoặc key đổi chủ thì mất lock; mount giữ bản sao và gửi lại mỗi 5 giây (#9668), còn mount chết thì bị thu hồi nhờ thời hạn (#9666). #13047 cho phiên có token một hạn không vượt quá hạn của token, và gia hạn theo Grant để một mount giữ nhiều key không mất một phần vì gia hạn từng cái một; ngưỡng floors giữ chi phí tuyến tính thay vì bình phương theo số key.",
+  "when": "Các RPC PosixLock của filer (thử khoá, hỏi, nhả, giữ sống) và bộ quét chạy nền của filer.",
+  "ux": "Máy giữ khoá bị mất điện thì các máy khác lấy lại được khoá sau khoảng 15 giây.",
+  "if_broken": "Lock của một mount đã chết chặn mọi máy khác vô hạn, hoặc lock của một mount đang sống bị thu hồi giữa chừng.",
+  "gotchas": [
+   "Một phiên không có Principal và chưa từng gia hạn thì không bao giờ bị thu hồi, có chủ ý, để client cũ không có keepalive không mất lock.",
+   "Hardlink dùng chung một key; đổi tên file thường làm key đổi theo, bên gọi phải lo chuyển lock.",
+   "TryLock trả ErrLeaseEnded khi token sẽ hết hạn trước cả lúc cấp, khác với bị lock khác chặn."
+  ]
+ },
+ "weed/util/log_buffer/log_buffer.go": {
+  "character": "Bộ đệm log nối thêm trong bộ nhớ, nền của meta-log filer và của mỗi partition message queue: gom bản ghi thành cửa sổ 8 MB, đẩy xuống đĩa theo thứ tự và cho nhiều subscriber đọc chung",
+  "what": "Mỗi bản ghi LogEntry được marshal thẳng vào cửa sổ hiện tại, dưới một timestamp luôn tăng: bản ghi tới với timestamp không lớn hơn bản cuối được đẩy thêm 1 ns. Cửa sổ được niêm phong khi đầy, khi quá flushInterval, hoặc khi ForceFlush; nó vào vòng các cửa sổ đã niêm phong và một bản sao được xếp hàng cho loopFlush gọi flushFn. Hàng đợi bị chặn ở 16 bản và 128 MB (flushBudget) và nhận đúng thứ tự niêm phong. ReadFromBuffer tìm theo offset hoặc theo thời gian và trả một view trên bản chụp dùng chung; trả ResumeFromDiskError khi vị trí nằm trước phần còn trong bộ nhớ. RegisterSubscriber cho mỗi reader một channel đánh thức, có thể lọc theo partition key (SetSubscriberWakeFilter), và RegisterFlushSubscriber chỉ đánh thức khi flush xong. Các mốc GetLastFlushTsNs, GetLastEvictedTsNs, FlushedThroughTsNs và MarkEvictedThrough để caller chứng minh không có khoảng trống giữa đĩa và bộ nhớ. RetainSealedFor giữ cửa sổ theo tuổi thay vì theo số lượng. ShutdownLogBuffer chặn ghi mới rồi flush nền; WaitForShutdown chờ xong.",
+  "why": "Mọi thay đổi metadata đi qua đây để tới mount, filer.sync, S3 gateway và các filer khác, nên một bản ghi mất ở đây là một client lệch mãi. Phần lớn mã là vá các lỗi như vậy: #10501 (con trỏ bị nhảy qua cửa sổ đã đuổi khỏi bộ nhớ nhưng chưa flush), #10803 (đọc gộp từ nhiều filer vượt quá phần đã tới đủ), #11359 (bản ghi đã nhận bị mất lúc tắt), #12084 (vị trí trong luồng tách khỏi timestamp trong nội dung). Phần còn lại là bộ nhớ: #9907 và #10433 chặn hàng đợi flush, vì volume server chậm từng làm 256 bản 8 MB chất đống; #10267 cho mọi subscriber dùng chung một bản chụp thay vì mỗi người một bản; #14202 giữ cửa sổ nhỏ đúng kích thước của nó vì broker có một bộ đệm cho mỗi partition; #14280 giữ meta-log gộp 5 phút để subscriber chậm vài phút vẫn đuổi kịp.",
+  "when": "Mỗi thay đổi metadata của filer (LocalMetaLogBuffer và bản gộp MetaLogBuffer), mỗi bản tin gửi vào message queue, và mỗi lần một subscriber đọc phần mới nhất.",
+  "ux": "Thay đổi file hiện ra ở máy mount khác, ở cụm sao lưu và ở cache IAM của gateway gần như tức thì.",
+  "if_broken": "Subscriber bỏ sót sự kiện mà không có báo lỗi nào, filer phình bộ nhớ hoặc treo khi flush kẹt.",
+  "gotchas": [
+   "Bản ghi đẩy vào bị nâng timestamp khi trùng hoặc lùi giờ, nên LogEntry.TsNs có thể khác timestamp trong nội dung sự kiện; hai mốc đuổi khỏi bộ nhớ (thường và Original) tồn tại vì lý do đó.",
+   "Trong loopFlush mốc đã flush phải được ghi trước khi đánh thức subscriber; đảo thứ tự khiến reader ngủ lại và chỉ dậy bằng timer.",
+   "Bên ghi bị chặn khi hàng đợi flush đầy, có chủ ý: volume server chậm sẽ làm chậm mọi thao tác ghi metadata.",
+   "GetEarliestPosition đọc startTime và offset mà không giữ lock; caller duy nhất (LocalPartition) cũng không còn ai gọi. AddToBuffer và IsOffsetInMemory không có caller ngoài test.",
+   "Buffer trả từ ReadFromBuffer hiện luôn là view dùng chung (isPooled = false): không được ghi vào hay trả về pool."
+  ]
+ },
+ "weed/util/log_buffer/sealed_buffer.go": {
+  "character": "Các cửa sổ log đã niêm phong còn nằm trong bộ nhớ, để reader chậm vài giây tới vài phút không phải đọc đĩa",
+  "what": "SealedBuffers có hai chế độ. Mặc định là một vòng 4 cửa sổ: SealBuffer dời các ô, bỏ cửa sổ cũ nhất và trả mảng của nó cho cửa sổ kế tiếp; cửa sổ dưới 2 MB được giữ bằng một bản sao vừa kích thước thay vì cả mảng 8 MB. Khi keepFor được đặt, file, evictsFor và dropOldest giữ cửa sổ theo tuổi và tổng số byte, nhưng luôn giữ ít nhất 4 cửa sổ mới nhất. sharedSnapshot tạo một bản sao dùng chung ở lần đọc đầu tiên. locateByTs tìm bản ghi đầu tiên sau một thời điểm bằng cách đi tuần tự.",
+  "why": "#10267: N subscriber đọc cùng một cửa sổ từng tốn N bản sao tới 8 MB, giữ suốt thời gian gửi. #14202: broker có 30 partition ít tải từng chiếm hơn 1 GB vì mỗi cửa sổ giữ nguyên mảng 8 MB. #14280: ở tốc độ trên 300 KB/s, 5 cửa sổ chỉ lùi lại được vài giây, ngắn hơn phần mà một mount đọc thẳng file log bị thiếu.",
+  "when": "Mỗi lần một cửa sổ log được niêm phong và mỗi lần một reader đọc phần không còn trong cửa sổ hiện tại.",
+  "if_broken": "Reader đọc nhầm dữ liệu của cửa sổ khác, hoặc bộ nhớ filer tăng theo số subscriber.",
+  "gotchas": [
+   "Phải giữ lock của LogBuffer khi gọi; không có lock riêng ngoài snapMu cho bản chụp.",
+   "SealBuffer dời từng trường một, nên thêm trường mới vào MemBuffer mà quên dời là lỗi khó thấy."
+  ]
+ },
+ "weed/util/log_buffer/log_read.go": {
+  "character": "Vòng lặp đọc của một subscriber: lấy từ bộ nhớ, lùi về đĩa khi bị tụt lại, và ngủ khi đã đuổi kịp",
+  "what": "LoopProcessLogData đọc từng cửa sổ qua ReadFromBuffer và gọi eachLogDataFn cho mỗi bản ghi. Gặp ResumeFromDiskError thì gọi ReadFromDiskFn nếu có; nếu không có mà bộ nhớ vẫn có dữ liệu mới hơn vị trí hiện tại thì trả lỗi đó cho caller tự đọc đĩa. Hết dữ liệu thì chờ channel đánh thức, tối đa 250 ms một lần để kiểm tra client còn nối (waitForDataFn) và bộ đệm có đang tắt; khi đĩa đã được chứng minh không còn gì thì nhịp là 2 giây. stopTsNs khác 0 là một lần đọc có giới hạn, kết thúc khi hết dữ liệu. LoopProcessLogDataWithOffset là bản cho message queue: truyền offset cho callback và, khi bắt đầu theo offset mà bộ nhớ trống, trả ResumeFromDiskError sau mỗi lần chờ. MessagePosition mô tả vị trí theo thời gian hoặc theo offset. StopReadingError cho callback dừng có chủ ý mà không bị ghi log lỗi.",
+  "why": "Một subscriber phải đi liền mạch từ file log trên đĩa sang bộ nhớ. Các lần sửa đều ở ranh giới đó: #9804 đọc lại một lần nữa trước khi kết luận dữ liệu đã xuống đĩa, vì một thao tác ghi có thể chen giữa hai lần giữ lock; #10750 kết thúc lần đọc có giới hạn trên bộ đệm trống thay vì chờ mãi; #9161 và #9012 giảm nhịp hỏi lại khi rảnh; #11177 sửa việc hai reader trùng tên dùng chung channel, một bên đóng làm bên kia quay vòng hết một nhân CPU.",
+  "when": "Mỗi stream SubscribeMetadata và SubscribeLocalMetadata, truy vấn và subscribe của broker.",
+  "ux": "Mount, sao lưu và cache của gateway nhận sự kiện gần như tức thì khi có, và không tốn CPU khi rảnh.",
+  "if_broken": "Stream đứng yên trong khi heartbeat vẫn chạy, bỏ sót một đoạn sự kiện, hoặc quay vòng chiếm CPU.",
+  "gotchas": [
+   "Data và Key của bản ghi trỏ thẳng vào bộ nhớ dùng chung, chỉ hợp lệ trong lúc callback chạy: giữ lại phải chép.",
+   "Bản ghi không giải mã được bị bỏ qua với một dòng log lỗi, subscriber không biết mình thiếu nó.",
+   "Lỗi trả về là ResumeFromDiskError so bằng ==, không bọc."
+  ]
+ },
+ "weed/util/log_buffer/log_read_stateless.go": {
+  "character": "Đọc log theo offset kiểu Kafka: mỗi lần gọi độc lập, không giữ phiên",
+  "what": "ReadMessagesAtOffset trả các bản tin từ một offset, lấy từ cửa sổ hiện tại, cửa sổ đã niêm phong, rồi tới đĩa, trong giới hạn số bản tin và số byte; dưới log start offset thì trả ErrOffsetOutOfRange. Đọc đĩa đi qua một cache 16 khối, mỗi khối 1.000 offset căn chẵn, bản tin được tìm theo offset chứ không theo khoảng cách tới đầu khối. ReadFlushedMessagesAtOffset làm cùng việc cho một partition đã ngừng nhận ghi, chỉ từ file, và nhảy qua khoảng offset trống bằng nextStoredOffset. SetLogStartOffset nâng mốc offset thấp nhất khi retention xoá file cũ; GetHighWaterMark và GetLogStartOffset là hai đầu của partition.",
+  "why": "Kafka gateway và bên chuyển tiếp sự kiện S3 đọc theo offset và tự nhớ vị trí, nên giữ phiên ở broker chỉ gây lỗi huỷ và khởi động lại (#7329). #13210 sửa một lỗi trả sai dữ liệu: sau khi retention xoá các file cũ nhất, khối đọc từ đĩa bắt đầu muộn hơn đầu khối, và cách tính vị trí bằng khoảng cách trả bản tin của offset khác. #13249 thêm đường đọc cho các dải của partition đã nghỉ sau khi chia lại.",
+  "when": "Mỗi RPC FetchMessage tới broker: consumer Kafka và bên chuyển tiếp sự kiện S3.",
+  "if_broken": "Consumer nhận bản tin sai offset, bỏ sót bản tin, hoặc đọc lặp vô hạn ở một khoảng trống.",
+  "gotchas": [
+   "Đọc một offset cũ, vốn là chuyện bình thường, được ghi log ở mức Error (`CASE 1: Historical data`).",
+   "WaitForDataWithTimeout không có caller nào ngoài test: broker đã tắt phần chờ dài. Nếu bật lại cần sửa trước: điều kiện `currentEnd >= startOffset` đúng ngay cả khi consumer đã ở cuối log, vì offset của bộ đệm là offset kế tiếp sẽ cấp, nên hàm trả về ngay và consumer hỏi liên tục.",
+   "getCachedDiskChunk ghi lastAccess dưới lock đọc, một data race không gây sai dữ liệu nhưng `go test -race` có thể báo.",
+   "Mỗi lần niêm phong một cửa sổ xoá hết cache khối đĩa của bộ đệm đó."
+  ]
+ },
+ "weed/iam/constants.go": {
+  "character": "Các hằng số chung của IAM: bảng ký tự sinh khoá, phiên bản policy, tên action thô, độ dài khoá và mã tài khoản mặc định",
+  "what": "Khai báo bảng ký tự cho access key và secret key, độ dài của chúng (21 và 42), PolicyDocumentVersion `2012-10-17`, DefaultAccountID `000000000000`, trạng thái khoá Active và Inactive, và các action dạng gộp trong câu lệnh policy như `Put*`, `Get*`, `List*`, `Tagging*`, `DeleteBucket*`.",
+  "why": "IAM độc lập (iamapi), IAM nhúng trong S3 gateway, admin UI và shell từng có bản sao riêng của các giá trị này; #7747 gom về một chỗ. #7994 bỏ dấu `/` khỏi bảng ký tự secret vì client mã hoá URL ký tự đó và chữ ký không khớp.",
+  "when": "Mỗi lần sinh access key, viết hoặc đọc policy, và dựng ARN của user hay role.",
+  "if_broken": "Khoá sinh ra bị một số client từ chối hoặc ký sai, hoặc ARN giữa hai đường IAM không khớp nhau.",
+  "gotchas": [
+   "Các action thô ở đây là action nội bộ của SeaweedFS chứ không phải tên action của AWS; việc đổi qua lại nằm ở helpers.go.",
+   "File không có cạnh gọi trong đồ thị vì chỉ khai báo hằng số; người dùng là helpers.go, iamapi, IAM nhúng, admin và shell."
+  ]
+ },
+ "weed/iam/helpers.go": {
+  "character": "Hộp hàm nhỏ dùng chung cho hai API IAM: sinh khoá, dựng ARN và đổi qua lại giữa action của AWS và action nội bộ",
+  "what": "GenerateRandomString và GenerateSecretAccessKey dùng crypto/rand. UserArn và NewUser dựng bản ghi user trả cho client; NewAccessKeyNeverUsed dựng câu trả lời cho GetAccessKeyLastUsed. MapToStatementAction đổi action trong policy (có hoặc không có tiền tố `s3:`) sang action nội bộ, MapToIdentitiesAction đổi ngược lại; không nhận ra thì trả chuỗi rỗng. StringSlicesEqual so sánh không kể thứ tự. Hash băm tên để làm id của policy.",
+  "why": "Identity cũ của SeaweedFS chỉ có một danh sách Actions thô, nên policy AWS phải được dịch về đó. Bảng dịch lớn dần theo từng lỗi thiếu quyền: action riêng cho bucket policy (#10444, vì bucket policy có Allow thì bỏ qua IAM), CORS và versioning (#12433), Object Lock (#11361, #11362), liệt kê multipart (#11765), GetIncompleteUpload (#13174), tag và ACL theo version (#11874, #11916). #9794 trả ARN thật cho user vì Terraform từ 6.41 treo khi ARN rỗng.",
+  "when": "Mỗi lần tạo user hoặc access key, gắn policy inline, hoặc đọc policy inline dựng lại từ Actions, qua iamapi hay IAM nhúng.",
+  "if_broken": "Policy hợp lệ bị dịch thành quyền rộng hơn hoặc hẹp hơn ý người viết.",
+  "gotchas": [
+   "Phép dịch mất thông tin: nhiều action AWS dồn về một action nội bộ, nên không dựng lại được policy gốc từ Actions; policy gốc được lưu riêng (#9025).",
+   "Một action AWS không có trong bảng trả về chuỗi rỗng, bên gọi phải tự coi đó là không hỗ trợ.",
+   "LastUsedDate luôn là chưa từng dùng: SeaweedFS không theo dõi lần dùng khoá (#13790).",
+   "Hash dùng SHA-1, và SHA-256 khi chạy GODEBUG=fips140=only, nên id của policy khác nhau giữa hai chế độ."
+  ]
+ },
+ "weed/iam/redact.go": {
+  "character": "Che tham số nhạy cảm của request IAM trước khi ghi log",
+  "what": "RedactSensitiveFormValues trả một bản sao của form với giá trị của các khoá nhạy cảm (secret, mật khẩu, token) thay bằng dấu che; form gốc không đổi.",
+  "why": "Log mức 4 in toàn bộ form của request IAM, nên secret do client tự đưa khi tạo access key từng nằm nguyên trong log (#9172).",
+  "when": "Mỗi request IAM đi qua ExecuteAction của IAM nhúng hoặc iamapi khi bật log mức 4.",
+  "if_broken": "Secret key xuất hiện trong file log của máy chủ.",
+  "gotchas": [
+   "So tên tham số chính xác từng chữ, có phân biệt hoa thường: thêm một tham số bí mật mới vào API thì phải thêm tên nó vào đây."
+  ]
+ },
+ "weed/iam/responses.go": {
+  "character": "Hình dạng XML của mọi câu trả lời IAM: user, access key, policy, nhóm, role, OIDC provider và service account",
+  "what": "Mỗi action có một struct với tên phần tử và namespace của AWS. CommonResponse mang ResponseMetadata và RequestId, SetRequestId gắn id vào. ErrorResponse có dạng lỗi riêng với RequestId nằm trực tiếp ở gốc. IAMRole và IAMTag được khai báo ở đây thay vì dùng kiểu của SDK AWS.",
+  "why": "Hai máy chủ IAM (nhúng và độc lập) phải trả cùng một XML để aws-cli, boto3 và Terraform đọc được. Vị trí phần tử cũng quan trọng: CommonResponse phải là trường cuối để ResponseMetadata đứng sau phần kết quả, nếu không một số client đọc ra kết quả rỗng (#8537, #8538).",
+  "when": "Mỗi câu trả lời của API IAM.",
+  "if_broken": "Lệnh IAM thành công trên máy chủ nhưng client báo lỗi phân tích hoặc nhận kết quả rỗng.",
+  "gotchas": [
+   "Thêm một response mới thì để CommonResponse ở cuối struct.",
+   "SetUserStatus và các action service account là phần mở rộng của SeaweedFS, không có ở AWS.",
+   "SecretAccessKey của service account chỉ xuất hiện trong câu trả lời lúc tạo."
+  ]
+ },
+ "weed/iam/validation.go": {
+  "character": "Quy tắc cho access key do client tự chọn, và phép tìm chủ của một access key",
+  "what": "ValidateCallerSuppliedAccessKeyId đòi 4 đến 128 ký tự chữ và số; ValidateCallerSuppliedSecretAccessKey đòi 8 đến 128 ký tự, và 10 khi chạy fips140=only. FindAccessKeyOwner quét mọi identity và service account để tìm chủ; với service account, chủ là user cha.",
+  "why": "SeaweedFS cho phép tự đặt access key để chuyển từ hệ thống khác sang, nên phải tự kiểm tra trùng và độ dài. Mức 10 ký tự có vì HMAC của Go từ chối khoá ngắn hơn 14 byte trong chế độ FIPS, mà khoá ký là chuỗi `AWS4` cộng secret (#12912).",
+  "when": "CreateAccessKey có tham số AccessKeyId, tạo service account, và GetAccessKeyLastUsed, từ iamapi, IAM nhúng và admin UI.",
+  "if_broken": "Hai user cùng một access key, và request được tính cho người này hay người kia tuỳ thứ tự nạp.",
+  "gotchas": [
+   "FindAccessKeyOwner quét tuyến tính toàn bộ cấu hình.",
+   "Bên gọi không nên đưa tên chủ vào thông báo lỗi, vì như vậy là lộ khoá đó thuộc về ai."
+  ]
+ },
+ "weed/iam/utils/arn_utils.go": {
+  "character": "Bộ đọc ARN của IAM và STS: rút tên role, tên user và mã tài khoản từ mọi cách viết mà client có thể gửi",
+  "what": "ParseRoleARN và ParsePrincipalARN trả ARNInfo (tên role, account); ExtractRoleNameFromArn, ExtractRoleNameFromPrincipal và ExtractUserNameFromPrincipal là các lối tắt. Nhận cả dạng cũ không có account (`arn:aws:iam::role/X`) lẫn dạng chuẩn (`arn:aws:iam::123456789012:role/X`), và ARN assumed-role của STS. Không đúng dạng thì trả chuỗi rỗng.",
+  "why": "Client dựng theo AWS luôn gửi ARN có account, trong khi SeaweedFS ban đầu chỉ nhận dạng rút gọn, nên EKS Pod Identity bị từ chối (#7946, #7948). ARN của user được thêm khi phiên có policy riêng (#8338).",
+  "when": "Mỗi lần nhận vai trò, và mỗi request được phân quyền bằng IAM manager, để biết principal là role hay user nào.",
+  "if_broken": "Role có thật bị báo không tồn tại, hoặc tệ hơn, một ARN được đọc thành tên role khác.",
+  "gotchas": [
+   "Với ARN của role, tên giữ nguyên phần đường dẫn (`team/dev`); với ARN assumed-role chỉ lấy đoạn đầu. Vì vậy role khai báo trong file cấu hình có dấu `/` trong tên nhận được phiên nhưng không tra lại được lúc phân quyền.",
+   "Chuỗi rỗng là tín hiệu duy nhất của ARN sai; bên gọi quên kiểm tra sẽ đi tra role có tên rỗng."
+  ]
+ },
+ "weed/iam/sts/constants.go": {
+  "character": "Các hằng số của dịch vụ STS: loại store và provider, thời hạn mặc định, tên trường cấu hình, tên claim, thông báo lỗi và lỗi có kiểu",
+  "what": "Thời hạn token mặc định 1 giờ, độ dài phiên tối đa 12 giờ, khoá ký tối thiểu 16 byte. Có tên action của STS, tên trường trong cấu hình provider và claim của JWT. Các lỗi có kiểu như ErrTypedTokenExpired dùng với errors.Is để tầng HTTP chọn đúng mã lỗi AWS.",
+  "why": "Gom chuỗi dùng chung khi hệ IAM nâng cao được đưa vào (#7160), để validator, factory và handler không gõ lệch tên nhau.",
+  "when": "Khởi động STS và mỗi lần cấp hoặc kiểm tra token.",
+  "if_broken": "Token hết hạn bị báo thành lỗi khác, khiến SDK không tự lấy token mới.",
+  "gotchas": [
+   "36 hằng số không có ai dùng ngoài file này, gồm cả nhóm Test* (TestSigningKey32Chars, TestIssuer…), tiền tố file phiên và tên header HTTP; chúng còn lại từ thiết kế phiên lưu trên filer.",
+   "`sts:AssumeRoleWithCredentials` và `sts:ValidateSession` là tên của SeaweedFS, AWS không có."
+  ]
+ },
+ "weed/iam/sts/sts_service.go": {
+  "character": "Dịch vụ cấp và kiểm tra thông tin đăng nhập tạm thời: đổi token OIDC, tài khoản LDAP hoặc một principal có sẵn lấy một phiên gắn với role",
+  "what": "Initialize nạp cấu hình, khoá ký và các provider tĩnh, dựng bảng issuer → provider. AssumeRoleWithWebIdentity xác thực token OIDC rồi đi một trong hai đường: role cụ thể (kiểm tra ánh xạ role của provider, rồi trust policy) hoặc theo claim (policy lấy thẳng từ claim của token, bỏ qua trust policy). AssumeRoleWithCredentials dùng cho LDAP; AssumeRoleForPrincipal cấp phiên cho một principal đã xác thực, có thể buộc vào access key của họ và dùng cho Iceberg. Mọi đường kết thúc ở issueSession: tạo session id, JWT mang toàn bộ phiên, và access key cùng secret suy ra từ id đó. ValidateSessionToken đọc ngược JWT thành SessionInfo. lookupOIDCProviderForAccount chọn provider do API quản lý theo issuer và account trước, provider trong file cấu hình sau.",
+  "why": "Hệ IAM nâng cao (#7160) cần STS chạy trên nhiều gateway mà không có kho phiên chung, nên phiên nằm trọn trong token đã ký. Các chỉnh sửa sau bám theo AWS: thời hạn phiên không bị rút theo hạn của token nguồn (#11048), giới hạn phiên trong cấu hình có hiệu lực thật (#11267, #11478), token OIDC được dùng lại cho tới khi hết hạn vì Kubernetes cần vậy (#12065 bỏ cơ chế dùng một lần của #11936). #9322 thêm chế độ policy theo claim như MinIO; #9333 tách provider theo account để token của account này không được kiểm bằng cấu hình của account kia; #12982 bắt đổi role phải theo ánh xạ của provider; #10777 và #11945 thêm phiên cho Iceberg, buộc vào khoá của người gọi.",
+  "when": "Các lệnh AssumeRole* của STS, Iceberg cấp credential cho engine, và mỗi request S3 mang session token.",
+  "ux": "Pod trong Kubernetes hoặc người dùng đăng nhập qua nhà cung cấp danh tính đọc được S3 mà không cần khoá dài hạn.",
+  "if_broken": "Mọi workload dùng credential tạm thời mất quyền truy cập, hoặc một token đổi được role mà nó không được phép nhận.",
+  "gotchas": [
+   "Không có TrustPolicyValidator thì mọi lần nhận role bị từ chối.",
+   "Phiên cấp cho Iceberg không mang RoleId, nên không bị vô hiệu khi role bị xoá rồi tạo lại cùng tên.",
+   "ARN giữ chỗ `arn:aws:iam:::role/sts-claim-based`, hoặc bỏ trống RoleArn, chọn chế độ policy theo claim: khi đó nhà cung cấp danh tính quyết định toàn bộ quyền.",
+   "ExpireSessionForTesting luôn trả lỗi, và vài chú thích về thu hồi phiên và hạn token đã cũ so với mã.",
+   "Nhánh thứ ba trong FlexibleDuration.UnmarshalJSON không bao giờ chạy tới."
+  ]
+ },
+ "weed/iam/sts/session_claims.go": {
+  "character": "Nội dung của một phiên tạm thời, đóng gói thành JWT vì máy chủ không lưu phiên ở đâu cả",
+  "what": "STSSessionClaims chứa session id, role và RoleId, danh tính gốc (provider, user, issuer), policy của phiên, danh sách policy theo claim, ngữ cảnh request để đánh giá điều kiện, và ràng buộc với access key của người gọi. Các hàm With* điền từng phần. ToSessionInfo dựng lại phiên và tính lại access key, secret từ session id cùng khoá ký. ComputeParentUser băm sub và issuer thành một mã người dùng ổn định; ResolveIdentityClaim chọn tên hiển thị theo thứ tự preferred_username, email, name, sub.",
+  "why": "Không có kho phiên thì mọi thứ cần lúc phân quyền phải nằm trong token. Từng trường được thêm khi thiếu nó gây lỗi: mã người dùng ổn định qua các lần xoay token (#9318, #9326; #11808 cho phép nhận ra dạng của mã này), tên người dùng để ghi audit (#11269), access key nguồn để truy vết (#11901), ràng buộc với access key để phiên Iceberg hết hiệu lực khi khoá đã xin nó bị thu hồi (#11945), RoleId để phiên chết theo role (#11522).",
+  "when": "Mỗi lần cấp phiên và mỗi request mang session token, từ SigV4, bearer token, STS và S3 Tables.",
+  "if_broken": "Phiên mất policy giới hạn của nó và trở nên rộng quyền hơn, hoặc mọi token đang lưu hành bị từ chối.",
+  "gotchas": [
+   "src_ak chỉ để ghi audit; phần chặn thật nằm ở bind_ak và bind_fp.",
+   "ComputeParentUser trả rỗng khi thiếu sub hoặc issuer; bên gọi phải coi đó là không xác định, không phải một user.",
+   "Policy gửi kèm phiên nằm trong token, nên token dài ra theo policy và ai cầm token cũng đọc được nó.",
+   "Chú thích của WithPolicies đang nằm trên WithRoleId."
+  ]
+ },
+ "weed/iam/sts/token_utils.go": {
+  "character": "Ký và kiểm tra JWT của phiên, và suy ra access key cùng secret từ session id",
+  "what": "TokenGenerator ký HS256 và kiểm tra chữ ký, thuật toán, issuer và hạn; ValidateJWTWithClaims trả STSSessionClaims và chép mọi claim vào RequestContext. CredentialGenerator tính access key `ASIA` cộng 16 ký tự hex từ session id, và secret bằng HMAC của session id với khoá ký. GenerateSessionId sinh id ngẫu nhiên, GenerateAssumedRoleArn dựng ARN assumed-role.",
+  "why": "Gateway nào cũng phải tính lại được secret của phiên mà không cần kho chung, nên secret là hàm của khoá ký và session id. Trước #11383 secret chỉ phụ thuộc vào nội dung token, tức ai thấy token là tính được secret. #8326 đổi tiền tố `AKIA` của khoá dài hạn sang `ASIA` để SDK nhận ra đây là credential tạm thời.",
+  "when": "Mỗi lần cấp phiên và mỗi lần xác thực request có session token.",
+  "if_broken": "Mọi request ký bằng credential tạm thời sai chữ ký, hoặc secret đoán được từ token.",
+  "gotchas": [
+   "Đổi khoá ký làm mọi phiên đang sống hỏng ngay; các gateway phải dùng chung một khoá.",
+   "GenerateAssumedRoleArn giữ cả đường dẫn của role còn arn_utils chỉ đọc đoạn đầu, nên role có `/` trong tên không tra lại được."
+  ]
+ },
+ "weed/iam/sts/session_policy.go": {
+  "character": "Kiểm tra và chuẩn hoá policy kèm theo một phiên trước khi đưa nó vào token",
+  "what": "NormalizeSessionPolicy cắt khoảng trắng, giới hạn 2048 ký tự, phân tích JSON, chạy ValidatePolicyDocument của engine IAM rồi viết lại JSON gọn. Chuỗi rỗng đi qua nguyên vẹn, nghĩa là không có policy riêng.",
+  "why": "Phiên có thể tự thu hẹp quyền bằng policy riêng như ở AWS (#8338). Kiểm tra lúc cấp giúp người gọi thấy lỗi ngay, thay vì nhận một phiên mà mọi request đều bị từ chối.",
+  "when": "Mỗi lệnh STS có tham số Policy, gồm cả GetFederationToken.",
+  "if_broken": "Policy sai cú pháp chui vào token và phiên không dùng được, hoặc giới hạn mà người gọi đặt bị bỏ qua.",
+  "gotchas": [
+   "Bộ kiểm tra bắt có trường Resource, nên policy chỉ dùng NotResource bị từ chối dù AWS nhận."
+  ]
+ },
+ "weed/iam/sts/provider_factory.go": {
+  "character": "Dựng nhà cung cấp danh tính OIDC hoặc LDAP từ phần cấu hình JSON của nó",
+  "what": "CreateProvider chọn theo type: oidc, ldap; saml trả lỗi chưa hỗ trợ. convertToOIDCConfig và convertToLDAPConfig đọc từng trường từ map, gồm clientId và clientIds, thumbprint, claim ánh xạ, role mapping, TLS. LoadProvidersFromConfig dựng cả danh sách cho STS lúc khởi động.",
+  "why": "Provider có hai nguồn, khối `sts.providers` và khối `providers` ở gốc file cấu hình, nên việc đọc map nằm một chỗ (#7160). #9320 thêm nhiều client id và thumbprint; #9321 và #9322 thêm danh sách tag được phép và claim chứa policy.",
+  "when": "Khởi động S3 gateway có cấu hình IAM.",
+  "if_broken": "Phần IAM nâng cao không nạp được, hoặc gateway chạy với provider thiếu giới hạn mà người vận hành tưởng đã đặt.",
+  "gotchas": [
+   "clientIds, thumbprints và allowedPrincipalTagKeys sai kiểu bị bỏ qua mà không báo, trong khi scopes, claimsMapping và roleMapping sai kiểu thì báo lỗi. Thumbprint gõ sai kiểu vì vậy là không ghim chứng chỉ nào.",
+   "Thời gian cache JWKS không đọc được từ map này, luôn là mặc định 1 giờ.",
+   "Trong khối `sts.providers`, một provider lỗi làm cả phần IAM nâng cao không nạp được, gateway chỉ ghi lỗi rồi chạy tiếp không có nó; trong khối `providers` ở gốc, nó chỉ bị bỏ qua kèm cảnh báo.",
+   "Trường condition của role mapping được đọc vào nhưng không có mã nào dùng tới."
+  ]
+ },
+ "weed/iam/integration/iam_manager.go": {
+  "character": "Bộ điều phối IAM của S3 gateway: nối STS, engine policy, kho role, kho OIDC provider và kho user, rồi trả lời câu hỏi principal này có được làm action này không",
+  "what": "Initialize dựng các thành phần theo cấu hình. IsActionAllowed xác thực session token, kiểm tra thu hồi và ràng buộc role, lấy policy của role hoặc user, thêm bản sao bucket policy (`bucket-policy:<tên>`), đánh giá, rồi bắt policy riêng của phiên cũng phải cho phép. IsPrincipalActionExplicitlyDenied chỉ tìm Deny, dùng khi quyền đến từ chỗ khác như bucket policy. SyncRuntimePolicies đưa policy của credential store vào engine bộ nhớ. Nhóm AssumeRole* kiểm tra trust policy, account của provider và giới hạn thời gian của role trước khi gọi STS. Nhóm OIDC* quản lý provider và dựng lại chúng trong STS, có một vòng thử lại chạy nền khi filer chưa trả lời. Role và provider khai báo trong file cấu hình được giữ trong bộ nhớ, không ghi xuống kho.",
+  "why": "Là phần lõi của hệ IAM nâng cao (#7160). Những sửa đổi đáng nhớ đều về ranh giới quyền: user hay role không có policy phải bị từ chối, dù cấu hình trống mặc định cho phép (#9317); phiên của role phải chết khi role bị xoá hay thay (#11522, #12968); aws:username lấy từ người dùng thật chứ không từ tên phiên do người gọi tự đặt (#12572); Deny trong trust policy cho credential phải có tác dụng (#12895); policy của phiên phải cho phép cả việc nhận role kế tiếp (#14004). #11510 và #11521 làm provider tạo qua API sống qua khởi động lại; #11522 làm điều tương tự cho role.",
+  "when": "Mỗi request S3 của user có policy, của role hoặc của phiên tạm thời; mỗi lệnh STS; mỗi thay đổi policy, role, provider hay bucket policy. Cờ `-iam` bật sẵn nên phần này chạy cả khi không có file cấu hình.",
+  "ux": "Policy gắn cho user hay role có hiệu lực ngay trên gateway, không cần khởi động lại.",
+  "if_broken": "Người dùng hợp lệ bị AccessDenied hàng loạt, hoặc một phiên tiếp tục đọc ghi sau khi quyền của nó đã bị rút.",
+  "gotchas": [
+   "SyncRuntimePolicies chỉ làm việc khi kho policy là memory. Với kho filer, engine tự đọc `/etc/iam/policies` qua một lớp cache không hết hạn (xem iam/util/).",
+   "Trust policy cho credential (LDAP nội bộ và Iceberg) bỏ qua Condition của câu Allow, có chủ ý theo #12895 vì đường này không cung cấp đủ khoá điều kiện; Condition của câu Deny thì được xét. Muốn giới hạn thì viết bằng Deny.",
+   "IAMManager.AssumeRoleWithCredentials không có caller ngoài test; đăng nhập LDAP đi qua ValidateTrustPolicyForPrincipal.",
+   "Thêm hoặc bớt client id, thumbprint và tag của provider là đọc, sửa, rồi ghi đè; hai gateway làm cùng lúc có thể mất một thay đổi. UpdateProvider nguyên tử chỉ được filer IAM gRPC dùng.",
+   "Mọi lỗi của kho role, kể cả filer không trả lời, đều báo thành `role not found`.",
+   "Gỡ client id cuối cùng để lại một provider không dựng được: nó bị bỏ qua kèm cảnh báo, và token của nó bị từ chối.",
+   "Chú thích trên ListRoles là của GetRole."
+  ],
+  "issue": "bug",
+  "issue_note": "SyncRuntimePolicies dừng cả lượt đồng bộ khi một policy bị engine từ chối. Một policy chỉ dùng `NotResource` được CreatePolicy nhận và đọc được JSON, nhưng AddPolicy báo `at least one resource is required` và hàm trả lỗi ngay, trong khi thứ tự duyệt map là ngẫu nhiên. Test nháp với hai policy: 5 trên 50 lần chạy, user chỉ giữ policy bình thường bị từ chối. #10481 đã sửa đúng loại lỗi này cho policy hỏng JSON, còn nhánh AddPolicy thì chưa."
+ },
+ "weed/iam/integration/iam_manager_trust.go": {
+  "character": "Kiểm tra một principal AWS có được trust policy của role chấp nhận không, và trả về đúng bản role đã kiểm",
+  "what": "ResolveRoleForPrincipal tra role theo ARN, dựng ngữ cảnh có `principal` và `aws:PrincipalArn`, rồi đánh giá trust policy với action `sts:AssumeRole`. Không khớp thì trả ErrTrustPolicyDenied. ValidateTrustPolicyForPrincipal là bản chỉ trả lỗi.",
+  "why": "AssumeRole và đăng nhập LDAP xác thực người gọi theo cách riêng nhưng cần cùng một phép kiểm trust policy (#8003). Trước #8597 ngữ cảnh để trống nên chỉ ký tự `*` khớp, còn ARN user cụ thể luôn bị từ chối. #11522 trả về bản role đã kiểm, để phiên không gắn vào một role khác vừa thay nó dưới cùng tên.",
+  "when": "Lệnh AssumeRole và AssumeRoleWithLDAPIdentity.",
+  "if_broken": "Role chỉ định đích danh một user không ai nhận được, hoặc role được cấp cho người mà trust policy không nêu tên.",
+  "gotchas": [
+   "Trust policy luôn mặc định là từ chối, không theo DefaultEffect của engine (#11513)."
+  ]
+ },
+ "weed/iam/integration/role_store.go": {
+  "character": "Kho định nghĩa role: trong bộ nhớ, trên filer, và lớp phủ cho role khai báo trong file cấu hình",
+  "what": "RoleStore có Store, Get, List, Delete và Update. FilerRoleStore ghi mỗi role một file JSON trong `/etc/iam/roles`; UpdateRole đọc, áp thay đổi rồi ghi với điều kiện entry chưa đổi, thử lại tối đa 10 lần, và cũng tạo hoặc xoá theo cách đó. ListRoles đọc theo trang và báo lỗi khi luồng đứt giữa chừng. staticRoleOverlay phủ role của file cấu hình lên kho: role trong kho được ưu tiên, role tĩnh không sửa hay xoá được. RolesAttachingPolicy tìm các role đang gắn một policy. ValidateRoleName và giới hạn 10 policy mỗi role cũng ở đây.",
+  "why": "Role từng chỉ có trong file cấu hình và bộ nhớ, nên đổi một role phải sửa file rồi khởi động lại mọi gateway; #11522 thêm API và kho trên filer. #11523 cho filer quản lý role qua gRPC, nên hai tiến trình có thể sửa cùng một role và phép ghi phải có điều kiện.",
+  "when": "Mỗi lần nhận role, mỗi request của phiên role (qua cache), và các lệnh CreateRole, UpdateAssumeRolePolicy, AttachRolePolicy…",
+  "ux": "Role tạo ở một gateway dùng được ở mọi gateway và còn nguyên sau khi khởi động lại.",
+  "if_broken": "Role biến mất sau khi khởi động lại, hoặc xoá được một policy đang có role dùng.",
+  "gotchas": [
+   "Có file cấu hình IAM mà không đặt roleStore thì role nằm trong bộ nhớ; không có file thì mặc định là filer.",
+   "ListRoles phải báo lỗi thay vì trả danh sách thiếu, vì DeletePolicy dựa vào nó để biết policy còn được dùng không.",
+   "CachedFilerRoleStore và CachedFilerRoleStoreConfig là hai kiểu không có hàm và không ai dùng; bản thật là GenericCachedRoleStore."
+  ]
+ },
+ "weed/iam/integration/cached_role_store_generic.go": {
+  "character": "Lớp cache đặt trước kho role trên filer, dùng bộ cache tổng quát của iam/util",
+  "what": "RoleStoreAdapter đổi RoleStore sang giao diện của CachedStore, GenericCachedRoleStore đổi ngược lại. Đọc `ttl` (mặc định 5 phút), `listTtl` (1 phút) và `maxCacheSize` (1000) từ cấu hình. UpdateRole đi thẳng xuống filer rồi xoá toàn bộ cache dù thành công hay không. genericCopyRoleDefinition sao chép sâu để bên gọi không sửa được bản trong cache.",
+  "why": "Mỗi request của một phiên role đều cần định nghĩa role, và đọc filer mỗi lần là quá đắt (#7160). #11522 làm gateway xoá cache khi thư mục role đổi, vì một trust policy đã thu hồi từng còn hiệu lực trên gateway khác.",
+  "when": "Mỗi lần IAM manager tra role khi kho là filer, tức cấu hình mặc định không có file IAM.",
+  "if_broken": "Role đã đổi hoặc đã xoá vẫn cấp quyền cho các phiên cũ.",
+  "gotchas": [
+   "ttl và listTtl không có tác dụng vì CachedStore không kiểm tra hạn (xem iam/util/); việc xoá cache khi có sự kiện từ filer là thứ duy nhất làm role mới có hiệu lực.",
+   "maxCacheSize chỉ được đọc khi là int của Go; số đọc từ JSON là float64 nên luôn bị bỏ qua."
+  ]
+ },
+ "weed/iam/integration/oidc_provider_store.go": {
+  "character": "Kho các nhà cung cấp OIDC tạo qua API IAM, trong bộ nhớ hoặc trên filer",
+  "what": "OIDCProviderRecord giữ ARN, account, issuer, client id, thumbprint, tag và danh sách tag principal được phép. FilerOIDCProviderStore ghi mỗi bản ghi một file trong `/etc/iam/oidc-providers`, tên file là mã băm của ARN. UpdateProvider đọc, sửa, ghi có điều kiện với 10 lần thử. Tra được theo ARN, theo issuer, hoặc theo issuer và account. DeriveOIDCProviderARN dựng ARN từ account và URL; normalizeIssuer chuẩn hoá issuer để so sánh.",
+  "why": "Provider từng chỉ khai báo được trong file cấu hình; #9319 và #9320 thêm API như AWS để công cụ như Terraform tạo được. #11510 lưu chúng trên filer vì bản bộ nhớ mất khi khởi động lại và gateway khác không thấy. #9323 thêm account để tách các bên thuê dùng chung một issuer. #12855 phải lo tên băm đổi theo chế độ FIPS.",
+  "when": "Các lệnh *OpenIDConnectProvider, lúc gateway khởi động, và mỗi lần thư mục này đổi trên filer.",
+  "if_broken": "Token của một provider đã đăng ký bị từ chối, hoặc provider đã xoá vẫn được tin.",
+  "gotchas": [
+   "Tra theo issuer đọc cả thư mục mỗi lần; chỉ dùng cho quản trị, còn xác thực token dùng bảng trong bộ nhớ của STS.",
+   "ListProviders bỏ qua thư mục con mà không đếm chúng, nên một trang đầy có lẫn thư mục trông như trang cuối và việc đọc dừng sớm.",
+   "DeriveOIDCProviderARN chỉ kiểm tra có host, không bắt buộc https như AWS."
+  ]
+ },
+ "weed/iam/integration/oidc_provider_audit.go": {
+  "character": "Ghi lại các thay đổi của OIDC provider: ai được thêm, bị xoá, đổi client id, thumbprint hay tag",
+  "what": "OIDCProviderAuditSink là giao diện nhận sự kiện. GlogAuditSink ghi một dòng JSON vào log và là mặc định; MemoryAuditSink giữ trong bộ nhớ cho test; FilerAuditSink ghi mỗi sự kiện một file trong `/etc/iam/audit/oidc-providers`.",
+  "why": "Thêm một nhà cung cấp danh tính là mở cửa cho cả một nguồn user, nên cần dấu vết (#9325). Sự kiện dùng token không được ghi vì quá dày.",
+  "when": "Sau mỗi lệnh tạo, xoá hoặc sửa OIDC provider qua gateway.",
+  "if_broken": "Không biết ai đã thêm một issuer lạ vào hệ thống.",
+  "gotchas": [
+   "Chỉ GlogAuditSink được dùng thật: không có cấu hình hay mã nào gọi SetOIDCProviderAuditSink hoặc NewFilerAuditSink ngoài test, nên dấu vết chỉ nằm trong log của tiến trình.",
+   "Ghi hỏng chỉ in cảnh báo, không làm lệnh IAM thất bại.",
+   "Thay đổi đi qua filer IAM gRPC không phát sự kiện ở đây.",
+   "Chú thích nói sự kiện phát khi đang giữ lock ghi, nhưng không còn lock đó."
+  ]
+ },
+ "weed/iam/integration/session_revocation.go": {
+  "character": "Danh sách chặn các phiên đã bị thu hồi, theo mã phiên; tính năng viết xong nhưng chưa được nối vào đâu",
+  "what": "SessionRevocationStore có Revoke, IsRevoked và Purge. Bản bộ nhớ là một map; FilerSessionRevocationStore ghi mỗi phiên một file trong `/etc/iam/revoked-sessions`, tên là mã băm của mã phiên. Mỗi bản ghi mang hạn của phiên, và Purge xoá những bản đã quá hạn theo từng trang.",
+  "why": "Phiên STS nằm trọn trong token nên không có cách huỷ trước hạn; #9324 thêm danh sách chặn dưới dạng tuỳ chọn. Phần nối vào API hay lệnh shell chưa bao giờ được viết.",
+  "when": "Hiện chỉ trong test. IAM manager có gọi IsSessionRevoked, nhưng kho luôn là nil.",
+  "if_broken": "Nếu được bật: phiên đã thu hồi vẫn dùng được tới khi hết hạn.",
+  "gotchas": [
+   "Muốn cắt quyền của một phiên lúc này thì xoá role hoặc tạo lại role (RoleId đổi), hoặc đổi khoá ký để huỷ mọi phiên.",
+   "Nếu nối vào, mỗi request có session token sẽ thêm một lần đọc filer vì kho này không có cache."
+  ],
+  "issue": "dead",
+  "issue_note": "Không có mã nào ngoài test gọi SetSessionRevocationStore, RevokeSession hay PurgeRevokedSessions, và không có khoá cấu hình nào bật nó. Vì vậy IsSessionRevoked luôn trả là chưa thu hồi, dù được hỏi ở mỗi request có session token."
+ },
+ "weed/iam/integration/stored_name_rekey.go": {
+  "character": "Đổi tên các file IAM được đặt tên bằng mã băm khi thuật toán băm khác đi giữa chế độ thường và chế độ FIPS",
+  "what": "ensure chạy một lần cho mỗi địa chỉ filer: liệt kê thư mục, tính lại tên đúng từ nội dung từng bản ghi, và chuyển các bản lệch bằng một ObjectTransaction gồm ghi tên mới (chỉ khi chưa có) và xoá tên cũ, với điều kiện entry nguồn chưa đổi. listStoredEntries đọc thư mục theo từng trang 1000 file.",
+  "why": "Tên file là SHA-1 của ARN hoặc mã phiên, mà GODEBUG=fips140=only cấm SHA-1 nên tên chuyển sang SHA-256 (#12855). Không đổi tên thì gateway bật FIPS không thấy provider đã tạo trước đó, và lệnh xoá báo thành công mà file vẫn còn.",
+  "when": "Lần truy cập đầu tiên của kho OIDC provider và kho thu hồi phiên tới mỗi filer.",
+  "if_broken": "Bật hoặc tắt FIPS làm các OIDC provider đã đăng ký biến mất.",
+  "gotchas": [
+   "Hai tên cùng tồn tại thì bản dưới tên mới thắng và bản cũ bị xoá.",
+   "Chạy lẫn gateway FIPS và gateway thường trên cùng filer: mỗi bên đổi tên theo cách của mình ở lần truy cập đầu, và bên kia không còn tìm thấy bản ghi nữa."
+  ]
+ },
+ "weed/iam/policy/policy_engine.go": {
+  "character": "Bộ đánh giá policy của hệ IAM nâng cao, dùng cho policy của user, role, phiên, trust policy và bản sao bucket policy",
+  "what": "Evaluate nạp từng policy theo tên từ kho, tìm các câu khớp và quyết định: có Deny thì Deny, có Allow thì Allow, còn lại theo DefaultEffect. EvaluateTrustPolicy và EvaluatePolicyDocument làm cùng việc cho một văn bản truyền thẳng vào; trust policy luôn mặc định Deny. statementMatches kiểm tra Principal, Action, Resource rồi Condition. Có nhóm toán tử chuỗi, số, ngày, IP, Bool, Null cùng tiền tố ForAnyValue và ForAllValues. Biến `${aws:username}`, `${jwt:…}`, `${aws:PrincipalTag/…}` được thay bằng giá trị trong ngữ cảnh request. createPolicyStore chọn kho: memory, filer (mặc định có cache) hoặc filer không cache. ValidatePolicyDocument và ValidateTrustPolicyDocument kiểm tra cú pháp.",
+  "why": "Hệ IAM nâng cao (#7160) được viết riêng nên có engine riêng, song song với engine bucket policy ở s3api/policy_engine; phần lớn lỗi sau này là hai engine hiểu khác nhau. #8932 cho quyền PutObject bao cả multipart như bên kia; #12974 phân biệt hoa thường ở Resource; #13413 coi giá trị thay vào biến là chữ thường chứ không phải ký tự đại diện; #14290 nhận tên khoá điều kiện không phân biệt hoa thường; #14004 xét Resource cho action sts:. #11513 đặt trust policy mặc định là từ chối.",
+  "when": "Mỗi request S3 được phân quyền bằng IAM manager, mỗi lần nhận role, và lúc nạp hay kiểm tra policy.",
+  "if_broken": "Một câu Deny im lặng mất tác dụng và dữ liệu bị đọc hoặc xoá ngoài ý muốn, hoặc policy đúng bị từ chối.",
+  "gotchas": [
+   "Sửa cách hiểu policy ở đây thì xem lại s3api/policy_engine, và ngược lại.",
+   "Policy không nạp được bị bỏ qua: với kho filer, một policy Deny đọc lỗi coi như không có.",
+   "NumericNotEquals và DateNotEquals trả false khi thiếu khoá, trong khi StringNotEquals trả true; AWS trả true cho mọi toán tử phủ định.",
+   "IpAddress với một địa chỉ không có `/` so bằng chuỗi, và CIDR sai cú pháp không bao giờ khớp mà cũng không báo lỗi.",
+   "Deny `s3:PutObject` chặn luôn mọi action multipart, vì phép mở rộng áp dụng cho cả hai Effect.",
+   "Trust policy chỉ nhận đúng ba action AssumeRole viết đầy đủ; `sts:*` hay `sts:TagSession` bị từ chối."
+  ],
+  "issue": "bug",
+  "issue_note": "Câu Deny dùng toán tử `ArnLike` hoặc `ArnEquals` không có tác dụng: evaluateConditionBlock không biết hai toán tử này và trả false, nên câu Deny coi như không khớp. Engine ở s3api/policy_engine thì hỗ trợ cả hai. Test nháp với một user có Allow `s3:*` và Deny theo `aws:PrincipalArn`: dùng `StringLike` thì bị chặn, dùng `ArnLike` hay `ArnEquals` thì được cho qua, không có cảnh báo nào. Toán tử lạ như `StringLikeIfExists` cũng vậy. Trả false chỉ an toàn cho câu Allow. Hai thiếu sót cùng loại: `NotPrincipal` bị bỏ qua khi khớp, nên bucket policy Allow kèm NotPrincipal cấp quyền cho cả principal bị loại trừ; `NotResource` không được hỗ trợ, câu chỉ có nó bị từ chối nạp."
+ },
+ "weed/iam/policy/policy_store.go": {
+  "character": "Kho văn bản policy của engine IAM: bản trong bộ nhớ và bản trên filer",
+  "what": "MemoryPolicyStore là một map, sao chép sâu khi ghi và đọc. FilerPolicyStore ghi mỗi policy một file JSON trong `/etc/iam/policies`; đọc và xoá thử cả tên mới `<tên>.json` lẫn tên cũ `policy_<tên>.json`, còn ghi thì dùng tên mới rồi xoá bản tên cũ. ListPolicies chỉ nhận tên hợp lệ theo credential/validation.go, cộng các tên nội bộ `bucket-policy:<bucket>`.",
+  "why": "Engine cần kho riêng khi chạy với file cấu hình IAM nhiều gateway (#7160). #8532 đổi tên file cho khớp với kho credential để hai bên thấy cùng một policy, và giữ khả năng đọc tên cũ.",
+  "when": "Mỗi lần engine nạp hoặc lưu policy; bản bộ nhớ là mặc định của S3 gateway.",
+  "if_broken": "Policy gắn cho user hoặc role không được tìm thấy, và quyền của họ biến mất.",
+  "gotchas": [
+   "Hai mặc định khác nhau: engine tự chọn filer khi storeType trống, nhưng S3 gateway điền memory trước đó.",
+   "ListPolicies đọc tối đa 1000 file và coi lỗi giữa luồng là hết danh sách; hiện không có caller ngoài test ở kho này."
+  ],
+  "issue": "bug",
+  "issue_note": "Tên file cũ của policy X là `policy_X.json`, trùng với tên file mới của một policy tên `policy_X`. Lưu hoặc xoá policy `readonly` sẽ xoá luôn policy `policy_readonly`, và liệt kê thì `policy_readonly` hiện thành `readonly` (đã tái hiện bằng test nháp với filer giả). Chỉ ảnh hưởng khi `policy.storeType` là filer; thư mục mặc định `/etc/iam/policies` cũng là nơi kho credential filer_etc giữ policy tạo qua API, nên policy đó có thể mất thật."
+ },
+ "weed/iam/policy/cached_policy_store_generic.go": {
+  "character": "Lớp cache đặt trước kho policy trên filer, dùng bộ cache tổng quát của iam/util",
+  "what": "PolicyStoreAdapter đổi PolicyStore sang giao diện của CachedStore, GenericCachedPolicyStore đổi ngược lại và là kho thật khi storeType là `filer`, `cached-filer` hay `generic-cached`. Mặc định ttl 5 phút, listTtl 1 phút, 500 mục. Bản sao trong cache được tách bằng cách ghi rồi đọc lại JSON.",
+  "why": "Mỗi request phải nạp mọi policy của user hay role, nên đọc filer từng lần là quá đắt (#7160).",
+  "when": "Mỗi request được phân quyền khi cấu hình IAM đặt policy.storeType là filer.",
+  "if_broken": "Policy đã sửa vẫn áp dụng bản cũ.",
+  "gotchas": [
+   "Policy đã vào cache thì ở đó tới khi bị đẩy ra vì đầy: ttl không có tác dụng (xem iam/util/) và không có mã nào xoá cache khi policy trên filer đổi. Sửa policy qua API IAM vì vậy có thể không có hiệu lực cho tới khi gateway khởi động lại. Bản sao bucket policy không bị, vì mỗi gateway tự ghi lại nó khi bucket đổi.",
+   "Đặt `noCache: true` trong storeConfig để đọc thẳng filer.",
+   "maxCacheSize chỉ được đọc khi là int của Go; số từ JSON là float64 nên bị bỏ qua."
+  ]
+ },
+ "weed/iam/util/": {
+  "character": "Bộ cache tổng quát có thời hạn đặt trước một kho đọc từ filer (generic_cache.go), dùng cho role và policy",
+  "what": "CachedStore bọc một CacheableStore: Get và List lấy từ ccache trước, trượt mới đọc kho gốc rồi cất lại; Store và Delete ghi xuống kho gốc rồi xoá mục tương ứng cùng danh sách. ClearCache xoá hết. Giá trị luôn qua copyFunc để bên gọi không sửa được bản trong cache.",
+  "why": "Kho role và kho policy cần cùng một cách cache, nên viết một bản tổng quát (#7160).",
+  "when": "Mỗi lần tra role hoặc policy khi kho nằm trên filer.",
+  "if_broken": "Quyền đã thu hồi ở gateway khác vẫn còn hiệu lực vô hạn trên gateway này.",
+  "gotchas": [
+   "Mục không tìm thấy không được cất, nên tra một role không tồn tại luôn đọc filer.",
+   "Khoá cache không có địa chỉ filer: hai filer khác nhau dùng chung một mục."
+  ],
+  "issue": "bug",
+  "issue_note": "Thời hạn cache không có tác dụng. CachedStore.Get và List lấy `cache.Get(key)` của ccache v2, hàm này trả cả mục đã quá hạn, mà không kiểm tra `item.Expired()`. Test nháp: ghi giá trị mới vào kho gốc, chờ 20 lần TTL, Get vẫn trả giá trị cũ và kho gốc chỉ được đọc đúng một lần. Một mục chỉ mới lại khi bị ghi, bị xoá qua chính cache này, bị đẩy ra vì đầy, hoặc khi gọi ClearCache. Role được xoá cache theo sự kiện của filer nên ít bị ảnh hưởng; policy thì không."
+ },
+ "weed/iam/providers/": {
+  "character": "Giao diện chung của nhà cung cấp danh tính, và kiểu dữ liệu mà mọi provider trả về (provider.go, errors.go)",
+  "what": "IdentityProvider có Initialize, Authenticate, GetUserInfo và ValidateToken. ExternalIdentity là người dùng bên ngoài sau khi xác thực: id, email, nhóm, role, thuộc tính, tag principal và policy từ claim. TokenClaims là claim của token cùng các hàm đọc. RoleMapping và MappingRule.Matches ánh xạ một claim, không phân biệt hoa thường và có ký tự đại diện, sang role. errors.go có lỗi có kiểu cho token hết hạn, sai hoặc thiếu.",
+  "why": "STS chỉ nên biết một giao diện dù danh tính đến từ OIDC hay LDAP (#7160). ExternalIdentity lớn dần khi policy cần thêm dữ liệu: tag principal (#9321), policy từ claim (#9322), nhóm và role của token (#10263).",
+  "when": "Mỗi lần đổi token hoặc tài khoản ngoài lấy phiên, và mỗi request bearer token.",
+  "if_broken": "Thuộc tính của người dùng không tới được policy, khiến các điều kiện theo nhóm hay tag không bao giờ khớp.",
+  "gotchas": [
+   "MappingRule.Condition được khai báo và đọc từ cấu hình nhưng không ai đánh giá nó: một luật có điều kiện vẫn khớp chỉ nhờ claim.",
+   "providers.ProviderConfig không được dùng; cấu hình thật là kiểu cùng tên trong iam/sts."
+  ]
+ },
+ "weed/iam/oidc/": {
+  "character": "Nhà cung cấp danh tính OIDC: lấy khoá công khai của issuer, kiểm tra ID token và đổi claim thành danh tính của SeaweedFS (oidc_provider.go)",
+  "what": "ValidateToken tìm khoá theo `kid` trong JWKS, kiểm tra chữ ký RSA hoặc EC, hạn dùng, issuer khớp tuyệt đối và audience nằm trong danh sách client id. JWKS lấy qua tài liệu discovery, hoặc `/.well-known/jwks.json` khi không có, cache 1 giờ. Có thể ghim chứng chỉ TLS bằng thumbprint. Authenticate dựng ExternalIdentity: claim được ánh xạ, nhóm, role, tag principal lọc theo danh sách cho phép, và policy từ claim được cấu hình.",
+  "why": "Kubernetes, GitLab CI, Keycloak và các hệ khác phát ID token, nên S3 nhận chúng để khỏi phát khoá dài hạn (#7160). #9318 theo cách AWS với discovery và từ chối tài liệu có issuer khác; #9320 thêm nhiều client id và ghim chứng chỉ; #8166 thêm khoá EC; #7929 cho chứng chỉ CA riêng; #10263 đưa nhóm và role của token vào điều kiện policy.",
+  "when": "Mỗi lệnh AssumeRoleWithWebIdentity và mỗi request S3 mang bearer token OIDC.",
+  "ux": "Pod dùng service account của Kubernetes, hay người dùng đăng nhập SSO, truy cập được bucket theo vai trò của họ.",
+  "if_broken": "Mọi đăng nhập liên kết bị từ chối, hoặc token của một ứng dụng khác cùng issuer được chấp nhận.",
+  "gotchas": [
+   "Token có `kid` lạ làm tải lại JWKS ngay khi đang giữ lock ghi, không giới hạn tần suất, với thời gian chờ HTTP 30 giây: token giả có thể làm chậm việc kiểm tra các token khác.",
+   "Hết hạn cache mà issuer không trả lời thì mọi token bị từ chối; không dùng tạm bộ khoá cũ.",
+   "Issuer dưới 4 ký tự làm validateConfig panic vì cắt chuỗi không kiểm tra độ dài.",
+   "Không khai báo roleMapping thì có ánh xạ mặc định: nhóm admins, developers, users, và cuối cùng là role `readonly`.",
+   "Thumbprint là SHA-1 nên không ghim được trong chế độ FIPS.",
+   "GetUserInfo không có caller ngoài test."
+  ]
+ },
+ "weed/iam/ldap/": {
+  "character": "Nhà cung cấp danh tính LDAP: xác thực người dùng bằng tên và mật khẩu, rồi lấy nhóm của họ (ldap_provider.go)",
+  "what": "Authenticate nhận chuỗi `user:password`, tìm DN của người dùng bằng tài khoản dịch vụ, bind bằng mật khẩu của họ, rồi bind lại tài khoản dịch vụ trước khi trả kết nối về pool 10 kết nối. Nhóm lấy từ thuộc tính memberOf hoặc bằng một lượt tìm nhóm riêng. Hỗ trợ LDAPS, StartTLS, giới hạn thời gian kết nối và tìm kiếm.",
+  "why": "Nhiều nơi quản lý tài khoản bằng LDAP hay Active Directory, và MinIO có AssumeRoleWithLDAPIdentity nên SeaweedFS làm theo (#8003).",
+  "when": "Lệnh AssumeRoleWithLDAPIdentity của STS.",
+  "if_broken": "Tài khoản LDAP đúng mật khẩu không nhận được phiên, hoặc phiên thiếu nhóm.",
+  "gotchas": [
+   "Khi tìm ẩn danh (không đặt BindDN), kết nối trả về pool vẫn đang bind bằng người dùng vừa đăng nhập, nên lượt tìm sau chạy với quyền của người đó.",
+   "Nhóm từ memberOf là DN đầy đủ, còn nhóm từ lượt tìm riêng chỉ là cn: đổi cách lấy nhóm là đổi dạng tên mà policy so sánh.",
+   "Bind không có giới hạn thời gian riêng, nên máy chủ LDAP treo giữ request treo theo.",
+   "Chưa có tuỳ chọn chứng chỉ CA riêng, và không có chỗ nào đóng pool."
+  ],
+  "issue": "bug",
+  "issue_note": "`useTLS` (StartTLS) không bao giờ kết nối được khi vẫn kiểm tra chứng chỉ: createConnection gọi StartTLS với tls.Config không có ServerName, và thư viện TLS của Go từ chối trước khi gửi byte nào (`either ServerName or InsecureSkipVerify must be specified`). Test nháp với máy chủ LDAP giả cho đúng lỗi này; đặt `insecureSkipVerify: true` thì bắt tay TLS mới bắt đầu. `ldaps://` không bị vì ở đó thư viện tự điền tên máy chủ."
+ },
+ "weed/credential/credential_store.go": {
+  "character": "Hợp đồng của mọi nơi lưu user, access key, policy, nhóm và service account của S3",
+  "what": "CredentialStore là giao diện bắt buộc: nạp và ghi cả cấu hình, thao tác từng user, access key, policy, gắn policy, service account và nhóm. Các giao diện tuỳ chọn cho kho làm được nhiều hơn: PolicyManager, InlinePolicyStore và GroupInlinePolicyStore giữ nguyên văn policy inline, hai Loader nạp hàng loạt, UserRenamer đổi tên user trong một giao dịch. Stores là danh sách các kho tự đăng ký; mã lỗi dùng chung như ErrUserNotFound cũng ở đây.",
+  "why": "Người vận hành muốn giữ tài khoản S3 trong PostgreSQL thay vì trong filer (#6938). Phần tuỳ chọn tách riêng để kho đơn giản không phải làm hết: policy inline nguyên văn (#9025) vì dựng lại từ Actions làm sai policy, và đổi tên nguyên tử (#9230) vì khoá ngoại của Postgres không cho chép từng dòng. #8560 thêm nhóm, #8385 và #8379 thêm policy quản lý và việc gắn chúng.",
+  "when": "Là giao diện mà credential_manager gọi cho mọi thao tác IAM; bốn bản cài đặt là filer_etc (mặc định), postgres, memory và grpc.",
+  "if_broken": "Một kho hiểu khác các kho còn lại, và cùng một lệnh IAM cho kết quả khác nhau theo cấu hình.",
+  "gotchas": [
+   "Kho không cài giao diện tuỳ chọn thì tính năng bị bỏ qua mà không báo lỗi, vì phép ép kiểu chỉ đơn giản là không khớp.",
+   "Lớp bọc quanh kho phải chuyển tiếp từng giao diện tuỳ chọn; nhúng CredentialStore không đủ (xem propagating_store.go).",
+   "AccessKeyInfo và UserCredentials không có ai dùng; admin UI có kiểu AccessKeyInfo của riêng nó."
+  ]
+ },
+ "weed/credential/credential_manager.go": {
+  "character": "Cửa vào duy nhất tới kho credential cho S3 gateway, filer, admin và iamapi, cộng thêm các user khai báo tĩnh",
+  "what": "CredentialManager chọn kho theo tên trong danh sách đăng ký và chuyển tiếp mọi thao tác. LoadConfiguration trộn thêm user tĩnh lấy từ file `-s3.config`; SaveConfiguration lọc chúng ra trước khi ghi. Với các giao diện tuỳ chọn, hàm tương ứng kiểm tra kho có hỗ trợ không rồi mới gọi. SetMasterClient bọc kho bằng PropagatingCredentialStore để thay đổi được đẩy tới các gateway. RenameUser báo lại kho có đổi tên nguyên tử được không.",
+  "why": "Trước #6938 mỗi nơi tự đọc file identity trên filer. #9522 đưa cả iamapi qua đây, vì policy tạo qua API từng nằm ở filer trong khi admin UI ghi vào Postgres. #8903 cho user tĩnh hiện trong danh sách mà không bị ghi xuống kho.",
+  "when": "Mỗi lệnh IAM, mỗi lần gateway nạp lại user, và lệnh s3.configure.",
+  "ux": "User tạo ở admin UI, ở aws-cli hay ở shell là cùng một danh sách.",
+  "if_broken": "User hay khoá vừa tạo không thấy ở công cụ khác, hoặc user tĩnh bị ghi vào kho và sống mãi sau khi gỡ khỏi file.",
+  "gotchas": [
+   "PutUserInlinePolicy và PutGroupInlinePolicy trả thành công kể cả khi kho không hỗ trợ và không lưu gì.",
+   "ListUsers không gồm user tĩnh, có chủ ý: DeletePolicy tra từng user trong kho và sẽ lỗi nếu gặp user tĩnh. Nơi cần đủ phải ghép thêm GetStaticUsernames.",
+   "LoadConfiguration gắn thẳng con trỏ của user tĩnh vào kết quả, nên bên gọi sửa identity nhận được là sửa bản dùng chung."
+  ]
+ },
+ "weed/credential/config_loader.go": {
+  "character": "Chọn kho credential lúc khởi động: theo tham số, theo credential.toml, hoặc mặc định filer_etc",
+  "what": "LoadCredentialConfiguration đọc credential.toml và tìm kho đang bật (`credential.<kho>.enabled`), báo lỗi nếu bật nhiều hơn một. NewCredentialManagerWithDefaults dùng tên kho được truyền vào nếu có, không thì theo file, không nữa thì filer_etc.",
+  "why": "Bốn chương trình cần cùng một cách chọn kho (#6938). #14102 bắt lỗi đọc file phải nổi lên: credential.toml sai cú pháp từng bị coi như không có, và máy chủ lặng lẽ chạy với filer_etc thay vì Postgres đã cấu hình.",
+  "when": "Khởi động S3 gateway, filer, iamapi và admin.",
+  "if_broken": "Máy chủ chạy với một kho rỗng hoặc sai, và mọi access key đều bị từ chối.",
+  "gotchas": [
+   "Kho chỉ có trong danh sách khi package của nó được import; quên import thì báo không tìm thấy kho.",
+   "Admin luôn chỉ định kho grpc, tức đi qua filer, nên không đọc credential.toml của riêng nó."
+  ]
+ },
+ "weed/credential/propagating_store.go": {
+  "character": "Lớp bọc quanh kho credential: ghi xong thì đẩy thay đổi tới mọi S3 gateway trong cụm qua gRPC",
+  "what": "Mỗi hàm ghi gọi kho thật trước, rồi propagateChange hỏi master danh sách S3 gateway và gọi song song PutIdentity, RemoveIdentity, PutPolicy, DeletePolicy, PutGroup hoặc RemoveGroup trên từng máy, tối đa 10 giây. Thay đổi access key, policy gắn kèm hay service account được đẩy dưới dạng cả bản ghi user mới. SaveConfiguration so với danh sách trước đó để đẩy cả phần bị xoá. WithS3InternalAdminAuth gắn token quản trị ký bằng `jwt.filer_signing.key` vào lời gọi, và được dùng cả cho lifecycle.",
+  "why": "Gateway giữ user trong bộ nhớ, nên một khoá vừa tạo hoặc vừa thu hồi từng không tới được gateway khác (#8130); với Postgres thì còn không có sự kiện filer nào báo. #11190 đòi token quản trị ở phía nhận, vì cổng gRPC đó từng cho bất kỳ ai trong mạng ghi thẳng một user Admin vào bảng khoá. #12391 thay token cũ thay vì gắn thêm. #11002 và #9775 giữ cho một lời gọi chậm không làm treo hay đóng kết nối master dùng chung.",
+  "when": "Mọi thay đổi user, khoá, policy, nhóm và service account, từ filer IAM gRPC, IAM nhúng và iamapi.",
+  "ux": "Access key vừa tạo dùng được ngay ở mọi gateway; khoá vừa xoá ngừng hoạt động ở mọi gateway.",
+  "if_broken": "Khoá đã thu hồi vẫn dùng được ở một gateway, hoặc khoá mới bị từ chối ở vài máy.",
+  "gotchas": [
+   "Đẩy là cố gắng hết sức: gateway không trả lời chỉ sinh cảnh báo và lệnh IAM vẫn thành công. Với filer_etc còn sự kiện metadata sửa lại sau (#10392), với Postgres thì không.",
+   "Các hàm policy inline không tự đẩy; thay đổi tới các gateway nhờ lần ghi user hoặc SaveConfiguration theo sau.",
+   "Không đặt `jwt.filer_signing.key` thì cả hai phía bỏ qua xác thực, và cổng gRPC nội bộ của gateway mở cho mọi máy tới được nó.",
+   "Thời gian đẩy bị rút xuống bằng hạn của token nếu token ngắn hơn 10 giây."
+  ],
+  "issue": "bug",
+  "issue_note": "PropagatingCredentialStore không chuyển tiếp RenameUser, nên khi kho được bọc (S3 gateway và filer có master), CredentialManager.RenameUser báo là kho không hỗ trợ dù Postgres có hàm đổi tên nguyên tử. Test nháp với kho memory: không bọc thì hỗ trợ, bọc vào thì không. IAM nhúng khi đó rơi về đường chép từng policy inline sang tên mới; theo schema của Postgres thì chèn vào user_inline_policies trước khi user mới tồn tại sẽ vi phạm khoá ngoại, nên UpdateUser đổi tên một user có policy inline sẽ thất bại. Phần Postgres này suy ra từ schema và chú thích trong mã, chưa chạy với Postgres thật."
+ },
+ "weed/credential/validation.go": {
+  "character": "Quy tắc tên policy và mã service account ở tầng lưu trữ",
+  "what": "ValidatePolicyName nhận chữ, số, gạch dưới và gạch ngang. ValidateServiceAccountId đòi dạng `sa:<user>:<uuid>`, phần user theo bộ ký tự tên user của AWS.",
+  "why": "Tên trở thành tên file trên filer, nên phải chặn dấu `/` và các ký tự lạ trước khi ghi (#8114). Phần user được nới ra vì user như `a@example.com` không tạo được service account (#9167).",
+  "when": "Ghi policy hoặc service account qua filer_etc, filer IAM gRPC, IAM nhúng, và khi kho policy của engine liệt kê file.",
+  "if_broken": "Một tên lạ ghi được file ra ngoài thư mục của nó, hoặc tài khoản hợp lệ bị từ chối.",
+  "gotchas": [
+   "Hẹp hơn AWS: tên policy có `+ = , . @` hợp lệ ở AWS nhưng bị từ chối ở đây."
   ]
  }
 }
