@@ -26,7 +26,7 @@ func (wfs *WFS) attributeEntrySnapshot(fh *FileHandle, entry *filer_pb.Entry) (*
 	defer wfs.fhLockTable.ReleaseLock(fh.fh, lock)
 	fh.entryLock.Lock()
 	defer fh.entryLock.Unlock()
-	if fh.dirtyMetadata {
+	if fh.dirtyMetadata.Load() {
 		return nil, false
 	}
 	fh.entry.RLock()
@@ -42,6 +42,7 @@ func (wfs *WFS) saveEntryAttributes(ctx context.Context, path util.FullPath, bas
 	// may already have applied the update the caller would be told failed.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), metadataFlushTimeout)
 	defer cancel()
+	defer wfs.lookupAnswers.change(path)()
 	dir, name := path.DirAndName()
 	base.Name = name // an open file's entry may have another of its names
 	inode, linkId := base.GetAttributes().GetInode(), base.HardLinkId
@@ -165,7 +166,7 @@ func (wfs *WFS) retainAcknowledgedAttributes(inode uint64, acked *filer_pb.Entry
 	defer wfs.fhLockTable.ReleaseLock(fh.fh, lock)
 	fh.entryLock.Lock()
 	defer fh.entryLock.Unlock()
-	if (!fh.dirtyMetadata && fh.sseStage == nil) || fh.isDeleted {
+	if (!fh.dirtyMetadata.Load() && fh.sseStage == nil) || fh.isDeleted {
 		return
 	}
 	fh.entry.Lock()

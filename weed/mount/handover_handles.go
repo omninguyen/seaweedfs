@@ -44,6 +44,7 @@ import (
 //	                            the chunk list its uploads built, exists only in the handle.
 //	dirtyPages                  empty: unflushed data cannot be carried; a new page writer is built.
 //	appendUnsettled             empty: an append of unknown outcome is settled by this process first.
+//	appendKept                  dropped: it names the record of a dirty handle, which does not cross.
 //	nonAppendWrite              crosses as appends_only, its negation, so an absent word (an older
 //	                            sender) reads as set: not known, the ordinary flush.
 //	pendingAttrs                empty: only an unlinked file's handle crosses dirty, and it never flushes.
@@ -58,6 +59,7 @@ import (
 //	wfs, entryLock, remoteInstallMu, pageWrites, givenUp, attrChanges, mirrorFile
 //	                            rebuilt: process-local; the counters only compare against themselves.
 //	openedToWrite               rebuilt: as if opened now, when a flush does not follow a rename.
+//	takenOver                   rebuilt: set on import.
 
 // handoverBlocker returns why fh cannot cross, or "". The caller holds fh's
 // lock.
@@ -80,7 +82,7 @@ func (fh *FileHandle) handoverBlocker() string {
 		// Never published again; its dirty flags cross as they are.
 	case fh.unpublishedCreate():
 		return fmt.Sprintf("%s: unpublished create", name)
-	case fh.dirtyMetadata || fh.dirtyContent || fh.pendingAppend:
+	case fh.dirtyMetadata.Load() || fh.dirtyContent || fh.pendingAppend:
 		return fmt.Sprintf("%s: unflushed changes", name)
 	}
 	if m := fh.sinceBase.Load(); m != nil && m.base == fh.baseEntry.Load() {
@@ -175,7 +177,7 @@ func (wfs *WFS) exportFileHandles(e *handoverEncoder, handles []*FileHandle) err
 			NameTaken:           fh.nameTaken,
 			LinkRefresh:         fh.linkRefresh,
 			ContentType:         fh.contentType,
-			DirtyMetadata:       fh.dirtyMetadata,
+			DirtyMetadata:       fh.dirtyMetadata.Load(),
 			DirtyContent:        fh.dirtyContent,
 			PendingAppend:       fh.pendingAppend,
 			PendingAppendOffset: fh.pendingAppendOffset,
@@ -328,8 +330,10 @@ func (wfs *WFS) restoreFileHandle(rec *hpb.FileHandle) *FileHandle {
 	fh := newFileHandle(wfs, FileHandleId(rec.Fh), rec.Inode, nil)
 	fh.counter = rec.Counter
 	fh.fhs = make(map[FileHandleId]bool, len(rec.Opens))
+	fh.takenOver = make(map[FileHandleId]bool, len(rec.Opens))
 	for _, o := range rec.Opens {
 		fh.fhs[FileHandleId(o.Fh)] = o.Append
+		fh.takenOver[FileHandleId(o.Fh)] = true
 	}
 	fh.savedDir, fh.savedName = rec.SavedDir, rec.SavedName
 	fh.isDeleted, fh.deleteEpoch = rec.IsDeleted, rec.DeleteEpoch
@@ -338,7 +342,8 @@ func (wfs *WFS) restoreFileHandle(rec *hpb.FileHandle) *FileHandle {
 	fh.nameTaken = rec.NameTaken
 	fh.linkRefresh = rec.LinkRefresh
 	fh.contentType = rec.ContentType
-	fh.dirtyMetadata, fh.dirtyContent = rec.DirtyMetadata, rec.DirtyContent
+	fh.dirtyMetadata.Store(rec.DirtyMetadata)
+	fh.dirtyContent = rec.DirtyContent
 	fh.pendingAppend, fh.pendingAppendOffset = rec.PendingAppend, rec.PendingAppendOffset
 	// Only a positive word keeps the append path: a record without it does
 	// not say which writes were appends.

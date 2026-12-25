@@ -48,13 +48,16 @@ type FileHandle struct {
 	// appendUnsettled: an append went out and the entry after it could not be
 	// read; until one is adopted, no flush appends the handle's chunks again.
 	appendUnsettled bool
+	// appendKept: the record a failed flush kept with its outcome unknown,
+	// which the next append flush sends only after a look at the entry.
+	appendKept *keptAppend
 	// pendingAttrs: the attribute changes (fuse.FATTR_MODE, _UID, _GID,
 	// _MTIME, and pendingXattr) made while the handle was dirty, which its
 	// flush still publishes. An append flush publishes them after the append.
 	pendingAttrs          uint32
 	attrChanges           uint64 // attribute changes made through the handle
 	writebackContentError *atomic.Bool
-	dirtyMetadata         bool
+	dirtyMetadata         atomic.Bool // also read without the handle lock by cache rebuilds, lookup and rename
 	dirtyContent          bool
 	dirtyPages            *PageWriter
 	sseStage              *sseCSIStage
@@ -98,6 +101,10 @@ type FileHandle struct {
 	pageWrites atomic.Uint64
 	// givenUp counts the appends that gave their bytes up unstored, before they do.
 	givenUp atomic.Uint64
+	// takenOver holds the opens a handover brought: the kernel keeps the page
+	// cache mode the mount before gave them. It is filled before the handle is
+	// in the maps and only read after.
+	takenOver map[FileHandleId]bool
 
 	// writeAfterTsNs is the latest chunk or write time the handle has seen,
 	// which a write of its own orders after.
@@ -261,7 +268,7 @@ func (fh *FileHandle) SetEntry(entry *filer_pb.Entry) {
 func (fh *FileHandle) installAckedEntry(entry *filer_pb.Entry, versionTsNs int64, signature int32) {
 	fhActiveLock := fh.wfs.fhLockTable.AcquireLock("installAckedEntry", fh.fh, util.ExclusiveLock)
 	defer fh.wfs.fhLockTable.ReleaseLock(fh.fh, fhActiveLock)
-	if versionTsNs == 0 || fh.dirtyMetadata || fh.hasDirtySSEStage() || fh.isDeleted || fh.nameless() || entry == fh.GetEntry().GetEntry() {
+	if versionTsNs == 0 || fh.dirtyMetadata.Load() || fh.hasDirtySSEStage() || fh.isDeleted || fh.nameless() || entry == fh.GetEntry().GetEntry() {
 		return
 	}
 	// Refuse only what is provably older. Two known, differing filer
@@ -413,12 +420,55 @@ func (fh *FileHandle) mergePeerContent(peer, base *filer_pb.Entry) bool {
 		local = proto.Clone(e).(*filer_pb.Entry)
 	})
 	mark := fh.markSince(base)
-	merged, ok := fh.wfs.mergeOwnContent(peer, base, local, local, mark)
+	own := local
+	placed := fh.appendKept != nil && withoutPlacedOwnChunks(peer, base, local, &own)
+	merged, ok := fh.wfs.mergeOwnContent(peer, base, own, own, mark)
 	ok = ok && mergeKeepsBuffered(merged, local)
 	if ok {
 		fh.rebaseEntry(merged, local)
+		if placed {
+			fh.appendKept = nil
+		}
 	}
 	return ok
+}
+
+// withoutPlacedOwnChunks sets *own to local without the chunks of its own
+// (those base lacks) that stored lists, and reports whether there were any.
+// Only an append the handle kept with its outcome unknown puts them there,
+// at the offsets the filer chose: the handle takes those, as its next flush
+// would otherwise find the record twice.
+func withoutPlacedOwnChunks(stored, base, local *filer_pb.Entry, own **filer_pb.Entry) bool {
+	inBase := make(map[string]bool, len(base.GetChunks()))
+	for _, c := range base.GetChunks() {
+		inBase[contentFileIdKey(c)] = true
+	}
+	inStored := make(map[string]bool, len(stored.GetChunks()))
+	for _, c := range stored.GetChunks() {
+		inStored[contentFileIdKey(c)] = true
+	}
+	var chunks []*filer_pb.FileChunk
+	end := filer.FileSize(base)
+	for _, c := range local.GetChunks() {
+		key := contentFileIdKey(c)
+		if !inBase[key] {
+			if inStored[key] {
+				continue
+			}
+			if e := uint64(c.Offset) + c.Size; e > end {
+				end = e
+			}
+		}
+		chunks = append(chunks, c)
+	}
+	if len(chunks) == len(local.GetChunks()) {
+		return false
+	}
+	stripped := proto.Clone(local).(*filer_pb.Entry)
+	stripped.Chunks = chunks
+	stripped.Attributes.FileSize = end
+	*own = stripped
+	return true
 }
 
 // mergeKeepsBuffered reports whether merged leaves room for writes still
@@ -637,7 +687,7 @@ func (fh *FileHandle) setAuthoritativeBase(base *filer_pb.Entry) {
 // handle yet.
 func (fh *FileHandle) installCreated(entry *filer_pb.Entry, deferred bool) {
 	fh.sseCreate = nil
-	fh.dirtyMetadata = deferred
+	fh.dirtyMetadata.Store(deferred)
 	if deferred {
 		// A local placeholder, not an acknowledged filer base.
 		fh.baseEntry.Store(nil)
@@ -726,7 +776,7 @@ func (fh *FileHandle) nameless() bool {
 // of the file, so an event at its name from another mount is about another
 // file. The caller holds the handle's lock.
 func (fh *FileHandle) unpublishedCreate() bool {
-	return fh.dirtyMetadata && fh.baseEntry.Load() == nil
+	return fh.dirtyMetadata.Load() && fh.baseEntry.Load() == nil
 }
 
 // advanceEntryVersion raises the entry version, never regresses it, and
@@ -753,7 +803,7 @@ func (fh *FileHandle) advanceEntryVersion(tsNs int64, signature int32) {
 func (fh *FileHandle) ResetDirtyPages() {
 	fh.dirtyPages.Destroy()
 	fh.dirtyPages = newPageWriter(fh, fh.wfs.option.ChunkSizeLimit)
-	fh.dirtyMetadata = false
+	fh.dirtyMetadata.Store(false)
 	fh.dirtyContent = false
 	fh.pendingAppend = false
 	fh.pendingAttrs = 0
