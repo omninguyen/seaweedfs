@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -254,8 +255,9 @@ func (p *LDAPProvider) createConnection() (*ldap.Conn, error) {
 		// LDAP connection
 		conn, err = ldap.DialURL(p.config.Server, ldap.DialWithDialer(dialer))
 		if err == nil && p.config.UseTLS {
-			// StartTLS
+			// StartTLS. Unlike a dial, it does not know the name to verify.
 			tlsConfig := &tls.Config{
+				ServerName:         serverName(p.config.Server),
 				InsecureSkipVerify: p.config.InsecureSkipVerify,
 				MinVersion:         tls.VersionTLS12,
 			}
@@ -271,6 +273,15 @@ func (p *LDAPProvider) createConnection() (*ldap.Conn, error) {
 	}
 
 	return conn, nil
+}
+
+// serverName returns the host that the certificate of the server must be for.
+func serverName(server string) string {
+	u, err := url.Parse(server)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
 }
 
 // Close closes all connections in the pool
