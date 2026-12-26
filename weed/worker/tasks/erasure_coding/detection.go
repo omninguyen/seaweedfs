@@ -753,16 +753,21 @@ func cleanupOrphanSourceReplicas(ctx context.Context, clusterInfo *types.Cluster
 	var deleteErrors []string
 	now := time.Now()
 	for _, replica := range replicas {
-		serverAddress := replica.ServerID
-		sighting := orphanSourceKey{volumeID: metric.VolumeID, collection: metric.Collection, server: serverAddress}
+		serverID := replica.ServerID
+		sighting := orphanSourceKey{volumeID: metric.VolumeID, collection: metric.Collection, server: serverID}
 		if sat := now.Sub(sightOrphanSource(sighting, expectedShards, now)); sat < minOrphanSourceCoexistence {
 			glog.V(1).Infof("EC Detection: source replica for volume %d on %s has sat beside the EC shards for %v; waiting %v before treating it as orphaned",
-				metric.VolumeID, serverAddress, sat.Truncate(time.Second), minOrphanSourceCoexistence)
+				metric.VolumeID, serverID, sat.Truncate(time.Second), minOrphanSourceCoexistence)
+			continue
+		}
+		serverAddress, err := workerutil.ResolveServerAddress(serverID, clusterInfo.ActiveTopology)
+		if err != nil {
+			deleteErrors = append(deleteErrors, err.Error())
 			continue
 		}
 		var isReadOnly bool
 		var missing int
-		err := operation.WithVolumeServerClient(false, pb.ServerAddress(serverAddress), clusterInfo.GrpcDialOption,
+		err = operation.WithVolumeServerClient(false, pb.ServerAddress(serverAddress), clusterInfo.GrpcDialOption,
 			func(client volume_server_pb.VolumeServerClient) error {
 				// Re-probe before deleting: only a still-readonly source replica is
 				// safe to remove. One that came back writable may have accepted
@@ -788,20 +793,20 @@ func cleanupOrphanSourceReplicas(ctx context.Context, clusterInfo *types.Cluster
 				return deleteErr
 			})
 		if err != nil {
-			deleteErrors = append(deleteErrors, fmt.Sprintf("server %s: %v", serverAddress, err))
+			deleteErrors = append(deleteErrors, fmt.Sprintf("server %s: %v", serverID, err))
 			continue
 		}
 		if !isReadOnly {
-			glog.Warningf("EC Detection: source replica for volume %d on %s is writable; not deleting (may hold writes the EC shards lack)", metric.VolumeID, serverAddress)
+			glog.Warningf("EC Detection: source replica for volume %d on %s is writable; not deleting (may hold writes the EC shards lack)", metric.VolumeID, serverID)
 			continue
 		}
 		if missing > 0 {
-			glog.Warningf("EC Detection: source replica for volume %d on %s holds %d needles the EC volume lacks or holds differently; keeping it", metric.VolumeID, serverAddress, missing)
+			glog.Warningf("EC Detection: source replica for volume %d on %s holds %d needles the EC volume lacks or holds differently; keeping it", metric.VolumeID, serverID, missing)
 			continue
 		}
 		deleted++
 		forgetOrphanSource(sighting)
-		glog.V(1).Infof("EC Detection: deleted orphan regular replica for volume %d on %s", metric.VolumeID, serverAddress)
+		glog.V(1).Infof("EC Detection: deleted orphan regular replica for volume %d on %s", metric.VolumeID, serverID)
 	}
 
 	if len(deleteErrors) > 0 {

@@ -193,6 +193,16 @@ func indexBytes(entries ...indexEntry) []byte {
 // rather than in its id, so it is reachable only through that port.
 func buildOrphanTopology(t *testing.T, replicaAddr, holderAddr string, volumeID uint32) *topology.ActiveTopology {
 	t.Helper()
+	return buildOrphanTopologyWithReplicaNode(t, &master_pb.DataNodeInfo{Id: replicaAddr}, holderAddr, volumeID)
+}
+
+// buildOrphanTopologyWithReplicaNode is the same with the replica's node as the
+// master reports it.
+func buildOrphanTopologyWithReplicaNode(t *testing.T, replicaNode *master_pb.DataNodeInfo, holderAddr string, volumeID uint32) *topology.ActiveTopology {
+	t.Helper()
+	replicaNode.DiskInfos = map[string]*master_pb.DiskInfo{"hdd": {
+		VolumeInfos: []*master_pb.VolumeInformationMessage{{Id: volumeID}},
+	}}
 	grpcPort, err := strconv.Atoi(holderAddr[strings.LastIndex(holderAddr, ".")+1:])
 	require.NoError(t, err)
 	at := topology.NewActiveTopology(10)
@@ -202,9 +212,7 @@ func buildOrphanTopology(t *testing.T, replicaAddr, holderAddr string, volumeID 
 			RackInfos: []*master_pb.RackInfo{{
 				Id: "rack1",
 				DataNodeInfos: []*master_pb.DataNodeInfo{
-					{Id: replicaAddr, DiskInfos: map[string]*master_pb.DiskInfo{"hdd": {
-						VolumeInfos: []*master_pb.VolumeInformationMessage{{Id: volumeID}},
-					}}},
+					replicaNode,
 					{Id: "ec-holder", Address: "127.0.0.1:1", GrpcPort: uint32(grpcPort), DiskInfos: map[string]*master_pb.DiskInfo{"hdd": {
 						EcShardInfos: []*master_pb.VolumeEcShardInformationMessage{{
 							Id:          volumeID,
@@ -295,6 +303,65 @@ func TestCleanupOrphanChecksSourceNeedlesAgainstEcx(t *testing.T) {
 			} else {
 				require.Equal(t, 0, deleted)
 			}
+			require.False(t, holder.wasDeleted())
+		})
+	}
+}
+
+// The replica's server is dialed at the address and gRPC port the master
+// reports for it: its id need not be an address, and its gRPC port need not be
+// the HTTP port + 10000.
+func TestCleanupOrphanDialsTheReplicaAtItsReportedAddress(t *testing.T) {
+	const volumeID = uint32(958)
+	ecx := indexBytes(indexEntry{key: 1, size: 100})
+
+	tests := []struct {
+		name string
+		node func(httpAddr string, grpcPort uint32) *master_pb.DataNodeInfo
+	}{
+		{
+			name: "default id and ports",
+			node: func(httpAddr string, grpcPort uint32) *master_pb.DataNodeInfo {
+				return &master_pb.DataNodeInfo{Id: httpAddr, Address: httpAddr, GrpcPort: grpcPort}
+			},
+		},
+		{
+			name: "master that reports no address",
+			node: func(httpAddr string, _ uint32) *master_pb.DataNodeInfo {
+				return &master_pb.DataNodeInfo{Id: httpAddr}
+			},
+		},
+		{
+			name: "custom id",
+			node: func(httpAddr string, grpcPort uint32) *master_pb.DataNodeInfo {
+				return &master_pb.DataNodeInfo{Id: "volume-0", Address: httpAddr, GrpcPort: grpcPort}
+			},
+		},
+		{
+			name: "custom gRPC port",
+			node: func(_ string, grpcPort uint32) *master_pb.DataNodeInfo {
+				return &master_pb.DataNodeInfo{Id: "127.0.0.1:1", Address: "127.0.0.1:1", GrpcPort: grpcPort}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			replica := &fakeOrphanServer{files: map[string][]byte{".idx": ecx}}
+			holder := &fakeOrphanServer{files: map[string][]byte{".ecx": ecx}}
+			replicaAddr := startFakeOrphanServer(t, replica)
+			grpcPort, err := strconv.Atoi(replicaAddr[strings.LastIndex(replicaAddr, ".")+1:])
+			require.NoError(t, err)
+			node := tt.node(fmt.Sprintf("127.0.0.1:%d", grpcPort-10000), uint32(grpcPort))
+			clusterInfo := &types.ClusterInfo{
+				ActiveTopology: buildOrphanTopologyWithReplicaNode(t, node, startFakeOrphanServer(t, holder), volumeID),
+				GrpcDialOption: grpc.WithTransportCredentials(insecure.NewCredentials()),
+			}
+			backdateOrphanSource(t, volumeID, "", node.Id)
+
+			deleted, err := cleanupOrphanSourceReplicas(context.Background(), clusterInfo, &types.VolumeHealthMetrics{VolumeID: volumeID}, erasure_coding.TotalShardsCount)
+			require.NoError(t, err)
+			require.Equal(t, 1, deleted)
+			require.True(t, replica.wasDeleted())
 			require.False(t, holder.wasDeleted())
 		})
 	}

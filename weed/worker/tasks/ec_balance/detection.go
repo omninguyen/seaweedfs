@@ -109,6 +109,7 @@ func Detection(
 		hasMore = true
 	}
 
+	addressOf := serverAddresses(topoInfo)
 	now := time.Now()
 	results := make([]*types.TaskDetectionResult, 0, len(moves))
 	for i, m := range moves {
@@ -128,13 +129,13 @@ func Detection(
 				VolumeId:   m.VolumeID,
 				Collection: m.Collection,
 				Sources: []*worker_pb.TaskSource{{
-					Node:     m.SourceNode,
+					Node:     addressOf[m.SourceNode],
 					DiskId:   m.SourceDisk,
 					Rack:     m.SourceRack,
 					ShardIds: []uint32{uint32(m.ShardID)},
 				}},
 				Targets: []*worker_pb.TaskTarget{{
-					Node:     m.TargetNode,
+					Node:     addressOf[m.TargetNode],
 					DiskId:   m.TargetDisk,
 					Rack:     m.TargetRack,
 					ShardIds: []uint32{uint32(m.ShardID)},
@@ -142,7 +143,7 @@ func Detection(
 				TaskParams: &worker_pb.TaskParams_EcBalanceParams{
 					EcBalanceParams: &worker_pb.EcBalanceTaskParams{
 						DiskType:        normalizedDiskType,
-						DedupKeepNode:   m.KeepNode,
+						DedupKeepNode:   addressOf[m.KeepNode],
 						TimeoutSeconds:  600,
 						IoBytePerSecond: ecConfig.IoBytePerSecond,
 					},
@@ -153,6 +154,21 @@ func Detection(
 
 	glog.V(1).Infof("EC balance detection: %d moves proposed", len(results))
 	return results, hasMore, nil
+}
+
+// serverAddresses maps the ids the planner knows servers by to the addresses a
+// worker dials. The planner reads the same topology, so it names no server that
+// is missing here.
+func serverAddresses(topoInfo *master_pb.TopologyInfo) map[string]string {
+	addresses := make(map[string]string)
+	for _, dc := range topoInfo.DataCenterInfos {
+		for _, rack := range dc.RackInfos {
+			for _, dn := range rack.DataNodeInfos {
+				addresses[dn.Id] = string(pb.NewServerAddressFromDataNode(dn))
+			}
+		}
+	}
+	return addresses
 }
 
 // buildBalancerTopology builds an ecbalancer.Topology from the master topology,

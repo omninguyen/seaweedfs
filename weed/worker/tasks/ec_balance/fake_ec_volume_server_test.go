@@ -36,9 +36,11 @@ type fakeEcVolumeServer struct {
 	// pinning that disk id with "no space left" — a full disk; a request with
 	// DiskId 0 (server picks) still succeeds.
 	refuseCopyOnDisk uint32
-	// copyDiskIds and copyDiskTypes record what each copy request carried.
+	// copyDiskIds, copyDiskTypes and copySources record what each copy request
+	// carried.
 	copyDiskIds   []uint32
 	copyDiskTypes []string
+	copySources   []string
 	// grpcAddr is host:port; the code under test dials by address string.
 	grpcAddr string
 	stop     func()
@@ -66,6 +68,7 @@ func (f *fakeEcVolumeServer) VolumeEcShardsCopy(ctx context.Context, req *volume
 	defer f.mu.Unlock()
 	f.copyDiskIds = append(f.copyDiskIds, req.DiskId)
 	f.copyDiskTypes = append(f.copyDiskTypes, req.DiskType)
+	f.copySources = append(f.copySources, req.SourceDataNode)
 	if f.refuseCopyOnDisk != 0 && req.DiskId == f.refuseCopyOnDisk {
 		return nil, fmt.Errorf("disk %d: no space left", req.DiskId)
 	}
