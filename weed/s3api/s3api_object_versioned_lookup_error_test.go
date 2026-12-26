@@ -48,6 +48,7 @@ func TestVersionedReadLookupFailureIsNotNoSuchKey(t *testing.T) {
 	}{
 		{"versions lookup fails", map[string]*filer_pb.Entry{}, "/buckets/b/o.versions", http.StatusServiceUnavailable},
 		{"pointed version lookup fails", map[string]*filer_pb.Entry{"/buckets/b/o.versions": versionsDir}, "/buckets/b/o.versions/v_v1", http.StatusServiceUnavailable},
+		{"null version lookup fails", map[string]*filer_pb.Entry{}, "/buckets/b/o", http.StatusServiceUnavailable},
 		{"object missing", map[string]*filer_pb.Entry{}, "", http.StatusNotFound},
 	} {
 		for _, method := range []string{http.MethodGet, http.MethodHead, "attributes"} {
