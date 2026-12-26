@@ -14,6 +14,7 @@ import (
 	"github.com/seaweedfs/seaweedfs/weed/pb"
 	"github.com/seaweedfs/seaweedfs/weed/pb/filer_pb"
 	"github.com/seaweedfs/seaweedfs/weed/security"
+	"github.com/seaweedfs/seaweedfs/weed/util"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -272,7 +273,7 @@ func (s *FilerPolicyStore) GetPolicy(ctx context.Context, filerAddress string, n
 				return fmt.Errorf("policy lookup failed: %v", err)
 			}
 
-			if response.Entry == nil {
+			if response.Entry == nil || !s.isPolicyFile(response.Entry, name) {
 				continue
 			}
 
@@ -310,30 +311,25 @@ func (s *FilerPolicyStore) DeletePolicy(ctx context.Context, filerAddress string
 	}
 
 	return s.withFilerClient(filerAddress, func(client filer_pb.SeaweedFilerClient) error {
-		for _, fileName := range s.getPolicyLookupFileNames(name) {
-			request := &filer_pb.DeleteEntryRequest{
-				Directory:            s.basePath,
-				Name:                 fileName,
-				IsDeleteData:         true,
-				IsRecursive:          false,
-				IgnoreRecursiveError: false,
-			}
-
-			glog.V(3).Infof("Deleting policy %s as %s", name, fileName)
-			resp, err := client.DeleteEntry(ctx, request)
-			if err != nil {
-				if isNotFoundPolicyStoreError(err) {
-					continue
-				}
-				return fmt.Errorf("failed to delete policy %s: %v", name, err)
-			}
-
-			if resp.Error != "" {
-				return fmt.Errorf("failed to delete policy %s: %s", name, resp.Error)
-			}
+		request := &filer_pb.DeleteEntryRequest{
+			Directory:            s.basePath,
+			Name:                 s.getPolicyFileName(name),
+			IsDeleteData:         true,
+			IsRecursive:          false,
+			IgnoreRecursiveError: false,
 		}
 
-		return nil
+		glog.V(3).Infof("Deleting policy %s as %s", name, request.Name)
+		resp, err := client.DeleteEntry(ctx, request)
+		if err != nil {
+			if !isNotFoundPolicyStoreError(err) {
+				return fmt.Errorf("failed to delete policy %s: %v", name, err)
+			}
+		} else if resp.Error != "" {
+			return fmt.Errorf("failed to delete policy %s: %s", name, resp.Error)
+		}
+
+		return s.deleteLegacyPolicyFileIfPresent(ctx, client, name)
 	})
 }
 
@@ -374,7 +370,7 @@ func (s *FilerPolicyStore) ListPolicies(ctx context.Context, filerAddress string
 				continue
 			}
 
-			if policyName, ok := s.policyNameFromFileName(resp.Entry.Name); ok {
+			if policyName, ok := s.policyNameFromEntry(resp.Entry); ok {
 				policyNames = append(policyNames, policyName)
 			}
 		}
@@ -436,12 +432,27 @@ func (s *FilerPolicyStore) getPolicyLookupFileNames(policyName string) []string 
 	}
 }
 
-func (s *FilerPolicyStore) policyNameFromFileName(fileName string) (string, bool) {
-	if !strings.HasSuffix(fileName, ".json") {
+// isLegacyPolicyFile tells the file "policy_x.json" of the policy "x", as releases up to
+// 4.15 named it, from the file of a policy that is itself named "policy_x". Those releases
+// wrote it with mode 0600 and no MD5; an IAM policy saved by the filer_etc credential
+// store, which shares the folder, has mode 0644, and savePolicyFile sets the MD5.
+func isLegacyPolicyFile(entry *filer_pb.Entry) bool {
+	attributes := entry.GetAttributes()
+	return strings.HasPrefix(entry.Name, "policy_") &&
+		len(attributes.GetMd5()) == 0 && attributes.GetFileMode()&0777 != 0644
+}
+
+// isPolicyFile reports whether entry holds the policy, under its own or its legacy name.
+func (s *FilerPolicyStore) isPolicyFile(entry *filer_pb.Entry, policyName string) bool {
+	return entry.Name == s.getCanonicalPolicyFileName(policyName) || isLegacyPolicyFile(entry)
+}
+
+func (s *FilerPolicyStore) policyNameFromEntry(entry *filer_pb.Entry) (string, bool) {
+	if !strings.HasSuffix(entry.Name, ".json") {
 		return "", false
 	}
-	policyName := strings.TrimSuffix(fileName, ".json")
-	if strings.HasPrefix(fileName, "policy_") {
+	policyName := strings.TrimSuffix(entry.Name, ".json")
+	if isLegacyPolicyFile(entry) {
 		policyName = strings.TrimPrefix(policyName, "policy_")
 	}
 	if s.isSupportedPolicyName(policyName) {
@@ -465,6 +476,20 @@ func (s *FilerPolicyStore) isSupportedPolicyName(policyName string) bool {
 
 func (s *FilerPolicyStore) deleteLegacyPolicyFileIfPresent(ctx context.Context, client filer_pb.SeaweedFilerClient, policyName string) error {
 	legacyFileName := s.getLegacyPolicyFileName(policyName)
+	found, err := client.LookupDirectoryEntry(ctx, &filer_pb.LookupDirectoryEntryRequest{
+		Directory: s.basePath,
+		Name:      legacyFileName,
+	})
+	if err != nil {
+		if isNotFoundPolicyStoreError(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to look up legacy policy %s: %v", policyName, err)
+	}
+	if found.Entry == nil || !isLegacyPolicyFile(found.Entry) {
+		return nil
+	}
+
 	response, err := client.DeleteEntry(ctx, &filer_pb.DeleteEntryRequest{
 		Directory:            s.basePath,
 		Name:                 legacyFileName,
@@ -496,6 +521,7 @@ func (s *FilerPolicyStore) savePolicyFile(ctx context.Context, client filer_pb.S
 			Uid:      uint32(0),
 			Gid:      uint32(0),
 			FileSize: uint64(len(content)),
+			Md5:      util.Md5(content),
 		},
 		Content: content,
 	}

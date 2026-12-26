@@ -12,6 +12,7 @@ import (
 
 	"github.com/seaweedfs/seaweedfs/weed/pb"
 	"github.com/seaweedfs/seaweedfs/weed/pb/filer_pb"
+	"github.com/seaweedfs/seaweedfs/weed/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -241,6 +242,80 @@ func TestFilerPolicyStoreStorePolicyUpdatesExistingCanonicalFile(t *testing.T) {
 	require.Len(t, document.Statement, 1)
 	assert.Equal(t, "s3:GetObject", document.Statement[0].Action[0])
 	assert.Equal(t, "arn:aws:s3:::existing/*", document.Statement[0].Resource[0])
+}
+
+// putIAMPolicy saves a policy as the filer_etc credential store does for the IAM API,
+// into the folder this store reads by default.
+func (s *policyStoreTestFilerServer) putIAMPolicy(t *testing.T, dir string, policyName string, document *PolicyDocument) {
+	t.Helper()
+	s.putPolicyFile(t, dir, policyName+".json", document)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry := s.entries[policyStoreTestEntryKey(dir, policyName+".json")]
+	entry.Attributes = &filer_pb.FuseAttributes{FileMode: 0644, Md5: util.Md5(entry.Content)}
+}
+
+// The file of the policy "policy_readonly" has the name that releases up to 4.15 gave the
+// file of the policy "readonly". The two policies must not be taken for each other.
+func TestFilerPolicyStoreKeepsPolicyNamedLikeALegacyFile(t *testing.T) {
+	ctx := context.Background()
+	own := testPolicyDocument("s3:GetObject", "arn:aws:s3:::own/*")
+	other := testPolicyDocument("s3:PutObject", "arn:aws:s3:::other/*")
+
+	for name, save := range map[string]func(*testing.T, *FilerPolicyStore, *policyStoreTestFilerServer){
+		"saved by this store": func(t *testing.T, store *FilerPolicyStore, _ *policyStoreTestFilerServer) {
+			require.NoError(t, store.StorePolicy(ctx, "", "policy_readonly", other))
+		},
+		"saved by the IAM API": func(t *testing.T, store *FilerPolicyStore, server *policyStoreTestFilerServer) {
+			server.putIAMPolicy(t, store.basePath, "policy_readonly", other)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, server := newTestFilerPolicyStore(t)
+			save(t, store, server)
+			assertOther := func(after string) {
+				t.Helper()
+				document, err := store.GetPolicy(ctx, "", "policy_readonly")
+				if assert.NoError(t, err, "policy_readonly is gone after %s", after) {
+					assert.Equal(t, other.Statement[0].Resource, document.Statement[0].Resource)
+				}
+			}
+
+			names, err := store.ListPolicies(ctx, "")
+			require.NoError(t, err)
+			assert.Equal(t, []string{"policy_readonly"}, names)
+			_, err = store.GetPolicy(ctx, "", "readonly")
+			assert.Error(t, err, "readonly does not exist, and must not answer with policy_readonly")
+
+			require.NoError(t, store.StorePolicy(ctx, "", "readonly", own))
+			assertOther("storing readonly")
+			names, err = store.ListPolicies(ctx, "")
+			require.NoError(t, err)
+			assert.ElementsMatch(t, []string{"readonly", "policy_readonly"}, names)
+
+			require.NoError(t, store.DeletePolicy(ctx, "", "readonly"))
+			assertOther("deleting readonly")
+			_, err = store.GetPolicy(ctx, "", "readonly")
+			assert.Error(t, err)
+		})
+	}
+}
+
+// A policy that only has its legacy file keeps working, and goes with a delete.
+func TestFilerPolicyStoreStillReadsLegacyFiles(t *testing.T) {
+	ctx := context.Background()
+	store, server := newTestFilerPolicyStore(t)
+	server.putPolicyFile(t, store.basePath, "policy_old.json", testPolicyDocument("s3:GetObject", "arn:aws:s3:::old/*"))
+	server.entries[policyStoreTestEntryKey(store.basePath, "policy_old.json")].Attributes = &filer_pb.FuseAttributes{FileMode: 0600}
+
+	document, err := store.GetPolicy(ctx, "", "old")
+	require.NoError(t, err)
+	assert.Equal(t, "arn:aws:s3:::old/*", document.Statement[0].Resource[0])
+
+	require.NoError(t, store.DeletePolicy(ctx, "", "old"))
+	assert.False(t, server.hasEntry(store.basePath, "policy_old.json"))
+	_, err = store.GetPolicy(ctx, "", "old")
+	assert.Error(t, err)
 }
 
 func TestCopyPolicyDocumentClonesConditionState(t *testing.T) {
