@@ -103,6 +103,20 @@ func WithTableBucketCreatedAt(ctx context.Context, createdAt time.Time) context.
 	return context.WithValue(ctx, tableBucketCreatedAtKey{}, createdAt)
 }
 
+type keepTableFilesKey struct{}
+
+// WithTableFilesKept makes a DeleteTable run through Execute remove only the
+// catalog record and leave the table's files where they are. In-process only,
+// like WithTableBucketCreatedAt: the S3 Tables API always deletes the data.
+func WithTableFilesKept(ctx context.Context) context.Context {
+	return context.WithValue(ctx, keepTableFilesKey{}, true)
+}
+
+func tableFilesKept(ctx context.Context) bool {
+	kept, _ := ctx.Value(keepTableFilesKey{}).(bool)
+	return kept
+}
+
 type tableStagedAtKey struct{}
 
 // WithTableStagedAt dates a CreateTable run through Execute from stagedAt, when

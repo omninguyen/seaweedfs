@@ -2,6 +2,8 @@ package s3tables
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"path"
 	"testing"
@@ -138,4 +140,44 @@ func TestDirHoldsFilesCountsDirectoryObjects(t *testing.T) {
 	holds, err = DirHoldsFiles(ctx, fs.Client, path.Join(nsPath, "plain"), time.Now())
 	require.NoError(t, err)
 	assert.False(t, holds, "plain directories hold nothing")
+}
+
+// WithTableFilesKept takes the record alone, wherever the table keeps its files
+// and whichever way the delete is authorized; without it the files go.
+func TestDeleteTableKeepsTheFilesWhenAsked(t *testing.T) {
+	for _, location := range []string{"under its name", "elsewhere"} {
+		for _, token := range []string{"", "tok"} {
+			for _, keep := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, token %q, keep %v", location, token, keep), func(t *testing.T) {
+					fs, m := startRenameManager(t)
+					nsPath, dir := GetNamespacePath(renameTestBucket, "ns"), "kept"
+					if location == "elsewhere" {
+						dir = "kept-0001"
+						fs.Put(nsPath, dir, nil)
+					}
+					meta, err := json.Marshal(tableMetadataInternal{Name: "kept", Namespace: "ns", Format: FormatIceberg, OwnerAccountID: DefaultAccountID, VersionToken: "tok",
+						CreatedAt: time.Now().Add(-time.Hour), MetadataLocation: "s3://" + renameTestBucket + "/ns/" + dir + "/metadata/v1.metadata.json"})
+					require.NoError(t, err)
+					fs.Put(nsPath, "kept", map[string][]byte{ExtendedKeyMetadata: meta})
+					fs.Put(path.Join(nsPath, dir), "data", nil)
+					fs.PutFile(path.Join(nsPath, dir, "data"), "file.parquet", time.Now())
+
+					ctx := assignedCtx()
+					if keep {
+						ctx = WithTableFilesKept(ctx)
+					}
+					require.NoError(t, m.Execute(ctx, NewManagerClient(fs.Client), "DeleteTable",
+						&DeleteTableRequest{TableBucketARN: mustBucketARN(t), Namespace: []string{"ns"}, Name: "kept", VersionToken: token}, nil, ""))
+
+					if record := fs.Get(nsPath, "kept"); record != nil {
+						assert.Empty(t, record.Extended[ExtendedKeyMetadata], "the record is gone")
+					}
+					assert.Equal(t, keep, fs.Get(path.Join(nsPath, dir, "data"), "file.parquet") != nil, "file kept")
+					requireOK(t, m, fs, "DeleteTable", deleteTableRequest(t, "t"))
+					requireOK(t, m, fs, "DeleteNamespace", &DeleteNamespaceRequest{TableBucketARN: mustBucketARN(t), Namespace: []string{"ns"}})
+					assert.Equal(t, keep, fs.Get(path.Join(nsPath, dir, "data"), "file.parquet") != nil, "file kept by the namespace's delete")
+				})
+			}
+		}
+	}
 }

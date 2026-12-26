@@ -149,7 +149,7 @@ func TestDropTableKeepsOlderFilesAtItsLocation(t *testing.T) {
 	})
 	s := NewServer(fc, nil)
 
-	r := httptest.NewRequest(http.MethodDelete, "/v1/"+ownerTestBucket+"/namespaces/finance/tables/alias", nil)
+	r := httptest.NewRequest(http.MethodDelete, "/v1/"+ownerTestBucket+"/namespaces/finance/tables/alias?purgeRequested=true", nil)
 	r = mux.SetURLVars(r, map[string]string{"prefix": ownerTestBucket, "namespace": "finance", "table": "alias"})
 	w := httptest.NewRecorder()
 	s.handleDropTable(w, withActions(r, "mallory", creatorActions...))
@@ -163,7 +163,7 @@ func TestDropTableKeepsOlderFilesAtItsLocation(t *testing.T) {
 }
 
 // The engine of a staged create writes its first files before the commit
-// registers the table. They are the table's, so a drop purges them.
+// registers the table. They are the table's, so a drop that purges takes them.
 func TestDropStagedTablePurgesFilesWrittenBeforeItsCommit(t *testing.T) {
 	const bucket = "warehouse"
 	fc := newMemFiler()
@@ -198,7 +198,7 @@ func TestDropStagedTablePurgesFilesWrittenBeforeItsCommit(t *testing.T) {
 	s.handleUpdateTable(w, r.WithContext(s3_constants.SetIdentityNameInContext(r.Context(), "alice")))
 	decodeCreated(t, w)
 
-	r = httptest.NewRequest(http.MethodDelete, "/v1/"+bucket+"/namespaces/finance/tables/orders", nil)
+	r = httptest.NewRequest(http.MethodDelete, "/v1/"+bucket+"/namespaces/finance/tables/orders?purgeRequested=true", nil)
 	r = mux.SetURLVars(r, map[string]string{"prefix": bucket, "namespace": "finance", "table": "orders"})
 	w = httptest.NewRecorder()
 	s.handleDropTable(w, r.WithContext(s3_constants.SetIdentityNameInContext(r.Context(), "alice")))
@@ -271,7 +271,7 @@ func TestDropKeepsRecordReplacedAfterLookup(t *testing.T) {
 			sf := &swapFiler{memFiler: fc, n: 2, before: func() { fc.seed(aliasPath, record(base.Add(time.Hour), "v2")) }}
 			s := NewServer(sf, nil)
 
-			r := httptest.NewRequest(http.MethodDelete, "/v1/"+ownerTestBucket+"/namespaces/finance/"+tc.verb+"/alias", nil)
+			r := httptest.NewRequest(http.MethodDelete, "/v1/"+ownerTestBucket+"/namespaces/finance/"+tc.verb+"/alias?purgeRequested=true", nil)
 			r = mux.SetURLVars(r, map[string]string{"prefix": ownerTestBucket, "namespace": "finance", "table": "alias", "view": "alias"})
 			w := httptest.NewRecorder()
 			if tc.kind == "table" {

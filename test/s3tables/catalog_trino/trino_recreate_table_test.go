@@ -14,8 +14,9 @@ import (
 // an earlier table at the same S3 path — DROP TABLE removed the catalog
 // entry but left the underlying files behind. The Iceberg REST server now
 // treats the S3 Tables catalog as the authority on table existence: when a
-// DROP succeeds, it purges the storage under the table's location so that
-// a subsequent CREATE at the same path finds it empty.
+// DROP that requests a purge succeeds, as Trino's does, it purges the storage
+// under the table's location so that a subsequent CREATE at the same path
+// finds it empty.
 //
 // This test pins an explicit location (so the recreated table lands at the
 // exact same path, matching what the bug reporter saw), then walks through:

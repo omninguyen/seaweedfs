@@ -523,7 +523,7 @@ func TestRegisterRefusesAnotherTablesLocationAndAForeignMetadataLocation(t *test
 	}
 
 	// positive control: the same register goes through once hr.orders is gone
-	r = httptest.NewRequest(http.MethodDelete, "/v1/warehouse/namespaces/hr/tables/orders", nil)
+	r = httptest.NewRequest(http.MethodDelete, "/v1/warehouse/namespaces/hr/tables/orders?purgeRequested=true", nil)
 	r = mux.SetURLVars(r, map[string]string{"prefix": "warehouse", "namespace": "hr", "table": "orders"})
 	w = httptest.NewRecorder()
 	s.handleDropTable(w, r.WithContext(s3_constants.SetIdentityNameInContext(r.Context(), "alice")))

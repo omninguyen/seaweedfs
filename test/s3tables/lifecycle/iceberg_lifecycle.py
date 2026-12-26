@@ -173,7 +173,8 @@ def main():
         print(json.dumps(tally(catalog.load_table(identifier))))
         return
 
-    catalog.drop_table(identifier)
+    # a plain drop_table leaves the files in place
+    catalog.purge_table(identifier)
     try:
         catalog.load_table(identifier)
     except NoSuchTableError:
