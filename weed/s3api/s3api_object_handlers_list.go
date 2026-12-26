@@ -488,7 +488,9 @@ func (s3a *S3ApiServer) listFilerEntries(ctx context.Context, req listObjectsReq
 		// and can hold a directory whose objects are all gone from the current-version view.
 		versioningConfigured := versioningState != ""
 		cursor.hideDeletedPrefixes = versioningConfigured
-		if config, errCode := s3a.getBucketConfig(bucket); errCode == s3err.ErrNone && !config.KeepsEmptyFolders {
+		// Not with versioning: ListObjectVersions reports the empty folders there, and the
+		// two listings must agree.
+		if config, errCode := s3a.getBucketConfig(bucket); !versioningConfigured && errCode == s3err.ErrNone && !config.KeepsEmptyFolders {
 			cursor.hidesEmptyPrefixes = sync.OnceValue(func() bool { return !overlapsRemoteMount(ctx, client, reqDir) })
 		}
 
@@ -1053,8 +1055,8 @@ type ListingCursor struct {
 	// something to find once a bucket has version history to leave behind.
 	hideDeletedPrefixes bool
 	// hidesEmptyPrefixes extends that probe to directories that hold nothing at all, in
-	// a bucket whose empty folders only wait for cleanup; nil keeps them listed. It may
-	// ask the filer, so it is called once the listing meets a folder.
+	// a bucket without versioning whose empty folders only wait for cleanup; nil keeps
+	// them listed. It may ask the filer, so it is called once the listing meets a folder.
 	hidesEmptyPrefixes func() bool
 	probedEntries      atomic.Int64
 	// probeBudget overrides hiddenProbeBudget for the per-prefix probe; 0 means use
@@ -1479,7 +1481,7 @@ func (s3a *S3ApiServer) doListFilerEntries(ctx context.Context, client filer_pb.
 			}
 		}
 
-		if delimiter == "/" && !cursor.prefixEndsOnDelimiter && cursor.hidesEmptyPrefixes != nil && !cursor.hideDeletedPrefixes {
+		if delimiter == "/" && !cursor.prefixEndsOnDelimiter && cursor.hidesEmptyPrefixes != nil {
 			window := &listWindow{}
 			for {
 				resp, recvErr := stream.Recv()

@@ -144,8 +144,8 @@ func TestFolderWithKeysStaysACommonPrefix(t *testing.T) {
 
 // TestEmptyFoldersThatStayAreListed guards the folders that are empty on purpose, or only
 // look empty: a bucket that keeps them, as mounting it or s3.bucket.allowEmptyFolders
-// sets, a table catalog's records, and a remote mount, which the filer may only list on
-// the remote once it is asked.
+// sets, a table catalog's records, a remote mount, which the filer may only list on the
+// remote once it is asked, and a versioned bucket, where ListObjectVersions has them too.
 func TestEmptyFoldersThatStayAreListed(t *testing.T) {
 	mountedAt := func(dir string) map[string][]*filer_pb.Entry {
 		content, err := proto.Marshal(&remote_pb.RemoteStorageMapping{
@@ -164,6 +164,8 @@ func TestEmptyFoldersThatStayAreListed(t *testing.T) {
 		"empty folders allowed":     {bucketExtended: map[string][]byte{s3_constants.ExtAllowEmptyFolders: []byte("true")}, listed: true},
 		"empty folders not allowed": {bucketExtended: map[string][]byte{s3_constants.ExtAllowEmptyFolders: []byte("false")}},
 		"table bucket":              {bucketExtended: map[string][]byte{s3tables.ExtendedKeyTableBucket: []byte("true")}, listed: true},
+		"versioned bucket":          {bucketExtended: map[string][]byte{s3_constants.ExtVersioningKey: []byte(s3_constants.VersioningEnabled)}, listed: true},
+		"versioning suspended":      {bucketExtended: map[string][]byte{s3_constants.ExtVersioningKey: []byte(s3_constants.VersioningSuspended)}, listed: true},
 		"bucket mounted":            {filerEntries: mountedAt("/buckets/test"), listed: true},
 		"folder mounted below":      {filerEntries: mountedAt("/buckets/test/job/task_1"), listed: true},
 		"other bucket mounted":      {filerEntries: mountedAt("/buckets/test2")},
