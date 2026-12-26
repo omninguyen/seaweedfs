@@ -389,6 +389,19 @@ func (ma *MetaAggregator) PeerHasCapability(peer pb.ServerAddress, capability st
 	return slices.Contains(ma.peerCapabilities[peer], capability)
 }
 
+// PeersHaveCapability reports whether every followed peer reported capability.
+// A peer not yet connected counts as one without it.
+func (ma *MetaAggregator) PeersHaveCapability(capability string) bool {
+	ma.peerChansLock.Lock()
+	defer ma.peerChansLock.Unlock()
+	for peer := range ma.peerChans {
+		if !peer.Equals(ma.self) && !slices.Contains(ma.peerCapabilities[peer], capability) {
+			return false
+		}
+	}
+	return true
+}
+
 // RanOnThisStore is SharesStore that keeps its answer for a removed peer. The
 // master removes a filer that crashed at once, while the lock ring names it as
 // a write owner until its cooling-off window ends.
@@ -600,6 +613,23 @@ func (ma *MetaAggregator) PeerLowWatermarkTsNs() int64 {
 	defer ma.peerWatermarksLock.Unlock()
 	ma.dropExpiredRemovedPeersLocked()
 	return observeLowWatermark("delivery", ma.deliveryLowWatermarkLocked())
+}
+
+// RemoteLowWatermarkTsNs returns how far every other filer has delivered its
+// events, or math.MaxInt64 without another filer. A filer delivers an event
+// once its write is committed, so a read of the store has every write of theirs
+// up to here. Returns 0 when one has not signalled yet.
+func (ma *MetaAggregator) RemoteLowWatermarkTsNs() int64 {
+	ma.peerWatermarksLock.Lock()
+	defer ma.peerWatermarksLock.Unlock()
+	ma.dropExpiredRemovedPeersLocked()
+	var low int64 = math.MaxInt64
+	for peer, tsNs := range ma.peerWatermarks {
+		if peer != ma.self {
+			low = min(low, tsNs)
+		}
+	}
+	return low
 }
 
 // deliveryLowWatermarkLocked is how far MetaLogBuffer is complete: as far as
@@ -880,6 +910,8 @@ func (ma *MetaAggregator) doSubscribeToOneFiler(f *Filer, self pb.ServerAddress,
 
 	peerSignature, peerDigest, capabilities, err := ma.readFilerStoreSignature(ctx, peer)
 	if err != nil {
+		// It may answer as an older version by the time it is back.
+		ma.notePeerStore(peer, stopChan, ma.SharesStore(peer), nil)
 		return lastTsNs, fmt.Errorf("%w %s: %v", errPeerUnreachable, peer, err)
 	}
 	if err := checkPeerDigest(peer, peerDigest, peerSignature == f.Signature); err != nil {
