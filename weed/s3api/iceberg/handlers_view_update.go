@@ -159,7 +159,9 @@ func (s *Server) handleUpdateView(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if cleanupErr := s.deleteMetadataFile(r.Context(), metadataBucket, metadataPath, metadataFileName); cleanupErr != nil {
+		if !updateRefused(err) {
+			glog.Warningf("Iceberg: keeping view metadata file %s, %s may point at it: %v", newMetadataLocation, viewName, err)
+		} else if cleanupErr := s.deleteMetadataFile(r.Context(), metadataBucket, metadataPath, metadataFileName); cleanupErr != nil {
 			glog.V(1).Infof("Iceberg: failed to cleanup view metadata file %s after update failure: %v", newMetadataLocation, cleanupErr)
 		}
 		glog.Errorf("Iceberg: UpdateView error: %v", err)
