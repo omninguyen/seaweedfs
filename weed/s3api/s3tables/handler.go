@@ -657,15 +657,7 @@ func (h *S3TablesHandler) authorizeAbsentTarget(r *http.Request, filerClient Fil
 		grant(operation, canonicalARN, ctx)
 }
 
-func (h *S3TablesHandler) readTags(ctx context.Context, client filer_pb.SeaweedFilerClient, path string) (map[string]string, error) {
-	entry, err := h.lookupEntry(ctx, client, path)
-	if err != nil {
-		return nil, err
-	}
-	return tagsFromEntry(entry)
-}
-
-// tagsFromEntry is readTags on an entry already looked up.
+// tagsFromEntry returns the tags stored on an entry, nil when it has none.
 func tagsFromEntry(entry *filer_pb.Entry) (map[string]string, error) {
 	data, err := extendedAttr(entry, ExtendedKeyTags)
 	if err != nil {
