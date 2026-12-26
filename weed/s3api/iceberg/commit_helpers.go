@@ -91,9 +91,19 @@ func registrationRefused(err error) bool {
 	if s3tables.IsPublishedTableChanged(err) {
 		return false
 	}
-	if isS3TablesConflict(err) || isS3TablesAlreadyExists(err) {
-		return true
-	}
+	return isS3TablesConflict(err) || isS3TablesAlreadyExists(err) || refusedByManager(err)
+}
+
+// updateRefused reports whether a failed UpdateTable or UpdateView left the
+// record as it was, so the metadata file staged for it can go. A transport
+// failure or 5xx is not a refusal: the filer may have stored the record, which
+// then points at the file, before the error surfaced.
+func updateRefused(err error) bool {
+	return isS3TablesConflict(err) || refusedByManager(err)
+}
+
+// refusedByManager reports whether the storage layer answered with a 4xx.
+func refusedByManager(err error) bool {
 	status, _, _ := classifyManagerError(err)
 	return status >= 400 && status < 500
 }

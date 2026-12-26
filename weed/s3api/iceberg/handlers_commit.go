@@ -437,7 +437,9 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if cleanupErr := s.deleteMetadataFile(r.Context(), metadataBucket, metadataPath, metadataFileName); cleanupErr != nil {
+		if !updateRefused(err) {
+			glog.Warningf("Iceberg: keeping metadata file %s, %s may point at it: %v", newMetadataLocation, tableName, err)
+		} else if cleanupErr := s.deleteMetadataFile(r.Context(), metadataBucket, metadataPath, metadataFileName); cleanupErr != nil {
 			glog.V(1).Infof("Iceberg: failed to cleanup metadata file %s after update failure: %v", newMetadataLocation, cleanupErr)
 		}
 		logManagerError("CommitTable UpdateTable", err)

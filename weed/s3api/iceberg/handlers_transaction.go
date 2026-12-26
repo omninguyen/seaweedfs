@@ -104,7 +104,7 @@ func (s *Server) handleCommitTransaction(w http.ResponseWriter, r *http.Request)
 		pc := &prepared[i]
 		if err := s.flipTablePointer(r.Context(), bucketARN, identityName, pc); err != nil {
 			rolledBack := s.rollbackTablePointers(r.Context(), bucketARN, identityName, prepared[:i])
-			s.cleanupPreparedMetadata(r.Context(), prepared, cleanupSafeMetadata(prepared, i, rolledBack))
+			s.cleanupPreparedMetadata(r.Context(), prepared, cleanupSafeMetadata(prepared, i, updateRefused(err), rolledBack))
 			// 409 would have the client apply a change a table kept once more.
 			for _, restored := range rolledBack {
 				if !restored {
@@ -396,15 +396,19 @@ func buildTableRestoreRequest(bucketARN string, pc *preparedTableCommit) *s3tabl
 // cleanupSafeMetadata reports, per prepared table, whether deleting its newly
 // written metadata file is safe after a flip failed at failedIndex. A file is
 // safe to delete only when its table's pointer no longer references it: tables
-// at or past failedIndex were never flipped, and earlier tables are safe only
-// if their rollback succeeded. A table whose rollback failed still points at the
-// new metadata, so deleting it would strand the pointer on a missing file.
-func cleanupSafeMetadata(prepared []preparedTableCommit, failedIndex int, rolledBack []bool) []bool {
+// past failedIndex were never flipped, the one at failedIndex was not if its flip
+// was refused, and earlier tables are safe only if their rollback succeeded. A
+// table whose rollback failed, or whose flip failed without an answer from the
+// filer, may still point at the new metadata, so deleting it would strand the
+// pointer on a missing file.
+func cleanupSafeMetadata(prepared []preparedTableCommit, failedIndex int, flipRefused bool, rolledBack []bool) []bool {
 	safe := make([]bool, len(prepared))
 	for i := range prepared {
 		switch {
-		case i >= failedIndex:
+		case i > failedIndex:
 			safe[i] = true
+		case i == failedIndex:
+			safe[i] = flipRefused
 		case i < len(rolledBack):
 			safe[i] = rolledBack[i]
 		}
@@ -414,12 +418,12 @@ func cleanupSafeMetadata(prepared []preparedTableCommit, failedIndex int, rolled
 
 // cleanupPreparedMetadata deletes the newly written metadata file for each
 // prepared table flagged safe; unflagged tables are left in place because a
-// still-flipped pointer references them.
+// still-flipped pointer may reference them.
 func (s *Server) cleanupPreparedMetadata(ctx context.Context, prepared []preparedTableCommit, safe []bool) {
 	for i := range prepared {
 		pc := &prepared[i]
 		if i < len(safe) && !safe[i] {
-			glog.Errorf("Iceberg: CommitTransaction keeping metadata %s; %s rollback failed and still references it", pc.newMetadataLoc, pc.tableName)
+			glog.Errorf("Iceberg: CommitTransaction keeping metadata %s; %s may still reference it", pc.newMetadataLoc, pc.tableName)
 			continue
 		}
 		if cleanupErr := s.deleteMetadataFile(ctx, pc.metadataBucket, pc.metadataPath, pc.metadataFileName); cleanupErr != nil {
