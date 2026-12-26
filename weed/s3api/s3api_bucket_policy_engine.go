@@ -180,7 +180,7 @@ func (bpe *BucketPolicyEngine) EvaluatePolicy(bucket, object, action, principal 
 		// set at CreateMultipartUpload time. UploadPart/UploadPartCopy do not
 		// re-send the SSE header, so we inject the stored value so that bucket
 		// policy conditions on s3:x-amz-server-side-encryption evaluate correctly.
-		if policy_engine.IsMultipartContinuationAction(s3Action) && bpe.MultipartSSELookup != nil {
+		if policy_engine.IsMultipartContinuationAction(s3Action) && bpe.MultipartSSELookup != nil && bpe.HasPolicyForBucket(bucket) {
 			if uploadID := r.URL.Query().Get("uploadId"); uploadID != "" {
 				args.InheritedSSEAlgorithm = bpe.MultipartSSELookup(bucket, object, uploadID)
 			}
