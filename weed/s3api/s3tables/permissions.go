@@ -97,6 +97,10 @@ type Statement struct {
 	Action    interface{}                       `json:"Action"`    // Can be string or []string
 	Resource  interface{}                       `json:"Resource"`  // Can be string or []string
 	Condition map[string]map[string]interface{} `json:"Condition,omitempty"`
+	// The evaluator reads none of these; they are here to be refused.
+	NotPrincipal json.RawMessage `json:"NotPrincipal,omitempty"`
+	NotAction    json.RawMessage `json:"NotAction,omitempty"`
+	NotResource  json.RawMessage `json:"NotResource,omitempty"`
 	// nullCondition records a literal "Condition": null, which decodes the
 	// same as no Condition.
 	nullCondition bool
@@ -214,18 +218,28 @@ func CheckTableOrBucketPermission(operation, principal, resourceOwner, resourceP
 }
 
 // validatePolicyDocument rejects a policy the evaluator could not honor: one
-// that does not parse, whose actions and resources name the vector service,
-// whose conditions the evaluator cannot compare, or whose Allow carries a null
-// Condition. Any of them stored here would be a rule the writer believes is
-// enforced — vector requests authorize their s3tables action on a s3tables
-// ARN, an unusable condition is skipped on an Allow and vetoes everything on a
-// Deny, and a null Condition reads as none, so the Allow grants unconditionally.
+// that does not parse, that uses NotPrincipal, NotAction or NotResource, whose
+// actions and resources name the vector service, whose conditions the evaluator
+// cannot compare, or whose Allow carries a null Condition. Any of them stored
+// here would be a rule the writer believes is enforced — the Not fields are not
+// read, so an Allow with NotResource grants every resource and a Deny with
+// NotPrincipal vetoes nobody, vector requests authorize their s3tables action
+// on a s3tables ARN, an unusable condition is skipped on an Allow and vetoes
+// everything on a Deny, and a null Condition reads as none, so the Allow grants
+// unconditionally.
 func validatePolicyDocument(raw string) error {
 	var doc PolicyDocument
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 		return fmt.Errorf("invalid policy document: %w", err)
 	}
 	for _, stmt := range doc.Statement {
+		for field, value := range map[string]json.RawMessage{
+			"NotPrincipal": stmt.NotPrincipal, "NotAction": stmt.NotAction, "NotResource": stmt.NotResource,
+		} {
+			if value != nil {
+				return fmt.Errorf("invalid policy document: %s is not supported", field)
+			}
+		}
 		// A null Condition on a Deny only widens the veto, so it stays allowed.
 		if stmt.Effect == "Allow" && stmt.nullCondition {
 			return fmt.Errorf("invalid policy document: an Allow statement's Condition must not be null")
