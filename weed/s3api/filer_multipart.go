@@ -1646,7 +1646,7 @@ func (s3a *S3ApiServer) rollbackMultipartVersion(versionDir, versionFileName str
 // completion replaces: a key ending in "/" commits to dirName/entryName, not to
 // the entry the key itself names. Policy resources still match the request key.
 func (s3a *S3ApiServer) recheckCompletionTarget(r *http.Request, bucket, object, dirName, entryName string) s3err.ErrorCode {
-	if (s3a.policyEngine == nil || !s3a.policyEngine.HasPolicyForBucket(bucket)) && !s3a.hasVersionFileShape(object) {
+	if !s3a.policyRecheckNeedsEntry(r, bucket, object, string(s3_constants.ACTION_WRITE)) && !s3a.hasVersionFileShape(object) {
 		return s3err.ErrNone
 	}
 	committedKey := strings.TrimPrefix(dirName+"/"+entryName, s3a.bucketDir(bucket)+"/")
