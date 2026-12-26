@@ -855,13 +855,31 @@ func (s3a *S3ApiServer) recheckCopySourcePolicy(r *http.Request, bucket, object,
 	return s3a.recheckPolicyWithObjectEntry(keyReq, bucket, object, string(ACTION_READ), objectEntry, handlerName)
 }
 
+// policyRecheckNeedsEntry reports whether rechecking the bucket policy takes the
+// object's entry. Without s3:ExistingObjectTag conditions there or in the
+// caller's own policies, the answer is the same either way, so the entry matters
+// only once the policy denies: the denial stands for a key that exists, and a
+// missing key is the handler's to answer.
+func (s3a *S3ApiServer) policyRecheckNeedsEntry(r *http.Request, bucket, object, action string) bool {
+	if s3a.policyEngine == nil || !s3a.policyEngine.HasPolicyForBucket(bucket) {
+		return false
+	}
+	if s3a.policyEngine.HasExistingObjectTagCondition(bucket, policy_engine.PolicyEffectAllow) ||
+		s3a.policyEngine.HasExistingObjectTagCondition(bucket, policy_engine.PolicyEffectDeny) ||
+		policy_engine.ObjectTagUseNoted(r.Context()) {
+		return true
+	}
+	errCode, _ := s3a.checkPolicyWithEntry(r, bucket, object, action, "", nil)
+	return errCode != s3err.ErrNone
+}
+
 // recheckTagConditionedPolicyWithLookup repeats policy evaluation with the
 // object's entry in hand so s3:ExistingObjectTag conditions apply to
 // operations that did not otherwise fetch the entry. It only does the extra
-// lookup when the bucket has a policy or the key may name a version file;
+// lookup when the policy's answer needs it or the key may name a version file;
 // entry misses return ErrNone because the handler reports its own NoSuchKey.
 func (s3a *S3ApiServer) recheckTagConditionedPolicyWithLookup(r *http.Request, bucket, object, versionId, action, handlerName string) s3err.ErrorCode {
-	if (s3a.policyEngine == nil || !s3a.policyEngine.HasPolicyForBucket(bucket)) && !s3a.hasVersionFileShape(object) {
+	if !s3a.policyRecheckNeedsEntry(r, bucket, object, action) && !s3a.hasVersionFileShape(object) {
 		return s3err.ErrNone
 	}
 	entry, err := s3a.resolveObjectEntry(bucket, object, versionId)
