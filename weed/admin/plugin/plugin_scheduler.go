@@ -139,6 +139,7 @@ func (r *Plugin) runLaneSchedulerIteration(ls *schedulerLaneState) bool {
 		}
 	}
 	if len(jobTypes) == 0 {
+		r.forgetPastDueDetections(func(jobType string) bool { return JobTypeLane(jobType) == ls.lane })
 		r.setLaneLoopState(ls, "", "idle")
 		return false
 	}
@@ -169,6 +170,7 @@ func (r *Plugin) collectDueJobTypes(ls *schedulerLaneState, jobTypes []string) (
 		policy, enabled, err := r.loadSchedulerPolicy(jobType)
 		if err != nil {
 			glog.Warningf("Plugin scheduler [%s] failed to load policy for %s: %v", ls.lane, jobType, err)
+			r.forgetPastDueDetections(func(candidate string) bool { return candidate == jobType })
 			continue
 		}
 		if !enabled {
@@ -810,6 +812,20 @@ func (r *Plugin) pruneSchedulerState(lane SchedulerLane, activeJobTypes map[stri
 		if _, ok := activeJobTypes[jobType]; !ok {
 			delete(r.nextDetectionAt, jobType)
 			delete(r.detectionInFlight, jobType)
+		}
+	}
+}
+
+// forgetPastDueDetections drops the detection times that have passed for job types the
+// pass could not run, as laneSchedulerLoop does not sleep while one is past due. Without
+// a time, the job type is due as soon as it can run.
+func (r *Plugin) forgetPastDueDetections(couldNotRun func(jobType string) bool) {
+	now := time.Now().UTC()
+	r.schedulerMu.Lock()
+	defer r.schedulerMu.Unlock()
+	for jobType, nextRun := range r.nextDetectionAt {
+		if !now.Before(nextRun) && couldNotRun(jobType) {
+			delete(r.nextDetectionAt, jobType)
 		}
 	}
 }
