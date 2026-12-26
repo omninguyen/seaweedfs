@@ -640,6 +640,9 @@ func (e *PolicyEngine) statementApplies(statement *Statement, evalCtx *Evaluatio
 			return false
 		}
 	}
+	if statement.NotPrincipal != nil && isNotPrincipal(statement.NotPrincipal, evalCtx) {
+		return false
+	}
 
 	// Check action match
 	if !e.matchesActions(statement.Action, evalCtx.Action, evalCtx) {
@@ -789,6 +792,32 @@ func (e *PolicyEngine) matchesPrincipal(principal interface{}, evalCtx *Evaluati
 	}
 
 	// Unknown principal format
+	return false
+}
+
+// isNotPrincipal reports whether NotPrincipal lists the caller, which takes the statement
+// away from them. One entry of any type is enough, and an entry can hold wildcards: the
+// S3 policy engine reads the NotPrincipal of the same bucket policies this way.
+func isNotPrincipal(notPrincipal interface{}, evalCtx *EvaluationContext) bool {
+	lists := func(entries interface{}, contextKey string) bool {
+		caller, _ := evalCtx.RequestContext[contextKey].(string)
+		for _, entry := range conditionStrings(entries) {
+			if entry == "*" || caller != "" && awsIAMResourceMatch(entry, caller, evalCtx) {
+				return true
+			}
+		}
+		return false
+	}
+
+	byType, ok := notPrincipal.(map[string]interface{})
+	if !ok {
+		return lists(notPrincipal, "principal")
+	}
+	for principalType, entries := range byType {
+		if lists(entries, getPrincipalContextKey(principalType)) {
+			return true
+		}
+	}
 	return false
 }
 
