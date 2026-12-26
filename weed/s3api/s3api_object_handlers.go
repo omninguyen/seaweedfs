@@ -3773,6 +3773,29 @@ func (s3a *S3ApiServer) findMountedRemoteMapping(ctx context.Context, dir string
 	return localMountedDir, mountedLocation, err
 }
 
+// overlapsRemoteMount reports whether dir is under a remote mount, or has one below it.
+// A folder there can look empty until the filer lists it on the remote, and asking for
+// its entries is what makes the filer do that.
+func overlapsRemoteMount(ctx context.Context, client filer_pb.SeaweedFilerClient, dir string) bool {
+	content, err := filer.ReadInsideFiler(ctx, client, filer.DirectoryEtcRemote, filer.REMOTE_STORAGE_MOUNT_FILE)
+	if errors.Is(err, filer_pb.ErrNotFound) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	mappings, err := filer.UnmarshalRemoteStorageMappings(content)
+	if err != nil {
+		return true
+	}
+	for mounted := range mappings.Mappings {
+		if util.IsEqualOrUnder(mounted, dir) || util.IsEqualOrUnder(dir, strings.TrimSuffix(mounted, "/")) {
+			return true
+		}
+	}
+	return false
+}
+
 // openRemoteStream opens a ranged read of a remote-only object straight from
 // its mounted origin, resolving the mount and storage conf from the filer.
 // generation, when set, is the remote object to read: the stream is refused once

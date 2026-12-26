@@ -39,6 +39,9 @@ type BucketConfig struct {
 	Versioning       string // "Enabled", "Suspended", or ""
 	Ownership        string
 	OwnershipDeleted bool // DeleteBucketOwnershipControls removed it; GET reports none
+	// KeepsEmptyFolders is set for a bucket whose empty folders are meant to stay: the
+	// empty-folder cleaner is off for it, or they are records of a table catalog.
+	KeepsEmptyFolders bool
 	// DefaultStorageClass is set by PutBucketDefaultStorageClass; "" means STANDARD.
 	DefaultStorageClass string
 	ACL                 []byte
@@ -308,6 +311,8 @@ func (s3a *S3ApiServer) newBucketConfigFromEntry(bucket string, entry *filer_pb.
 		if ownership, exists := entry.Extended[s3_constants.ExtOwnershipKey]; exists {
 			config.Ownership = string(ownership)
 		}
+		config.KeepsEmptyFolders = s3tables.IsTableBucketEntry(entry) ||
+			strings.EqualFold(strings.TrimSpace(string(entry.Extended[s3_constants.ExtAllowEmptyFolders])), "true")
 		config.OwnershipDeleted = len(entry.Extended[s3_constants.ExtOwnershipDeletedKey]) > 0
 		config.DefaultStorageClass = string(entry.Extended[s3_constants.ExtDefaultStorageClassKey])
 		config.PublicAccessBlock = storedPublicAccessBlock(bucket, entry.Extended)

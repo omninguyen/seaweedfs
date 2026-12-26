@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go/aws"
@@ -486,6 +488,9 @@ func (s3a *S3ApiServer) listFilerEntries(ctx context.Context, req listObjectsReq
 		// and can hold a directory whose objects are all gone from the current-version view.
 		versioningConfigured := versioningState != ""
 		cursor.hideDeletedPrefixes = versioningConfigured
+		if config, errCode := s3a.getBucketConfig(bucket); errCode == s3err.ErrNone && !config.KeepsEmptyFolders {
+			cursor.hidesEmptyPrefixes = sync.OnceValue(func() bool { return !overlapsRemoteMount(ctx, client, reqDir) })
+		}
 
 		if delimiter == "" && versioningErr == nil && !versioningConfigured {
 			page, ok, listErr := s3a.listRecursiveFromStore(ctx, client, listObjectsRequest{
@@ -1047,7 +1052,11 @@ type ListingCursor struct {
 	// hideDeletedPrefixes turns on the dirHoldsOnlyHiddenEntries probe, which only has
 	// something to find once a bucket has version history to leave behind.
 	hideDeletedPrefixes bool
-	probedEntries       int
+	// hidesEmptyPrefixes extends that probe to directories that hold nothing at all, in
+	// a bucket whose empty folders only wait for cleanup; nil keeps them listed. It may
+	// ask the filer, so it is called once the listing meets a folder.
+	hidesEmptyPrefixes func() bool
+	probedEntries      atomic.Int64
 	// probeBudget overrides hiddenProbeBudget for the per-prefix probe; 0 means use
 	// the package default. Tests set this to a small value to stay fast.
 	probeBudget int
@@ -1265,6 +1274,30 @@ func (s3a *S3ApiServer) doListFilerEntries(ctx context.Context, client filer_pb.
 		_, recvErr := stream.Recv()
 		return recvErr == nil
 	}
+	// Every folder a delimited page may report is asked for a key, a few of them at a
+	// time and ahead of the walk, so the page does not wait for them one by one.
+	probes := map[string]chan bool{}
+	probeSlots := make(chan struct{}, listPrefetchWorkers)
+	var probing sync.WaitGroup
+	defer func() {
+		cancel()
+		probing.Wait()
+	}()
+	probeAhead := func(name string) {
+		answer := make(chan bool, 1)
+		probes[name] = answer
+		probing.Go(func() {
+			probeSlots <- struct{}{}
+			defer func() { <-probeSlots }()
+			answer <- ctx.Err() == nil && s3a.dirHoldsOnlyHiddenEntries(ctx, client, bucket, dir+"/"+name, cursor)
+		})
+	}
+	namesNothing := func(name string) bool {
+		if answer, asked := probes[name]; asked {
+			return <-answer
+		}
+		return s3a.dirHoldsOnlyHiddenEntries(ctx, client, bucket, dir+"/"+name, cursor)
+	}
 	emitDir := func(e *filer_pb.Entry, matchedPrefixDir bool) error {
 		blockKey := e.Name + "/"
 		var subMarker string
@@ -1329,7 +1362,7 @@ func (s3a *S3ApiServer) doListFilerEntries(ctx context.Context, client filer_pb.
 				if hasEntries(dir + "/" + e.Name) {
 					eachEntryFn(dir, emitEntry)
 				}
-			case !s3a.dirHoldsOnlyHiddenEntries(ctx, client, bucket, dir+"/"+e.Name, cursor):
+			case !namesNothing(e.Name):
 				eachEntryFn(dir, emitEntry)
 			}
 			// Whatever the block emitted sits at its "<name>/" position, so the
@@ -1444,6 +1477,27 @@ func (s3a *S3ApiServer) doListFilerEntries(ctx context.Context, client filer_pb.
 				err = fmt.Errorf("list entries %+v: %w", request, listErr)
 				return
 			}
+		}
+
+		if delimiter == "/" && !cursor.prefixEndsOnDelimiter && cursor.hidesEmptyPrefixes != nil && !cursor.hideDeletedPrefixes {
+			window := &listWindow{}
+			for {
+				resp, recvErr := stream.Recv()
+				if recvErr == io.EOF {
+					break
+				}
+				if recvErr != nil {
+					err = fmt.Errorf("iterating entries %+v: %v", request, recvErr)
+					return
+				}
+				if e := resp.Entry; e != nil {
+					window.entries = append(window.entries, e)
+					if listWalkDescends(e) && !e.IsDirectoryKeyObject() && !e.IsPrefixObject() && e.Name+"/" > marker && cursor.hidesEmptyPrefixes() {
+						probeAhead(e.Name)
+					}
+				}
+			}
+			stream = window
 		}
 
 		var entriesReceived uint32
@@ -1667,8 +1721,8 @@ const (
 // versioned bucket leaves the version history and a delete marker behind, so the filer
 // directory survives with nothing listable in it. AWS derives CommonPrefixes from the
 // keys a listing returns, so that path is no longer a prefix and no longer a directory
-// to answer a probe for. An empty directory is left alone: mount and mkdir create them
-// and empty-folder cleanup owns their lifetime.
+// to answer a probe for. A directory that holds nothing is no prefix either, but stays
+// listed unless hidesEmptyPrefixes answers true: a bucket can keep its empty folders.
 //
 // The scan stops at the first key it finds, so a populated prefix costs one ListEntries
 // answered by its first entry. A subtree that is entirely delete-marked costs a walk of
@@ -1676,7 +1730,8 @@ const (
 // each candidate prefix, so a large all-deleted subtree cannot exhaust the allowance
 // for later prefixes in the same request.
 func (s3a *S3ApiServer) dirHoldsOnlyHiddenEntries(ctx context.Context, client filer_pb.SeaweedFilerClient, bucket, dir string, cursor *ListingCursor) bool {
-	if !cursor.hideDeletedPrefixes {
+	hideEmpty := cursor.hidesEmptyPrefixes != nil && cursor.hidesEmptyPrefixes()
+	if !cursor.hideDeletedPrefixes && !hideEmpty {
 		return false
 	}
 	budget := hiddenProbeBudget
@@ -1687,14 +1742,14 @@ func (s3a *S3ApiServer) dirHoldsOnlyHiddenEntries(ctx context.Context, client fi
 	if cursor.probeTotalBudget > 0 {
 		totalBudget = cursor.probeTotalBudget
 	}
-	return s3a.dirHoldsOnlyHiddenEntriesInner(ctx, client, bucket, dir, &budget, totalBudget, cursor)
+	return s3a.dirHoldsOnlyHiddenEntriesInner(ctx, client, bucket, dir, &budget, totalBudget, hideEmpty, cursor)
 }
 
 // dirHoldsOnlyHiddenEntriesInner is the recursive body of dirHoldsOnlyHiddenEntries.
 // budget is shared across the recursive descent for one prefix but reset by the
 // caller for each top-level prefix, preventing cross-prefix budget exhaustion.
 // cursor.probedEntries bounds the total work one listing request spends probing.
-func (s3a *S3ApiServer) dirHoldsOnlyHiddenEntriesInner(ctx context.Context, client filer_pb.SeaweedFilerClient, bucket, dir string, budget *int, totalBudget int, cursor *ListingCursor) bool {
+func (s3a *S3ApiServer) dirHoldsOnlyHiddenEntriesInner(ctx context.Context, client filer_pb.SeaweedFilerClient, bucket, dir string, budget *int, totalBudget int, hideEmpty bool, cursor *ListingCursor) bool {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -1738,8 +1793,7 @@ func (s3a *S3ApiServer) dirHoldsOnlyHiddenEntriesInner(ctx context.Context, clie
 			sawEntry = true
 
 			*budget--
-			cursor.probedEntries++
-			if *budget < 0 || cursor.probedEntries > totalBudget {
+			if *budget < 0 || cursor.probedEntries.Add(1) > int64(totalBudget) {
 				return false
 			}
 
@@ -1780,13 +1834,13 @@ func (s3a *S3ApiServer) dirHoldsOnlyHiddenEntriesInner(ctx context.Context, clie
 			if entry.IsDirectoryKeyObject() {
 				return false
 			}
-			if !s3a.dirHoldsOnlyHiddenEntriesInner(ctx, client, bucket, dir+"/"+entry.Name, budget, totalBudget, cursor) {
+			if !s3a.dirHoldsOnlyHiddenEntriesInner(ctx, client, bucket, dir+"/"+entry.Name, budget, totalBudget, hideEmpty, cursor) {
 				return false
 			}
 		}
 
 		if entriesReceived < request.Limit {
-			return sawEntry && len(pendingFiles) == 0
+			return (sawEntry || hideEmpty) && len(pendingFiles) == 0
 		}
 	}
 }
