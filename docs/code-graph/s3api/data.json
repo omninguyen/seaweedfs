@@ -1,6 +1,196 @@
 {
  "nodes": [
   {
+   "id": "weed/admin/plugin/cluster_rate_limit.go",
+   "label": "admin/plugin/cluster_rate_limit.go",
+   "file": "weed/admin/plugin/cluster_rate_limit.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 1,
+   "out": 1,
+   "symbols": 4
+  },
+  {
+   "id": "weed/admin/plugin/config_store.go",
+   "label": "admin/plugin/config_store.go",
+   "file": "weed/admin/plugin/config_store.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 4,
+   "out": 2,
+   "symbols": 35
+  },
+  {
+   "id": "weed/admin/plugin/host_affinity.go",
+   "label": "admin/plugin/host_affinity.go",
+   "file": "weed/admin/plugin/host_affinity.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 4,
+   "out": 3,
+   "symbols": 3
+  },
+  {
+   "id": "weed/admin/plugin/job_execution_plan.go",
+   "label": "admin/plugin/job_execution_plan.go",
+   "file": "weed/admin/plugin/job_execution_plan.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 1,
+   "out": 0,
+   "symbols": 8
+  },
+  {
+   "id": "weed/admin/plugin/lock_manager.go",
+   "label": "admin/plugin/lock_manager.go",
+   "file": "weed/admin/plugin/lock_manager.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 0,
+   "out": 0,
+   "symbols": 3
+  },
+  {
+   "id": "weed/admin/plugin/observations.go",
+   "label": "admin/plugin/observations.go",
+   "file": "weed/admin/plugin/observations.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 2,
+   "out": 2,
+   "symbols": 13
+  },
+  {
+   "id": "weed/admin/plugin/orphaned_execution.go",
+   "label": "admin/plugin/orphaned_execution.go",
+   "file": "weed/admin/plugin/orphaned_execution.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 2,
+   "out": 5,
+   "symbols": 7
+  },
+  {
+   "id": "weed/admin/plugin/plugin.go",
+   "label": "admin/plugin/plugin.go",
+   "file": "weed/admin/plugin/plugin.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 6,
+   "out": 15,
+   "symbols": 70
+  },
+  {
+   "id": "weed/admin/plugin/plugin_monitor.go",
+   "label": "admin/plugin/plugin_monitor.go",
+   "file": "weed/admin/plugin/plugin_monitor.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 5,
+   "out": 8,
+   "symbols": 51
+  },
+  {
+   "id": "weed/admin/plugin/plugin_scheduler.go",
+   "label": "admin/plugin/plugin_scheduler.go",
+   "file": "weed/admin/plugin/plugin_scheduler.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 6,
+   "out": 11,
+   "symbols": 62
+  },
+  {
+   "id": "weed/admin/plugin/plugin_schema_prefetch.go",
+   "label": "admin/plugin/plugin_schema_prefetch.go",
+   "file": "weed/admin/plugin/plugin_schema_prefetch.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 1,
+   "out": 2,
+   "symbols": 2
+  },
+  {
+   "id": "weed/admin/plugin/preview.go",
+   "label": "admin/plugin/preview.go",
+   "file": "weed/admin/plugin/preview.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 1,
+   "out": 4,
+   "symbols": 3
+  },
+  {
+   "id": "weed/admin/plugin/registry.go",
+   "label": "admin/plugin/registry.go",
+   "file": "weed/admin/plugin/registry.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 4,
+   "out": 2,
+   "symbols": 28
+  },
+  {
+   "id": "weed/admin/plugin/scheduler_config.go",
+   "label": "admin/plugin/scheduler_config.go",
+   "file": "weed/admin/plugin/scheduler_config.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 0,
+   "out": 0,
+   "symbols": 1
+  },
+  {
+   "id": "weed/admin/plugin/scheduler_extension.go",
+   "label": "admin/plugin/scheduler_extension.go",
+   "file": "weed/admin/plugin/scheduler_extension.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 2,
+   "out": 4,
+   "symbols": 17
+  },
+  {
+   "id": "weed/admin/plugin/scheduler_lane.go",
+   "label": "admin/plugin/scheduler_lane.go",
+   "file": "weed/admin/plugin/scheduler_lane.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 4,
+   "out": 1,
+   "symbols": 9
+  },
+  {
+   "id": "weed/admin/plugin/scheduler_status.go",
+   "label": "admin/plugin/scheduler_status.go",
+   "file": "weed/admin/plugin/scheduler_status.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 3,
+   "out": 5,
+   "symbols": 26
+  },
+  {
+   "id": "weed/admin/plugin/types.go",
+   "label": "admin/plugin/types.go",
+   "file": "weed/admin/plugin/types.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 6,
+   "out": 0,
+   "symbols": 9
+  },
+  {
+   "id": "weed/admin/plugin/worker_job_queues.go",
+   "label": "admin/plugin/worker_job_queues.go",
+   "file": "weed/admin/plugin/worker_job_queues.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 2,
+   "out": 4,
+   "symbols": 15
+  },
+  {
    "id": "weed/cluster/cluster.go",
    "label": "cluster/cluster.go",
    "file": "weed/cluster/cluster.go",
@@ -89,6 +279,26 @@
    "in": 2,
    "out": 0,
    "symbols": 3
+  },
+  {
+   "id": "weed/command/worker.go",
+   "label": "command/worker.go",
+   "file": "weed/command/worker.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 0,
+   "out": 1,
+   "symbols": 3
+  },
+  {
+   "id": "weed/command/worker_runtime.go",
+   "label": "command/worker_runtime.go",
+   "file": "weed/command/worker_runtime.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 1,
+   "out": 2,
+   "symbols": 11
   },
   {
    "id": "weed/credential/config_loader.go",
@@ -816,7 +1026,7 @@
    "file": "weed/filer/reader_at.go",
    "kind": "file",
    "layer": 16,
-   "in": 9,
+   "in": 10,
    "out": 7,
    "symbols": 23
   },
@@ -1216,7 +1426,7 @@
    "file": "weed/pb/filer.proto",
    "kind": "package",
    "layer": 12,
-   "in": 175,
+   "in": 176,
    "out": 0,
    "symbols": 1843
   },
@@ -1349,6 +1559,126 @@
    "in": 2,
    "out": 0,
    "symbols": 3
+  },
+  {
+   "id": "weed/pb/plugin.proto",
+   "label": "pb/plugin.proto (generated Go)",
+   "file": "weed/pb/plugin.proto",
+   "kind": "package",
+   "layer": 23,
+   "in": 25,
+   "out": 0,
+   "symbols": 658
+  },
+  {
+   "id": "weed/plugin/worker/activity.go",
+   "label": "plugin/worker/activity.go",
+   "file": "weed/plugin/worker/activity.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 6,
+   "out": 1,
+   "symbols": 3
+  },
+  {
+   "id": "weed/plugin/worker/admin_script_handler.go",
+   "label": "plugin/worker/admin_script_handler.go",
+   "file": "weed/plugin/worker/admin_script_handler.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 0,
+   "out": 6,
+   "symbols": 25
+  },
+  {
+   "id": "weed/plugin/worker/config.go",
+   "label": "plugin/worker/config.go",
+   "file": "weed/plugin/worker/config.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 3,
+   "out": 1,
+   "symbols": 13
+  },
+  {
+   "id": "weed/plugin/worker/filer_store.go",
+   "label": "plugin/worker/filer_store.go",
+   "file": "weed/plugin/worker/filer_store.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 2,
+   "out": 5,
+   "symbols": 8
+  },
+  {
+   "id": "weed/plugin/worker/handler_registry.go",
+   "label": "plugin/worker/handler_registry.go",
+   "file": "weed/plugin/worker/handler_registry.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 5,
+   "out": 1,
+   "symbols": 8
+  },
+  {
+   "id": "weed/plugin/worker/handlers/handlers.go",
+   "label": "plugin/worker/handlers/handlers.go",
+   "file": "weed/plugin/worker/handlers/handlers.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 0,
+   "out": 0,
+   "symbols": 1
+  },
+  {
+   "id": "weed/plugin/worker/interval.go",
+   "label": "plugin/worker/interval.go",
+   "file": "weed/plugin/worker/interval.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 1,
+   "out": 3,
+   "symbols": 3
+  },
+  {
+   "id": "weed/plugin/worker/volume_lookup.go",
+   "label": "plugin/worker/volume_lookup.go",
+   "file": "weed/plugin/worker/volume_lookup.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 0,
+   "out": 1,
+   "symbols": 5
+  },
+  {
+   "id": "weed/plugin/worker/volume_metrics.go",
+   "label": "plugin/worker/volume_metrics.go",
+   "file": "weed/plugin/worker/volume_metrics.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 1,
+   "out": 0,
+   "symbols": 11
+  },
+  {
+   "id": "weed/plugin/worker/volume_state.go",
+   "label": "plugin/worker/volume_state.go",
+   "file": "weed/plugin/worker/volume_state.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 0,
+   "out": 0,
+   "symbols": 4
+  },
+  {
+   "id": "weed/plugin/worker/worker.go",
+   "label": "plugin/worker/worker.go",
+   "file": "weed/plugin/worker/worker.go",
+   "kind": "file",
+   "layer": 23,
+   "in": 8,
+   "out": 1,
+   "symbols": 44
   },
   {
    "id": "weed/s3api/auth_credentials.go",
@@ -3827,7 +4157,7 @@
    "kind": "file",
    "layer": 11,
    "in": 13,
-   "out": 0,
+   "out": 1,
    "symbols": 14
   },
   {
@@ -3857,7 +4187,7 @@
    "kind": "file",
    "layer": 11,
    "in": 5,
-   "out": 20,
+   "out": 21,
    "symbols": 21
   },
   {
@@ -3907,7 +4237,7 @@
    "kind": "file",
    "layer": 11,
    "in": 6,
-   "out": 13,
+   "out": 17,
    "symbols": 11
   },
   {
@@ -3957,7 +4287,7 @@
    "kind": "file",
    "layer": 11,
    "in": 1,
-   "out": 2,
+   "out": 3,
    "symbols": 6
   },
   {
@@ -3977,7 +4307,7 @@
    "kind": "file",
    "layer": 11,
    "in": 0,
-   "out": 9,
+   "out": 14,
    "symbols": 13
   },
   {
@@ -4087,7 +4417,7 @@
    "kind": "file",
    "layer": 11,
    "in": 1,
-   "out": 8,
+   "out": 13,
    "symbols": 14
   },
   {
@@ -4102,6 +4432,919 @@
   }
  ],
  "edges": [
+  {
+   "s": "weed/admin/plugin/cluster_rate_limit.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 6,
+   "via": [
+    ".decorateClusterContextForJob() \u2192 ClusterContext",
+    ".decorateClusterContextForJob() \u2192 ConfigValue",
+    ".decorateClusterContextForJob() \u2192 ClusterContext",
+    "cloneClusterContext() \u2192 ClusterContext"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/config_store.go",
+   "t": "weed/admin/plugin/types.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".AppendRunRecord() \u2192 timeToPtr()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/config_store.go",
+   "t": "weed/admin/plugin/types.go",
+   "r": "references",
+   "w": 24,
+   "via": [
+    "ConfigStore \u2192 JobTypeRunHistory",
+    "ConfigStore \u2192 TrackedJob",
+    "ConfigStore \u2192 JobActivity",
+    "ConfigStore \u2192 TrackedJob"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/config_store.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 8,
+   "via": [
+    "ConfigStore \u2192 JobTypeDescriptor",
+    "ConfigStore \u2192 PersistedJobTypeConfig",
+    ".SaveDescriptor() \u2192 JobTypeDescriptor",
+    ".LoadDescriptor() \u2192 JobTypeDescriptor"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/host_affinity.go",
+   "t": "weed/admin/plugin/registry.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "partitionByPreferredHost() \u2192 WorkerSession",
+    "partitionByPreferredHost() \u2192 WorkerSession"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/host_affinity.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "JobReplicaHosts() \u2192 JobSpec"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/host_affinity.go",
+   "t": "weed/plugin/worker/config.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    "JobReplicaHosts() \u2192 ReadStringListConfig()",
+    "JobReplicaHosts() \u2192 ReadStringConfig()",
+    "JobReplicaHosts() \u2192 ReadBytesConfig()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/observations.go",
+   "t": "weed/admin/plugin/plugin_monitor.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "flattenAttributes() \u2192 configValueMapToPlain()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/observations.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 2,
+   "via": [
+    ".Record() \u2192 WorkerObservations",
+    "flattenAttributes() \u2192 ConfigValue"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/orphaned_execution.go",
+   "t": "weed/admin/plugin/plugin.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "pendingExecutionState \u2192 streamSession",
+    ".failExecutionsMissingFromHeartbeat() \u2192 streamSession"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/orphaned_execution.go",
+   "t": "weed/admin/plugin/plugin_monitor.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".failRestoredJobsMissingFromHeartbeat() \u2192 jobLastUpdated()",
+    ".failExecutionsMissingFromHeartbeat() \u2192 .expireActiveJob()",
+    ".failRestoredJobsMissingFromHeartbeat() \u2192 .expireActiveJob()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/orphaned_execution.go",
+   "t": "weed/admin/plugin/plugin_scheduler.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".trackRestoredExecution() \u2192 isActiveTrackedJobState()",
+    ".failRestoredJobsMissingFromHeartbeat() \u2192 isActiveTrackedJobState()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/orphaned_execution.go",
+   "t": "weed/admin/plugin/types.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".trackRestoredExecution() \u2192 TrackedJob"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/orphaned_execution.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 3,
+   "via": [
+    "pendingExecutionState \u2192 JobCompleted",
+    ".failExecutionsMissingFromHeartbeat() \u2192 WorkerHeartbeat",
+    ".failRestoredJobsMissingFromHeartbeat() \u2192 WorkerHeartbeat"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/cluster_rate_limit.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".executeJobWithExecutor() \u2192 .decorateClusterContextForJob()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/config_store.go",
+   "r": "calls",
+   "w": 11,
+   "via": [
+    "New() \u2192 NewConfigStore()",
+    ".LoadJobTypeConfig() \u2192 .LoadJobTypeConfig()",
+    ".SaveJobTypeConfig() \u2192 .SaveJobTypeConfig()",
+    ".LoadDescriptor() \u2192 .LoadDescriptor()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/config_store.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "Plugin \u2192 ConfigStore"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/host_affinity.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".ExecuteJob() \u2192 JobReplicaHosts()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/observations.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    "New() \u2192 NewObservationStore()",
+    ".handleWorkerMessage() \u2192 .Record()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/observations.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "Plugin \u2192 ObservationStore"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/orphaned_execution.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".handleWorkerMessage() \u2192 .failExecutionsMissingFromHeartbeat()",
+    ".handleWorkerMessage() \u2192 .failRestoredJobsMissingFromHeartbeat()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/orphaned_execution.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "Plugin \u2192 pendingExecutionState",
+    "Plugin \u2192 restoredExecutionState"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/plugin_monitor.go",
+   "r": "calls",
+   "w": 15,
+   "via": [
+    ".handleDetectionProposals() \u2192 configValueMapToPlain()",
+    ".handleJobCompleted() \u2192 attemptEnded()",
+    "New() \u2192 .loadPersistedMonitorState()",
+    "New() \u2192 .persistenceLoop()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/plugin_monitor.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "Plugin \u2192 undeliveredCancel"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/plugin_scheduler.go",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    "New() \u2192 .laneSchedulerLoop()",
+    ".SaveJobTypeConfig() \u2192 .wakeScheduler()",
+    ".FilterProposalsWithActiveJobs() \u2192 .filterProposalsWithActiveJobs()",
+    ".handleWorkerMessage() \u2192 .wakeScheduler()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/plugin_scheduler.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "Plugin \u2192 execReservation"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/plugin_schema_prefetch.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".WorkerStream() \u2192 .prefetchDescriptorsFromHello()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/preview.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".handleWorkerMessage() \u2192 .handleObjectPreviewResponse()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/registry.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "New() \u2192 NewRegistry()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/registry.go",
+   "r": "references",
+   "w": 5,
+   "via": [
+    ".executeJobWithExecutor() \u2192 WorkerSession",
+    ".ListWorkers() \u2192 WorkerSession",
+    ".PickDetectorWorker() \u2192 WorkerSession",
+    ".PickExecutorWorker() \u2192 WorkerSession"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/scheduler_extension.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "Plugin \u2192 schedulerExtension"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/scheduler_lane.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    "New() \u2192 AllLanes()",
+    "New() \u2192 newLaneState()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/scheduler_lane.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    "Plugin \u2192 SchedulerLane",
+    "Plugin \u2192 schedulerLaneState"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/scheduler_status.go",
+   "r": "references",
+   "w": 3,
+   "via": [
+    "Plugin \u2192 schedulerDetectionInfo",
+    "Plugin \u2192 schedulerRunInfo",
+    "Plugin \u2192 schedulerLoopState"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/types.go",
+   "r": "calls",
+   "w": 6,
+   "via": [
+    ".runDetectionWithReport() \u2192 timeToPtr()",
+    ".awaitDetectionOutcome() \u2192 timeToPtr()",
+    ".failDetectionWorkerLost() \u2192 timeToPtr()",
+    ".handleDetectionProposals() \u2192 timeToPtr()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/admin/plugin/types.go",
+   "r": "references",
+   "w": 4,
+   "via": [
+    "Plugin \u2192 TrackedJob",
+    "Plugin \u2192 JobActivity",
+    ".LoadRunHistory() \u2192 JobTypeRunHistory",
+    ".handleJobCompleted() \u2192 TrackedJob"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "embeds",
+   "w": 1,
+   "via": [
+    "Plugin \u2192 UnimplementedPluginControlServiceServer"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 53,
+   "via": [
+    "Options \u2192 ClusterContext",
+    "Options \u2192 PersistedJobTypeConfig",
+    "Options \u2192 PersistedJobTypeConfig",
+    "Plugin \u2192 ClusterContext"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_monitor.go",
+   "t": "weed/admin/plugin/config_store.go",
+   "r": "calls",
+   "w": 25,
+   "via": [
+    ".ExpireJob() \u2192 cloneTrackedJob()",
+    ".ListTrackedJobs() \u2192 cloneTrackedJob()",
+    ".GetTrackedJob() \u2192 cloneTrackedJob()",
+    ".BuildJobDetail() \u2192 cloneTrackedJob()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_monitor.go",
+   "t": "weed/admin/plugin/job_execution_plan.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".BuildJobDetail() \u2192 enrichTrackedJobParameters()",
+    ".trackExecutionStart() \u2192 enrichTrackedJobParameters()",
+    ".trackExecutionQueued() \u2192 enrichTrackedJobParameters()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_monitor.go",
+   "t": "weed/admin/plugin/orphaned_execution.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".loadPersistedMonitorState() \u2192 .trackRestoredExecution()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_monitor.go",
+   "t": "weed/admin/plugin/plugin.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".expireActiveJob() \u2192 .handleJobCompleted()",
+    ".expireActiveJob() \u2192 .sendCancel()",
+    ".resendUndeliveredCancels() \u2192 .sendCancel()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_monitor.go",
+   "t": "weed/admin/plugin/plugin_scheduler.go",
+   "r": "calls",
+   "w": 7,
+   "via": [
+    ".loadPersistedMonitorState() \u2192 isActiveTrackedJobState()",
+    ".ExpireJob() \u2192 isActiveTrackedJobState()",
+    ".resendUndeliveredCancels() \u2192 isActiveTrackedJobState()",
+    ".snapshotActiveJobs() \u2192 isActiveTrackedJobState()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_monitor.go",
+   "t": "weed/admin/plugin/types.go",
+   "r": "calls",
+   "w": 10,
+   "via": [
+    ".ExpireJob() \u2192 timeToPtr()",
+    ".BuildJobDetail() \u2192 timeToPtr()",
+    ".handleJobProgressUpdate() \u2192 timeToPtr()",
+    ".trackExecutionStart() \u2192 timeToPtr()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_monitor.go",
+   "t": "weed/admin/plugin/types.go",
+   "r": "references",
+   "w": 34,
+   "via": [
+    "activityLess() \u2192 JobActivity",
+    ".migrateInlineJobDetails() \u2192 TrackedJob",
+    ".ExpireJob() \u2192 TrackedJob",
+    ".expireActiveJob() \u2192 TrackedJob"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_monitor.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 10,
+   "via": [
+    ".resendUndeliveredCancels() \u2192 WorkerHeartbeat",
+    ".handleJobProgressUpdate() \u2192 JobProgressUpdate",
+    ".trackExecutionStart() \u2192 JobSpec",
+    ".trackExecutionQueued() \u2192 JobSpec"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_monitor.go",
+   "t": "weed/plugin/worker/config.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".trackExecutionStart() \u2192 ReadUint32Config()",
+    ".trackExecutionQueued() \u2192 ReadUint32Config()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_scheduler.go",
+   "t": "weed/admin/plugin/config_store.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".loadSchedulerPolicy() \u2192 .LoadJobTypeConfig()",
+    ".loadSchedulerPolicy() \u2192 .LoadDescriptor()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_scheduler.go",
+   "t": "weed/admin/plugin/host_affinity.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".reserveScheduledExecutor() \u2192 partitionByPreferredHost()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_scheduler.go",
+   "t": "weed/admin/plugin/plugin.go",
+   "r": "calls",
+   "w": 8,
+   "via": [
+    "buildScheduledJobSpec() \u2192 CloneConfigValueMap()",
+    ".runJobTypeIteration() \u2192 .acquireAdminLock()",
+    ".runJobTypeIteration() \u2192 .runDetectionWithReport()",
+    ".ListSchedulerStates() \u2192 .ListKnownJobTypes()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_scheduler.go",
+   "t": "weed/admin/plugin/plugin_monitor.go",
+   "r": "calls",
+   "w": 10,
+   "via": [
+    ".runLaneSchedulerIteration() \u2192 .expireStaleJobs()",
+    ".runJobTypeIteration() \u2192 .appendActivity()",
+    ".dispatchScheduledProposals() \u2192 .cancelQueuedJob()",
+    ".dispatchScheduledProposals() \u2192 .trackExecutionQueued()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_scheduler.go",
+   "t": "weed/admin/plugin/registry.go",
+   "r": "references",
+   "w": 13,
+   "via": [
+    ".reserveScheduledExecutor() \u2192 WorkerSession",
+    ".tryReserveFirst() \u2192 WorkerSession",
+    ".tryReserveFirst() \u2192 WorkerSession",
+    ".reserveExecutorByID() \u2192 WorkerSession"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_scheduler.go",
+   "t": "weed/admin/plugin/scheduler_extension.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".runLaneSchedulerIteration() \u2192 .schedulerExt()",
+    ".dispatchScheduledProposals() \u2192 .schedulerExt()",
+    ".dispatchScheduledProposals() \u2192 .startScheduledJob()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_scheduler.go",
+   "t": "weed/admin/plugin/scheduler_lane.go",
+   "r": "calls",
+   "w": 13,
+   "via": [
+    ".laneSchedulerLoop() \u2192 LaneIdleSleep()",
+    ".runLaneSchedulerIteration() \u2192 JobTypeLane()",
+    ".runLaneSchedulerIteration() \u2192 LaneRequiresLock()",
+    ".runJobTypeIteration() \u2192 LaneRequiresLock()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_scheduler.go",
+   "t": "weed/admin/plugin/scheduler_lane.go",
+   "r": "references",
+   "w": 9,
+   "via": [
+    ".laneSchedulerLoop() \u2192 schedulerLaneState",
+    ".runLaneSchedulerIteration() \u2192 schedulerLaneState",
+    ".collectDueJobTypes() \u2192 schedulerLaneState",
+    ".runLaneSchedulerIterationSequential() \u2192 schedulerLaneState"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_scheduler.go",
+   "t": "weed/admin/plugin/scheduler_status.go",
+   "r": "calls",
+   "w": 13,
+   "via": [
+    ".laneSchedulerLoop() \u2192 .recordLaneIterationComplete()",
+    ".laneSchedulerLoop() \u2192 .setLaneLoopState()",
+    ".runLaneSchedulerIteration() \u2192 .setLaneLoopState()",
+    ".collectDueJobTypes() \u2192 .snapshotSchedulerRun()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_scheduler.go",
+   "t": "weed/admin/plugin/types.go",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    ".runJobTypeIteration() \u2192 timeToPtr()",
+    ".dispatchScheduledProposals() \u2192 timeToPtr()",
+    ".giveUpQueuedJobs() \u2192 timeToPtr()",
+    ".executeScheduledJobWithExecutor() \u2192 timeToPtr()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_scheduler.go",
+   "t": "weed/admin/plugin/types.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".ListSchedulerStates() \u2192 SchedulerJobTypeState"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_scheduler.go",
+   "t": "weed/admin/plugin/worker_job_queues.go",
+   "r": "calls",
+   "w": 6,
+   "via": [
+    ".dispatchScheduledProposals() \u2192 .assignJobsToWorkerQueues()",
+    ".dispatchScheduledProposals() \u2192 .isEmpty()",
+    ".dispatchScheduledProposals() \u2192 .takeQueuedJob()",
+    ".dispatchScheduledProposals() \u2192 .pushFront()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_scheduler.go",
+   "t": "weed/admin/plugin/worker_job_queues.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".giveUpQueuedJobs() \u2192 workerJobQueues"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_scheduler.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 19,
+   "via": [
+    "deriveSchedulerAdminRuntime() \u2192 PersistedJobTypeConfig",
+    "deriveSchedulerAdminRuntime() \u2192 JobTypeDescriptor",
+    "deriveSchedulerAdminRuntime() \u2192 AdminRuntimeConfig",
+    ".loadSchedulerClusterContext() \u2192 ClusterContext"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_schema_prefetch.go",
+   "t": "weed/admin/plugin/plugin.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".prefetchDescriptorsFromHello() \u2192 .requestConfigSchema()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/plugin_schema_prefetch.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".prefetchDescriptorsFromHello() \u2192 WorkerHello"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/preview.go",
+   "t": "weed/admin/plugin/observations.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".RequestObjectPreview() \u2192 .GetFormat()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/preview.go",
+   "t": "weed/admin/plugin/plugin.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".RequestObjectPreview() \u2192 newRequestID()",
+    ".RequestObjectPreview() \u2192 .sendToWorker()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/preview.go",
+   "t": "weed/admin/plugin/plugin_scheduler.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".RequestObjectPreview() \u2192 .loadSchedulerClusterContext()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/preview.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 2,
+   "via": [
+    ".RequestObjectPreview() \u2192 ObjectPreviewResponse",
+    ".handleObjectPreviewResponse() \u2192 ObjectPreviewResponse"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/registry.go",
+   "t": "weed/admin/plugin/host_affinity.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".ListExecutors() \u2192 partitionByPreferredHost()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/registry.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 11,
+   "via": [
+    "WorkerSession \u2192 JobTypeCapability",
+    "WorkerSession \u2192 WorkerHeartbeat",
+    ".UpsertFromHello() \u2192 WorkerHello",
+    ".UpdateHeartbeat() \u2192 WorkerHeartbeat"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/scheduler_extension.go",
+   "t": "weed/admin/plugin/registry.go",
+   "r": "references",
+   "w": 5,
+   "via": [
+    ".startJob() \u2192 WorkerSession",
+    ".jobHoldsLock() \u2192 WorkerSession",
+    ".startJob() \u2192 WorkerSession",
+    ".jobHoldsLock() \u2192 WorkerSession"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/scheduler_extension.go",
+   "t": "weed/admin/plugin/scheduler_lane.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    ".runLane() \u2192 schedulerLaneState",
+    ".runLane() \u2192 schedulerLaneState"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/scheduler_extension.go",
+   "t": "weed/admin/plugin/worker_job_queues.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".startScheduledJob() \u2192 .push()",
+    ".startScheduledJob() \u2192 .pushFront()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/scheduler_extension.go",
+   "t": "weed/admin/plugin/worker_job_queues.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    ".startScheduledJob() \u2192 workerJobQueues",
+    ".startScheduledJob() \u2192 queuedJob"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/scheduler_extension.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".RegisterGrpcServices() \u2192 RegisterPluginControlServiceServer()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/scheduler_extension.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 6,
+   "via": [
+    ".admitJob() \u2192 JobSpec",
+    ".startJob() \u2192 JobSpec",
+    ".jobHoldsLock() \u2192 JobSpec",
+    ".admitJob() \u2192 JobSpec"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/scheduler_lane.go",
+   "t": "weed/admin/plugin/scheduler_status.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "schedulerLaneState \u2192 schedulerLoopState"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/scheduler_status.go",
+   "t": "weed/admin/plugin/config_store.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".populateSchedulerCooldown() \u2192 .LoadDescriptor()",
+    ".populateSchedulerCooldown() \u2192 .LoadRunHistory()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/scheduler_status.go",
+   "t": "weed/admin/plugin/plugin.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".populateSchedulerCooldown() \u2192 .loadJobTypeConfigPayload()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/scheduler_status.go",
+   "t": "weed/admin/plugin/plugin_scheduler.go",
+   "r": "calls",
+   "w": 7,
+   "via": [
+    ".GetLaneSchedulerStatus() \u2192 secondsFromDuration()",
+    ".GetSchedulerStatus() \u2192 secondsFromDuration()",
+    ".listInProcessJobs() \u2192 isActiveTrackedJobState()",
+    ".GetLaneSchedulerStatus() \u2192 .earliestLaneDetectionAt()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/scheduler_status.go",
+   "t": "weed/admin/plugin/scheduler_lane.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".setSchedulerLoopStateForJobType() \u2192 JobTypeLane()",
+    ".GetLaneSchedulerStatus() \u2192 LaneIdleSleep()",
+    ".GetLaneSchedulerStatus() \u2192 JobTypeLane()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/scheduler_status.go",
+   "t": "weed/admin/plugin/scheduler_lane.go",
+   "r": "references",
+   "w": 4,
+   "via": [
+    ".setLaneLoopState() \u2192 schedulerLaneState",
+    ".recordLaneIterationComplete() \u2192 schedulerLaneState",
+    ".snapshotLaneLoopState() \u2192 schedulerLaneState",
+    ".GetLaneSchedulerStatus() \u2192 SchedulerLane"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/scheduler_status.go",
+   "t": "weed/admin/plugin/types.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".GetLaneSchedulerStatus() \u2192 timeToPtr()",
+    ".GetSchedulerStatus() \u2192 timeToPtr()",
+    ".listInProcessJobs() \u2192 timeToPtr()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/worker_job_queues.go",
+   "t": "weed/admin/plugin/host_affinity.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".assignJobsToWorkerQueues() \u2192 partitionByPreferredHost()",
+    ".assignJobsToWorkerQueues() \u2192 JobReplicaHosts()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/worker_job_queues.go",
+   "t": "weed/admin/plugin/plugin_monitor.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".assignJobsToWorkerQueues() \u2192 .bindQueuedJobWorker()",
+    ".takeQueuedJob() \u2192 .bindQueuedJobWorker()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/worker_job_queues.go",
+   "t": "weed/admin/plugin/plugin_scheduler.go",
+   "r": "calls",
+   "w": 4,
+   "via": [
+    ".assignJobsToWorkerQueues() \u2192 sortExecutorsByLoad()",
+    ".assignJobsToWorkerQueues() \u2192 .executorWorkerLoad()",
+    ".takeQueuedJob() \u2192 .executorHasCapacity()",
+    ".takeQueuedJob() \u2192 .executorWorkerLoad()"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/worker_job_queues.go",
+   "t": "weed/admin/plugin/plugin_scheduler.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    ".assignJobsToWorkerQueues() \u2192 schedulerPolicy",
+    ".takeQueuedJob() \u2192 schedulerPolicy"
+   ]
+  },
+  {
+   "s": "weed/admin/plugin/worker_job_queues.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 3,
+   "via": [
+    "queuedJob \u2192 JobSpec",
+    ".push() \u2192 JobSpec",
+    ".assignJobsToWorkerQueues() \u2192 JobSpec"
+   ]
+  },
   {
    "s": "weed/cluster/cluster.go",
    "t": "weed/cluster/group_members.go",
@@ -4167,21 +5410,9 @@
    "s": "weed/cluster/lock_manager/distributed_lock_manager.go",
    "t": "weed/cluster/lock_manager/lock_manager.go",
    "r": "calls",
-   "w": 16,
-   "via": [
-    "NewDistributedLockManager() \u2192 NewLockManager()",
-    ".WithLock() \u2192 .checkHeld()",
-    ".FindLockOwner() \u2192 .GetLockOwner()",
-    ".Unlock() \u2192 .Unlock()"
-   ]
-  },
-  {
-   "s": "weed/cluster/lock_manager/distributed_lock_manager.go",
-   "t": "weed/cluster/lock_manager/lock_manager.go",
-   "r": "references",
    "w": 1,
    "via": [
-    "DistributedLockManager \u2192 LockManager"
+    "NewDistributedLockManager() \u2192 NewLockManager()"
    ]
   },
   {
@@ -4237,6 +5468,44 @@
     "LockRingManager \u2192 FilerGroupName",
     "LockRingManager \u2192 FilerGroupName",
     "LockRingManager \u2192 FilerGroupName"
+   ]
+  },
+  {
+   "s": "weed/command/worker.go",
+   "t": "weed/command/worker_runtime.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "runWorker() \u2192 runPluginWorkerWithOptions()"
+   ]
+  },
+  {
+   "s": "weed/command/worker_runtime.go",
+   "t": "weed/plugin/worker/handler_registry.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "buildPluginWorkerHandlers() \u2192 ResolveHandlerFactories()"
+   ]
+  },
+  {
+   "s": "weed/command/worker_runtime.go",
+   "t": "weed/plugin/worker/worker.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "runPluginWorkerWithOptions() \u2192 NewWorker()"
+   ]
+  },
+  {
+   "s": "weed/command/worker_runtime.go",
+   "t": "weed/plugin/worker/worker.go",
+   "r": "references",
+   "w": 3,
+   "via": [
+    "buildPluginWorkerHandlers() \u2192 JobHandler",
+    "pluginWorkerReadyHandler() \u2192 Worker",
+    "startPluginWorkerMetricsServer() \u2192 Worker"
    ]
   },
   {
@@ -8255,6 +9524,236 @@
    "r": "imports_from",
    "w": 14,
    "via": []
+  },
+  {
+   "s": "weed/plugin/worker/activity.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 3,
+   "via": [
+    "BuildExecutorActivity() \u2192 ActivityEvent",
+    "BuildDetectorActivity() \u2192 ConfigValue",
+    "BuildDetectorActivity() \u2192 ActivityEvent"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/admin_script_handler.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 8,
+   "via": [
+    ".Capability() \u2192 JobTypeCapability",
+    ".Descriptor() \u2192 JobTypeDescriptor",
+    ".Detect() \u2192 RunDetectionRequest",
+    ".Execute() \u2192 ExecuteJobRequest"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/admin_script_handler.go",
+   "t": "weed/plugin/worker/activity.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".Detect() \u2192 BuildDetectorActivity()",
+    ".Execute() \u2192 BuildExecutorActivity()"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/admin_script_handler.go",
+   "t": "weed/plugin/worker/config.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".Detect() \u2192 ReadStringConfig()",
+    ".Execute() \u2192 ReadStringConfig()",
+    "readAdminScriptRunIntervalMinutes() \u2192 ReadInt64Config()"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/admin_script_handler.go",
+   "t": "weed/plugin/worker/handler_registry.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "init() \u2192 RegisterHandler()"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/admin_script_handler.go",
+   "t": "weed/plugin/worker/interval.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".Detect() \u2192 SkipDetectionByInterval()"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/admin_script_handler.go",
+   "t": "weed/plugin/worker/worker.go",
+   "r": "calls",
+   "w": 5,
+   "via": [
+    ".Detect() \u2192 .SendActivity()",
+    ".Detect() \u2192 .SendProposals()",
+    ".Detect() \u2192 .SendComplete()",
+    ".Execute() \u2192 .SendCompleted()"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/admin_script_handler.go",
+   "t": "weed/plugin/worker/worker.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    ".Detect() \u2192 DetectionSender",
+    ".Execute() \u2192 ExecutionSender"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/config.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 11,
+   "via": [
+    "ReadStringConfig() \u2192 ConfigValue",
+    "ReadDoubleConfig() \u2192 ConfigValue",
+    "ReadInt64Config() \u2192 ConfigValue",
+    "ReadInt32Config() \u2192 ConfigValue"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/filer_store.go",
+   "t": "weed/filer/reader_at.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".GetLookupFileIdFunction() \u2192 LookupFn()"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/filer_store.go",
+   "t": "weed/pb/filer.proto",
+   "r": "references",
+   "w": 2,
+   "via": [
+    ".WithFilerClient() \u2192 SeaweedFilerClient",
+    ".AdjustedUrl() \u2192 Location"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/filer_store.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "ClusterFilerAddresses() \u2192 ClusterContext"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/filer_store.go",
+   "t": "weed/plugin/worker/activity.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "OneFilerPerStore() \u2192 BuildDetectorActivity()"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/filer_store.go",
+   "t": "weed/plugin/worker/worker.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "OneFilerPerStore() \u2192 .SendActivity()"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/filer_store.go",
+   "t": "weed/plugin/worker/worker.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "OneFilerPerStore() \u2192 DetectionSender"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/handler_registry.go",
+   "t": "weed/plugin/worker/worker.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "HandlerFactory \u2192 JobHandler"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/interval.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "SkipDetectionByInterval() \u2192 RunDetectionRequest"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/interval.go",
+   "t": "weed/plugin/worker/activity.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "SkipDetectionByInterval() \u2192 BuildDetectorActivity()"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/interval.go",
+   "t": "weed/plugin/worker/worker.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    "SkipDetectionByInterval() \u2192 .SendActivity()",
+    "SkipDetectionByInterval() \u2192 .SendProposals()",
+    "SkipDetectionByInterval() \u2192 .SendComplete()"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/interval.go",
+   "t": "weed/plugin/worker/worker.go",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "SkipDetectionByInterval() \u2192 DetectionSender"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/volume_lookup.go",
+   "t": "weed/plugin/worker/volume_metrics.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    "LookupVolumeLocations() \u2192 MasterAddressCandidates()",
+    "LookupEcVolumeLocations() \u2192 MasterAddressCandidates()",
+    "LookupRegularVolumeLocations() \u2192 fetchVolumeList()"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/worker.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".runOnce() \u2192 NewPluginControlServiceClient()"
+   ]
+  },
+  {
+   "s": "weed/plugin/worker/worker.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 29,
+   "via": [
+    ".SendProposals() \u2192 DetectionProposals",
+    ".SendComplete() \u2192 DetectionComplete",
+    ".SendActivity() \u2192 ActivityEvent",
+    ".SendProgress() \u2192 JobProgressUpdate"
+   ]
   },
   {
    "s": "weed/s3api/auth_credentials.go",
@@ -28523,6 +30022,18 @@
    ]
   },
   {
+   "s": "weed/worker/tasks/iceberg/config.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 5,
+   "via": [
+    "ParseConfig() \u2192 ConfigValue",
+    "readSizeMBConfig() \u2192 ConfigValue",
+    "readStringConfig() \u2192 ConfigValue",
+    "readBoolConfig() \u2192 ConfigValue"
+   ]
+  },
+  {
    "s": "weed/worker/tasks/iceberg/delete_rewrite.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
@@ -28751,6 +30262,15 @@
     "namespaceTables \u2192 Entry",
     ".get() \u2192 SeaweedFilerClient",
     "bucketScan \u2192 SeaweedFilerClient"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/detection.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 1,
+   "via": [
+    ".buildMaintenanceProposal() \u2192 JobProposal"
    ]
   },
   {
@@ -29101,6 +30621,48 @@
     ".Detect() \u2192 NewSeaweedFilerClient()",
     ".Execute() \u2192 NewSeaweedFilerClient()",
     ".dialFiler() \u2192 NewSeaweedFilerClient()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/handler.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 4,
+   "via": [
+    ".Capability() \u2192 JobTypeCapability",
+    ".Descriptor() \u2192 JobTypeDescriptor",
+    ".Detect() \u2192 RunDetectionRequest",
+    ".Execute() \u2192 ExecuteJobRequest"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/handler.go",
+   "t": "weed/plugin/worker/activity.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".Detect() \u2192 BuildDetectorActivity()",
+    ".Execute() \u2192 BuildExecutorActivity()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/handler.go",
+   "t": "weed/plugin/worker/handler_registry.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "init() \u2192 RegisterHandler()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/handler.go",
+   "t": "weed/plugin/worker/worker.go",
+   "r": "references",
+   "w": 3,
+   "via": [
+    ".Detect() \u2192 DetectionSender",
+    ".Execute() \u2192 ExecutionSender",
+    ".sendEmptyDetection() \u2192 DetectionSender"
    ]
   },
   {
@@ -29504,6 +31066,15 @@
   },
   {
    "s": "weed/worker/tasks/iceberg/resource_groups.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 1,
+   "via": [
+    "readResourceGroupConfig() \u2192 ConfigValue"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/resource_groups.go",
    "t": "weed/worker/tasks/iceberg/config.go",
    "r": "calls",
    "w": 2,
@@ -29708,6 +31279,58 @@
    "w": 1,
    "via": [
     "scanRowIngestTables() \u2192 SeaweedFilerClient"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/row_ingest_handler.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 6,
+   "via": [
+    ".Capability() \u2192 JobTypeCapability",
+    ".Descriptor() \u2192 JobTypeDescriptor",
+    "rowIngestDueAgeConfig() \u2192 ConfigValue",
+    ".Detect() \u2192 RunDetectionRequest"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/row_ingest_handler.go",
+   "t": "weed/plugin/worker/activity.go",
+   "r": "calls",
+   "w": 3,
+   "via": [
+    ".Detect() \u2192 BuildDetectorActivity()",
+    ".Execute() \u2192 BuildExecutorActivity()",
+    ".discard() \u2192 BuildExecutorActivity()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/row_ingest_handler.go",
+   "t": "weed/plugin/worker/filer_store.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".Detect() \u2192 ClusterFilerAddresses()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/row_ingest_handler.go",
+   "t": "weed/plugin/worker/handler_registry.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "init() \u2192 RegisterHandler()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/row_ingest_handler.go",
+   "t": "weed/plugin/worker/worker.go",
+   "r": "references",
+   "w": 3,
+   "via": [
+    ".Detect() \u2192 DetectionSender",
+    ".Execute() \u2192 ExecutionSender",
+    ".discard() \u2192 ExecutionSender"
    ]
   },
   {
@@ -30269,6 +31892,56 @@
    "w": 1,
    "via": [
     "listDirNames() \u2192 SeaweedList()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_handler.go",
+   "t": "weed/pb/plugin.proto",
+   "r": "references",
+   "w": 5,
+   "via": [
+    ".Capability() \u2192 JobTypeCapability",
+    ".Descriptor() \u2192 JobTypeDescriptor",
+    ".Detect() \u2192 RunDetectionRequest",
+    "stringValue() \u2192 ConfigValue"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_handler.go",
+   "t": "weed/plugin/worker/activity.go",
+   "r": "calls",
+   "w": 2,
+   "via": [
+    ".Detect() \u2192 BuildDetectorActivity()",
+    ".Execute() \u2192 BuildExecutorActivity()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_handler.go",
+   "t": "weed/plugin/worker/filer_store.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".Detect() \u2192 ClusterFilerAddresses()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_handler.go",
+   "t": "weed/plugin/worker/handler_registry.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    "init() \u2192 RegisterHandler()"
+   ]
+  },
+  {
+   "s": "weed/worker/tasks/iceberg/topic_table_handler.go",
+   "t": "weed/plugin/worker/worker.go",
+   "r": "references",
+   "w": 2,
+   "via": [
+    ".Detect() \u2192 DetectionSender",
+    ".Execute() \u2192 ExecutionSender"
    ]
   },
   {

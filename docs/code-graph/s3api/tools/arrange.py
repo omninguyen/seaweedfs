@@ -16,15 +16,22 @@ FILER_FILE_DIRS = ('weed/filer/', 'weed/filer/empty_folder_cleanup/', 'weed/pb/f
 # Cluster, locks and the log buffer (lanes 21 and 17), and IAM (lane 22).
 CLUSTER_FILE_DIRS = ('weed/cluster/', 'weed/cluster/lock_manager/', 'weed/filer/posixlock/', 'weed/util/log_buffer/')
 IAM_FILE_DIRS = ('weed/iam/', 'weed/iam/integration/', 'weed/iam/sts/', 'weed/iam/policy/', 'weed/iam/utils/', 'weed/credential/')
+# The worker coordination layer (lane 23), and the two files of its command.
+COORDINATION_FILE_DIRS = ('weed/admin/plugin/', 'weed/plugin/worker/', 'weed/plugin/worker/handlers/')
+COORDINATION_FILES = {'weed/command/worker.go', 'weed/command/worker_runtime.go'}
 FILER_SERVER_PREFIXES = ('weed/server/filer_grpc_',)
-# Code generated from weed/pb/filer.proto: one node, named after its source.
-GENERATED = {'weed/pb/filer_pb/filer.pb.go', 'weed/pb/filer_pb/filer_grpc.pb.go',
-             'weed/pb/filer_pb/filer_vtproto.pb.go'}
-GENERATED_NODE = 'weed/pb/filer.proto'
+# Code generated from a .proto file: one node per file, named after its source.
+GENERATED = {'weed/pb/filer_pb/filer.pb.go': 'weed/pb/filer.proto',
+             'weed/pb/filer_pb/filer_grpc.pb.go': 'weed/pb/filer.proto',
+             'weed/pb/filer_pb/filer_vtproto.pb.go': 'weed/pb/filer.proto',
+             'weed/pb/plugin_pb/plugin.pb.go': 'weed/pb/plugin.proto',
+             'weed/pb/plugin_pb/plugin_grpc.pb.go': 'weed/pb/plugin.proto'}
+GENERATED_NODES = set(GENERATED.values())
 def node_key(sf):
     if not sf: return None
-    if sf in GENERATED: return GENERATED_NODE
-    for d in FILER_FILE_DIRS + CLUSTER_FILE_DIRS + IAM_FILE_DIRS:
+    if sf in GENERATED: return GENERATED[sf]
+    if sf in COORDINATION_FILES: return sf
+    for d in FILER_FILE_DIRS + CLUSTER_FILE_DIRS + IAM_FILE_DIRS + COORDINATION_FILE_DIRS:
         if sf.startswith(d) and '/' not in sf[len(d):]: return sf
     if sf.startswith(FILER_SERVER_PREFIXES) and '/' not in sf[len('weed/server/'):]: return sf
     for d in WORKER_FILE_DIRS:
@@ -211,6 +218,24 @@ NAME_COLLISIONS = {
      'weed/s3api/s3api_object_handlers_list_prefetch.go', '.enqueue()'),  # parameter enqueue
     ('weed/s3api/policy_engine/conditions.go', 'MatchArn()',
      'weed/s3api/s3notification/match.go', '.matches()'),          # parameter matches
+    # found with go/types when the worker coordination layer (lane 23) was added
+    ('weed/admin/plugin/plugin.go', '.awaitDetectionOutcome()',
+     'weed/filer/filerstore_hardlink.go', '.finish()'),            # finish := func
+    ('weed/admin/plugin/plugin_scheduler.go', 'sortExecutorsByLoad()',
+     'weed/s3api/request_body.go', '.load()'),                     # load := func
+    # send := func in runOnce, a parameter named send in the others
+    ('weed/plugin/worker/worker.go', '.runOnce()',
+     'weed/server/filer_grpc_server_sub_meta_scope.go', '.send()'),
+    ('weed/plugin/worker/worker.go', '.handleAdminMessage()',
+     'weed/server/filer_grpc_server_sub_meta_scope.go', '.send()'),
+    ('weed/plugin/worker/worker.go', '.handleSchemaRequest()',
+     'weed/server/filer_grpc_server_sub_meta_scope.go', '.send()'),
+    ('weed/plugin/worker/worker.go', '.handleDetectionRequest()',
+     'weed/server/filer_grpc_server_sub_meta_scope.go', '.send()'),
+    ('weed/plugin/worker/worker.go', '.handleExecuteRequest()',
+     'weed/server/filer_grpc_server_sub_meta_scope.go', '.send()'),
+    ('weed/plugin/worker/worker.go', '.sendHeartbeat()',
+     'weed/server/filer_grpc_server_sub_meta_scope.go', '.send()'),
 }
 # Types defined outside the graphed files. graphify pins such a type to the
 # first input file that mentions it, so a reference to it would point at a file
@@ -260,9 +285,9 @@ for (s, t) in {(e['s'], e['t']) for e in edges}:
 symcount = collections.Counter(fmap[nid] for nid in nodes if fmap[nid])
 out_nodes = []
 for f in files:
-    core = not f.endswith('/') and f != GENERATED_NODE
+    core = not f.endswith('/') and f not in GENERATED_NODES
     label = f[len(CORE):] if f.startswith(CORE) else f[len('weed/'):]
-    if f == GENERATED_NODE: label = 'pb/filer.proto (generated Go)'
+    if f in GENERATED_NODES: label += ' (generated Go)'
     out_nodes.append({'id': f, 'label': label, 'file': f, 'kind': 'file' if core else 'package',
                       'layer': layers.get(f), 'in': deg_in[f], 'out': deg_out[f], 'symbols': symcount[f]})
 json.dump({'nodes': out_nodes, 'edges': edges}, open(out, 'w'), indent=1)

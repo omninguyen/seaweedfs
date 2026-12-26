@@ -1,4 +1,253 @@
 {
+ "weed/admin/plugin/cluster_rate_limit.go": {
+  "character": "Chia ngân sách xoá của s3_lifecycle cho các worker",
+  "gotchas": [
+   "Tên khoá metadata được chép tay ở hai phía (admin và job s3_lifecycle), test giữ chúng khớp nhau. Thiếu khoá nghĩa là không giới hạn.",
+   "Phần chia được tính lúc gửi job; worker vào hay ra sau đó không làm đổi mức của job đang chạy.",
+   "cloneClusterContext chép từng trường: thêm trường mới vào ClusterContext mà quên ở đây thì job lifecycle không nhận được nó. cluster_context_clone_test.go canh việc này."
+  ],
+  "if_broken": "Lifecycle xoá nhanh hơn mức cho phép, hoặc chậm hơn cần thiết.",
+  "ux": "Hai ô giới hạn xoá trong cấu hình S3 Lifecycle.",
+  "what": "Với job s3_lifecycle, đọc cluster_deletes_per_second và burst trong cấu hình admin, chia cho số nhỏ hơn giữa số worker làm được và số job tối đa mỗi lần quét, rồi ghi phần của worker vào ClusterContext.Metadata. Job type khác không đổi. cloneClusterContext chép ClusterContext từng trường để không sửa bản dùng chung.",
+  "when": "Ngay trước khi gửi một job s3_lifecycle.",
+  "why": "Hệ quả: không có bước này thì hai worker cùng xoá sẽ gấp đôi tải mà người vận hành cho phép (#9456). Admin chia vì chỉ admin biết có bao nhiêu worker."
+ },
+ "weed/admin/plugin/config_store.go": {
+  "character": "Kho lưu trên đĩa của hệ thống plugin: descriptor, cấu hình, lịch sử chạy, job và hoạt động",
+  "gotchas": [
+   "Không đặt -dataDir cho admin thì cấu hình job type và lịch sử mất khi khởi động lại. Khởi tạo với dataDir mà lỗi thì admin cũng lặng lẽ chuyển sang bộ nhớ, chỉ có một cảnh báo.",
+   "File ghi qua file tạm rồi đổi tên, không fsync; mất điện ngay sau đó có thể để lại file rỗng.",
+   "Quyền thư mục 0755 và file 0644, không mã hoá (DESIGN.md chấp nhận điều này ở giai đoạn đầu). Script admin và địa chỉ trong cấu hình đọc được bởi mọi user trên máy.",
+   "Cấu hình không đọc được làm bộ lên lịch quay vòng, xem cờ ở plugin_scheduler.go."
+  ],
+  "if_broken": "Job type không quét được, hoặc cấu hình trở về mặc định.",
+  "ux": "Người vận hành có thể đọc file .json; sửa file .json không có tác dụng.",
+  "what": "Dưới <dataDir>/plugin có job_types/<loại>/{descriptor,config}.{pb,json} và runs.json, jobs/tracked_jobs.json, jobs/job_details/<id>.json, activities/activities.json. File .pb là bản đọc lại; .json chỉ để người xem. SaveDescriptor bỏ qua phiên bản cũ hơn bản đang có, để worker cũ không ghi đè form của worker mới. SaveJobTypeConfigIfNotExists chỉ ghi khi chưa có. AppendRunRecord giữ 10 lần thành công và 10 lần lỗi gần nhất. Tên job type và job ID phải khớp [A-Za-z0-9_.-]+ để không thoát khỏi thư mục. Không có dataDir thì mọi thứ nằm trong bộ nhớ.",
+  "when": "Mỗi lần nạp chính sách (mỗi lượt của lane), lưu cấu hình, job kết thúc, và vòng lưu 2 giây.",
+  "why": "Hệ quả: cấu hình người vận hành đặt cho từng job type chỉ nằm ở đây, mất thư mục này là mọi job về mặc định. Lịch sử thành công còn quyết định thời gian nghỉ giữa hai lần chạy, vì last_successful_run gửi cho worker lấy từ runs.json."
+ },
+ "weed/admin/plugin/host_affinity.go": {
+  "character": "Tìm máy đang giữ dữ liệu của một job và xếp worker cùng máy lên trước",
+  "gotchas": [
+   "So tên máy theo chuỗi, không phân giải DNS: worker báo hostname còn volume server báo IP thì không bao giờ khớp. Đặt weed worker -address cho cùng dạng.",
+   "Nguồn có shard ID bị bỏ qua vì đó là nơi giữ EC shard, không phải bản đầy đủ."
+  ],
+  "if_broken": "Mất ưu tiên cùng máy, job vẫn chạy.",
+  "ux": "Không có gì trực tiếp.",
+  "what": "JobReplicaHosts lấy tên máy từ tham số replica_servers, source_server và từ các nguồn trong task_params_pb không mang shard ID. partitionByPreferredHost chia worker thành hai nhóm theo việc máy của địa chỉ worker có trong danh sách đó.",
+  "when": "Mỗi lần chọn worker cho một job.",
+  "why": "Thiết kế (#11718): chỉ là ưu tiên, không phải điều kiện, nên cluster không có worker trên máy volume vẫn chạy như cũ."
+ },
+ "weed/admin/plugin/job_execution_plan.go": {
+  "character": "Dịch tham số nhị phân của job EC thành kế hoạch đọc được cho UI",
+  "gotchas": [
+   "Tham số không giải mã được thì lặng lẽ không có kế hoạch.",
+   "Số shard rỗng trong tham số được điền bằng mặc định 10 cộng 4, nên hiển thị có thể sai với volume dùng tỉ lệ riêng mà không ghi rõ."
+  ],
+  "if_broken": "Chi tiết job EC mất bảng phân bổ shard; job không bị ảnh hưởng.",
+  "ux": "Bảng 'execution plan' trong chi tiết job EC.",
+  "what": "Giải mã task_params_pb trong tham số job, và với erasure_coding dựng execution_plan: nguồn, đích, shard nào về server nào, shard dữ liệu hay parity. Job type khác không có kế hoạch.",
+  "when": "Khi admin ghi nhận một job và khi mở chi tiết job.",
+  "why": "Chỉ để hiển thị: người vận hành thấy trước shard sẽ nằm ở đâu."
+ },
+ "weed/admin/plugin/lock_manager.go": {
+  "character": "Interface của khoá cluster mà bộ lên lịch dùng",
+  "gotchas": [
+   "Không cạnh nào, dù plugin.go dùng nó: weed/cluster/lock_manager cũng có một kiểu tên LockManager, và graphify phân giải kiểu theo tên nên bỏ cả hai.",
+   "Admin không có master (không LockManager) thì job chạy không khoá."
+  ],
+  "if_broken": "Job volume và lệnh shell cùng sửa cluster một lúc.",
+  "ux": "Người chạy weed shell lock thấy khoá đang do admin giữ, kèm lý do.",
+  "what": "LockManager có một hàm Acquire(reason) trả hàm nhả khoá và lỗi. Bản hiện thực nằm ở weed/admin/dash và giữ cùng khoá 'admin' mà weed shell dùng.",
+  "when": "Quanh mỗi detection và mỗi job của lane default.",
+  "why": "Tách interface để package plugin không phụ thuộc package dash và để test thay được khoá."
+ },
+ "weed/admin/plugin/observations.go": {
+  "character": "Bộ nhớ các quan sát của worker về từng bảng, chỉ để hiển thị",
+  "gotchas": [
+   "Chỉ nằm trong bộ nhớ; admin khởi động lại thì trống tới lần quét kế tiếp.",
+   "Vì chỉ worker Rust báo, bảng Iceberg không có số liệu ở đây; UI đọc metadata của chúng theo đường khác.",
+   "Bảng đã xoá vẫn còn mục cho tới khi bị đẩy ra; định dạng được so để không gán số liệu cũ cho bảng mới cùng tên.",
+   "Thời điểm do worker ghi, nên lệch đồng hồ làm sai thứ tự bỏ mục cũ."
+  ],
+  "if_broken": "UI thiếu số liệu bảng.",
+  "ux": "Số hàng, số fragment và chỉ mục của bảng trong trang S3 Tables của admin UI, kèm thời điểm quan sát.",
+  "what": "ObservationStore giữ bản mới nhất mỗi worker báo cho một đối tượng, theo object_id, tối đa 10.000 mục, đầy thì bỏ mục cũ nhất. flattenAttributes gỡ lớp vỏ ConfigValue để ra giá trị đọc được. GetFormat chỉ trả quan sát đúng định dạng đang hỏi.",
+  "when": "Khi worker gửi WorkerObservations. Trong repo chỉ các job Lance của worker Rust gửi; không handler Go nào gửi. UI đọc khi hiện trang bảng.",
+  "why": "Thiết kế: không phải nguồn sự thật và không quyết định lịch, nên mất đi không sao. Worker đã đọc bảng rồi thì báo lại luôn, để UI không phải tự đọc dữ liệu."
+ },
+ "weed/admin/plugin/orphaned_execution.go": {
+  "character": "Nhận ra job đã mất khi worker khởi động lại hoặc admin khởi động lại",
+  "gotchas": [
+   "Chỉ có tác dụng khi worker quay lại cùng ID. Worker không có -workingDir và -id đổi ID mỗi lần khởi động, nên job cũ phải đợi hạn 15 phút trong plugin_monitor.go.",
+   "Job trên chính stream hiện tại không được xét, vì worker đếm slot trước khi liệt kê job."
+  ],
+  "if_broken": "Đối tượng kẹt sau một job ma, hoặc job còn sống bị đánh thất bại.",
+  "ux": "Job thất bại với lý do 're-registered without job' hoặc 'no longer runs job … after the admin restarted'.",
+  "what": "Heartbeat của worker liệt kê job đang chạy. failExecutionsMissingFromHeartbeat xét các job admin đã gửi trên một stream cũ của cùng worker: vắng mặt trong hai heartbeat liên tiếp thì cho thất bại. failRestoredJobsMissingFromHeartbeat làm tương tự với job nạp lại từ đĩa sau khi admin khởi động lại. Heartbeat đếm nhiều slot hơn số job nó liệt kê thì không kết luận gì.",
+  "when": "Mỗi heartbeat.",
+  "why": "Hệ quả: trước #12402 và #12815, job của một worker vừa khởi động lại giữ slot và chặn đề xuất trùng tới khi hết timeout, có thể nhiều giờ. Hai lần liên tiếp để bỏ qua một heartbeat dựng đúng lúc worker đang nhận job."
+ },
+ "weed/admin/plugin/plugin.go": {
+  "character": "Trung tâm của hệ thống plugin trong admin: nhận stream của worker, gửi yêu cầu, ghép câu trả lời với người đang đợi, và giữ mọi trạng thái dùng chung",
+  "gotchas": [
+   "Worker mới nối vào không đánh thức lane nào: hello đầu tiên đi qua registerSession, còn wakeScheduler chỉ nằm ở nhánh nhận hello lặp lại và ở SaveJobTypeConfig. Lần quét đầu vì vậy đợi hết nhịp ngủ của lane (61 giây, 5 phút với lane lifecycle) cộng 5 giây.",
+   "Khoá adminScriptRunMu chỉ có tác dụng ở đường ExecuteJob (chạy một job lẻ qua API). Job admin_script theo lịch gọi thẳng executeJobWithExecutor nên không giữ khoá này.",
+   "ConfigDefaultsProvider có thể gọi gRPC và chạy ngay trong goroutine nhận của stream, nên chậm ở đó là chậm cả heartbeat của worker đó.",
+   "ClusterContextProvider của admin_server không dùng context được truyền vào; loadSchedulerClusterContext phải tự đặt giới hạn 10 giây bên ngoài.",
+   "Shutdown chỉ đóng stream, không gửi AdminShutdown. Worker coi như mất kết nối và huỷ mọi job đang chạy.",
+   "Khác với DESIGN.md: tài liệu viết hệ thống này chạy song song với hệ thống cũ (weed/admin/maintenance). Từ bản 4.15 chỉ worker cũ trong weed mini còn dùng hệ thống cũ, và admin cảnh báo khi cả hai cùng làm một việc (#13065)."
+  ],
+  "if_broken": "Không worker nào nhận được việc: không vacuum, balance, EC, lifecycle hay bảo trì bảng.",
+  "ux": "Log 'Plugin worker connected' và 'Plugin worker disconnected'; trang Plugins của admin UI đọc trạng thái từ đây.",
+  "what": "Struct Plugin gom store, registry, session, các bảng yêu cầu đang đợi (schema, detection, execution, preview), trạng thái lên lịch và danh sách job. New mở một goroutine cho mỗi lane khi có ClusterContextProvider, cùng một vòng lưu trạng thái 2 giây một lần. WorkerStream kiểm tra token admin, bắt buộc message đầu là hello, thay session cũ cùng worker ID, rồi chạy vòng nhận và vòng gửi. Mỗi yêu cầu gửi đi có request ID riêng; hàng đợi gửi 128 message, đầy quá 5 giây thì lỗi. Một detection gắn với stream đã gửi nó: stream đóng thì detection thất bại ngay với detectionWorkerDisconnectedError (#12376), trừ khi câu trả lời đã nằm trong bộ đệm (#12379); cứ 30 giây kiểm tra lại worker còn sống. executeJobWithExecutor gửi một lần thử của job, đợi JobCompleted, và gửi CancelRequest khi context hết. handleConfigSchemaResponse lưu descriptor rồi tạo cấu hình đầu tiên cho job type nếu chưa có; cấu hình đã có không bao giờ bị ghi đè.",
+  "when": "Suốt đời admin server; mỗi worker một stream.",
+  "why": "Hệ quả: mọi job type đi qua đây, nên một chỗ kẹt trong vòng nhận của stream làm admin không đọc được heartbeat và coi worker là mất. Thiết kế (DESIGN.md): admin điều phối, worker thi hành, và mỗi job type có đúng một detector tại một thời điểm, giữ bằng 'lease' cho tới khi worker đó đi mất, để hai worker không cùng đề xuất một việc. Registry được ghi trong khoá session để nó luôn mô tả đúng stream đang gửi được."
+ },
+ "weed/admin/plugin/plugin_monitor.go": {
+  "character": "Sổ theo dõi job và hoạt động: trạng thái từng job, lịch sử, việc cho job treo hết hạn, và lưu ra đĩa",
+  "gotchas": [
+   "Khởi động lại admin thì job đang chạy được nạp lại với trạng thái cũ. orphaned_execution.go xoá chúng sau hai heartbeat của worker; worker không quay lại thì đợi 15 phút.",
+   "Ghi đĩa lỗi chỉ ghi log và không thử lại tới thay đổi kế tiếp, vì cờ thay đổi đã được xoá trước khi ghi. DESIGN.md viết 'write job state changes before emitting UI events', còn code cập nhật bộ nhớ trước và ghi trễ tới 2 giây, nên admin chết đột ngột có thể mất vài giây cuối.",
+   "Danh sách rỗng không được ghi, nên file cũ còn lại trên đĩa.",
+   "File chi tiết của một job được thử lại có thể giữ completed_at của lần thử đầu: trackExecutionStart không xoá trường đó. Mới đọc code, chưa tái hiện.",
+   "Xoá file chi tiết khi dọn job cũ chạy trong lúc giữ jobsMu, nên đĩa chậm làm chậm mọi cập nhật job."
+  ],
+  "if_broken": "UI hiện sai trạng thái, hoặc đối tượng bị kẹt vì một job ma.",
+  "ux": "Danh sách job, chi tiết job và dòng hoạt động trong admin UI; nút cho job hết hạn.",
+  "what": "Giữ tối đa 1.000 job và 4.000 hoạt động trong bộ nhớ. trackExecutionQueued, trackExecutionStart, handleJobProgressUpdate và trackExecutionCompletion chuyển trạng thái job theo báo cáo của worker; báo cáo từ một lần thử khác hoặc đã kết thúc bị bỏ. expireStaleJobs coi job là chết sau 24 giờ không tiến triển, hoặc 15 phút nếu worker của nó không còn; ExpireJob cho người vận hành làm việc đó bằng tay. Hết hạn thì gửi cancel tới worker, không gửi được thì giữ lại và gửi ở heartbeat kế tiếp. BuildJobDetail ghép bản ghi, file chi tiết, lịch sử và job liên quan. persistenceLoop ghi tracked_jobs.json và activities.json khi có thay đổi; tham số, nhãn và output của từng job nằm ở file riêng.",
+  "when": "Mỗi message tiến độ hay kết thúc của job, mỗi lượt của lane, và khi mở trang job trong UI.",
+  "why": "Hệ quả: job ở trạng thái đang chạy chặn đề xuất trùng cho cùng đối tượng, nên một job treo không được cho hết hạn là đối tượng đó không bao giờ được bảo trì nữa. Phần nặng tách khỏi tracked_jobs.json vì file đó được ghi lại toàn bộ sau mỗi thay đổi. Output của admin_script trong hoạt động bị rút còn tên lệnh, để phiên chỉ đọc không thấy tham số (#12973)."
+ },
+ "weed/admin/plugin/plugin_scheduler.go": {
+  "character": "Bộ lên lịch: mỗi lane một vòng lặp quyết định khi nào quét, lọc đề xuất, giao job cho worker nào và thử lại ra sao",
+  "gotchas": [
+   "initialDelay 5 giây chỉ áp cho lần quét đầu tiên của một job type kể từ khi admin khởi động.",
+   "Kiểm tra 'waiting backlog' không bao giờ chặn một lượt theo lịch: clearWaitingJobQueue vừa huỷ hết job đang chờ của loại đó ngay trước.",
+   "Lấy khoá cluster cho một job mà lỗi thì chỉ đếm là lỗi; bản ghi job vẫn ở trạng thái pending tới lượt quét sau.",
+   "estimated_runtime_seconds của job kéo dài timeout của một lần thử, tối đa 8 giờ, vượt execution_timeout_seconds đã cấu hình.",
+   "Lần thử lại luôn chạy trên cùng worker, trừ khi worker báo hết chỗ.",
+   "Test của phần này gọi WorkerDisconnectForTest hoặc runJobTypeIteration trực tiếp; không test nào chạy laneSchedulerLoop tới sau giờ quét khi đã hết worker."
+  ],
+  "if_broken": "Job không chạy, chạy trùng, hoặc admin tốn hết một nhân CPU.",
+  "issue": "bug",
+  "issue_note": "Ba lỗi, cả ba đã tái hiện tại 90c9e9f419. (1) Vòng lặp của lane quay không nghỉ khi còn giờ quét đã qua mà không ai dời nó: runLaneSchedulerIteration trả về sớm khi không worker nào quét được job type của lane, trước bước pruneSchedulerState, nên nextDetectionAt cũ còn lại và laneSchedulerLoop đặt thời gian ngủ bằng 0. Trên cụm thật với cấu hình mặc định (master, volume, filer, admin, một weed worker), dừng worker hơn 1 phút là admin dùng 115-120% một nhân CPU cho tới khi worker quay lại; mốc 1 phút là chu kỳ quét của mq_topic_table và s3tables_row_ingest, bật sẵn. Cũng quay như vậy khi cấu hình của một job type không đọc được, và lần này ghi khoảng 150.000 dòng log trong hơn 1 giây. (2) Bấm Run cho một job type đúng lúc lượt theo lịch của nó bắt đầu thì job đang chờ của lần bấm tay bị chạy hai lần: clearWaitingJobQueue đánh dấu chúng là canceled nhưng hàng đợi của lần bấm tay vẫn giữ và vẫn chạy chúng, còn lượt theo lịch thấy không trùng nên đề xuất lại. (3) Trong lane chạy song song, chú thích nói các job type không chặn nhau, nhưng lượt chỉ kết thúc khi job type chậm nhất xong (wg.Wait), nên một job iceberg_maintenance dài giữ luôn lần quét kế tiếp của s3tables_row_ingest và mq_topic_table: chu kỳ đặt 6 giây thành 20 giây khi job kia chạy 20 giây. Đọc mã nguồn các bản phát hành thì (1) có từ 4.15, (2) và (3) từ 4.18, và cả ba còn ở 4.59. Chưa thấy PR hay issue nào trên upstream về ba lỗi này.",
+  "ux": "Trạng thái scheduler trong admin UI: pha hiện tại, lần quét kế tiếp, lý do bỏ qua, lỗi quét gần nhất.",
+  "what": "laneSchedulerLoop lặp: chạy một lượt, rồi ngủ tới lần quét kế tiếp hoặc tối đa một nhịp của lane. Mỗi lượt cho job treo hết hạn, lấy các job type mà worker đang nối có thể quét, nạp chính sách từng loại và chạy những loại đến giờ. Lane default chạy tuần tự và giữ khoá cluster quanh từng detection và từng job (#10290); các lane khác chạy song song. runJobTypeIteration quét, thử lại một lần trên worker khác nếu detector mất, ghi lý do bỏ qua, loại đề xuất trùng với job đang chạy và trùng nhau, rồi gọi dispatchScheduledProposals. Hàm này mở số goroutine bằng độ song song của job type, lấy job từ hàng đợi theo worker, giữ chỗ trên worker, chạy với tối đa retry_limit lần thử lại. Hết job_type_max_runtime (mặc định 30 phút) thì không bắt đầu job mới nhưng để job đang chạy xong (#10728). Chính sách mặc định khi trống: quét mỗi 300 giây, timeout detection 45 giây, tối đa 1.000 đề xuất, song song 1.",
+  "when": "Liên tục trong admin server; các hàm giao job cũng phục vụ nút Run trong UI (DispatchProposals).",
+  "why": "Hệ quả: mọi việc bảo trì theo lịch của cluster đi qua vòng lặp này. Khoá được lấy theo từng job thay vì cả lượt vì trước #10290 một lượt dài giữ khoá shell tới 8 giờ và chặn người vận hành (issue #10285). Việc đếm slot tính cả job do lane khác giao và cả việc lạ trong heartbeat, và bỏ cuộc sớm khi slot bị giữ bởi thứ lane này không giải phóng được (#12384), sau đó quét lại sau 10 phút (#12825)."
+ },
+ "weed/admin/plugin/plugin_schema_prefetch.go": {
+  "character": "Hỏi descriptor của mọi job type ngay khi worker nối vào",
+  "gotchas": [
+   "Lỗi chỉ được ghi log ở mức chi tiết; không thử lại cho tới khi worker nối lại."
+  ],
+  "if_broken": "Job type mới không bao giờ được quét cho tới khi ai đó mở trang cấu hình của nó.",
+  "ux": "Form cấu hình của job type hiện ngay sau khi worker đầu tiên nối.",
+  "what": "prefetchDescriptorsFromHello duyệt các job type trong hello và gửi RequestConfigSchema cho chính worker đó, lần lượt từng loại, mỗi loại tối đa 20 giây. Câu trả lời đi qua handleConfigSchemaResponse, nơi descriptor được lưu và cấu hình đầu tiên được tạo.",
+  "when": "Một lần mỗi lần worker nối.",
+  "why": "Hệ quả: job type chỉ có lịch sau khi có descriptor, vì mặc định enabled và chu kỳ quét nằm trong đó. Hỏi trước nghĩa là job chạy theo mặc định mà người vận hành không phải mở trang cấu hình."
+ },
+ "weed/admin/plugin/preview.go": {
+  "character": "Nhờ worker đọc vài hàng đầu của một bảng để admin UI hiện",
+  "gotchas": [
+   "Bảng chưa được quét lần nào thì chưa có worker để hỏi, nên bảng mới tạo không xem trước được ngay.",
+   "Worker Go không xử lý yêu cầu này: worker.go trả 'unsupported request body'. Chỉ worker Rust trả lời."
+  ],
+  "if_broken": "Không xem trước được, mọi việc khác vẫn chạy.",
+  "ux": "Bảng xem trước dữ liệu trong admin UI.",
+  "what": "Chọn worker đã báo quan sát về bảng đó, gửi yêu cầu preview kèm ClusterContext, tối đa 200 hàng, rồi đợi câu trả lời theo request ID.",
+  "when": "Khi người dùng mở phần xem trước của bảng.",
+  "why": "Thiết kế: admin không biết đọc định dạng Lance; worker thì biết. Dùng worker đã quan sát bảng vì chắc chắn nó đọc được định dạng đó."
+ },
+ "weed/admin/plugin/registry.go": {
+  "character": "Danh sách worker đang nối, job type mỗi worker làm được, và cách chọn worker",
+  "gotchas": [
+   "Ngưỡng 2 phút cố định. Đặt weed worker -heartbeat dài hơn thì worker lúc có lúc mất dù stream vẫn sống.",
+   "Worker nối lại cùng ID giữ heartbeat của process cũ tới khi heartbeat mới tới, nên số slot trống lúc đó là số cũ. heartbeatAt tách riêng với LastSeenAt để chỗ đếm slot biết điều này (#12385).",
+   "Slot trong heartbeat là của cả worker, không theo job type; giới hạn theo job type được tính ở plugin_scheduler.go."
+  ],
+  "if_broken": "Job bị giao cho worker đã chết hoặc không được giao cho ai.",
+  "ux": "Danh sách worker trong admin UI.",
+  "what": "Lưu hello và heartbeat gần nhất của từng worker. Worker không có tin quá 2 phút bị coi là mất và bỏ khỏi mọi câu trả lời. PickDetector, PickExecutor và ListExecutors chọn worker theo khả năng, xếp theo số slot trống nhiều nhất, xoay vòng trong nhóm bằng nhau. ListExecutors nhận thêm danh sách máy ưu tiên: worker cùng máy với dữ liệu đứng trước, và xoay vòng chỉ trong nhóm đó. PickSchemaProvider ưu tiên worker có khả năng quét. Mọi kết quả trả ra là bản sao.",
+  "when": "Mỗi hello, heartbeat, lượt quét và lần giao job.",
+  "why": "Hệ quả: nếu mọi worker của một job type biến mất khỏi đây thì job type đó ngừng được quét mà không có lỗi nào. Xoay vòng để không dồn việc vào một worker có ID nhỏ nhất. DESIGN.md ghi quy tắc phụ là ID theo thứ tự chữ cái; code thêm xoay vòng và ưu tiên cùng máy (#11718)."
+ },
+ "weed/admin/plugin/scheduler_config.go": {
+  "character": "Một hằng số: nhịp ngủ mặc định 61 giây",
+  "gotchas": [
+   "Không cạnh nào vì graphify không vẽ tham chiếu tới hằng số; scheduler_lane.go và scheduler_status.go đều dùng nó."
+  ],
+  "if_broken": "Không đáng kể.",
+  "ux": "idle_sleep_seconds trong /api/plugin/scheduler-status.",
+  "what": "Khai báo defaultSchedulerIdleSleep = 61 giây, dùng cho lane không có trong bảng và cho API trạng thái gộp.",
+  "when": "Lúc tính nhịp ngủ của lane.",
+  "why": "Từ #8496 đây từng là cấu hình sửa được trong UI; Chris Lu bỏ nó ngày 9/3/2026 (1bd7a98a4a) để đơn giản hoá, và lane sau này có nhịp riêng."
+ },
+ "weed/admin/plugin/scheduler_extension.go": {
+  "character": "Điểm cắm để thay chính sách lên lịch mà không sửa vòng lặp; bản mã nguồn mở để trống",
+  "gotchas": [
+   "Chú thích của móc runLane nhắc rằng vòng lặp không ngủ khi còn giờ quét đã qua. Đúng tính chất này gây ra lỗi quay vòng ở plugin_scheduler.go.",
+   "Tìm trong repo không thấy bản hiện thực nào khác ngoài test."
+  ],
+  "if_broken": "Trả lời sai ở jobHoldsLock là job volume chạy không có khoá cluster.",
+  "ux": "Không có gì trong bản mã nguồn mở.",
+  "what": "Interface schedulerExtension có các móc runLane, admitJob, startJob, jobHoldsLock và registerServices. defaultSchedulerExtension trả lời 'không can thiệp' cho mọi móc: chạy lane như thường, nhận mọi job, bắt đầu ngay, và job giữ khoá.",
+  "when": "Mỗi lượt của lane và mỗi job sắp chạy.",
+  "why": "Thiết kế (#12833): một bản dựng khác có thể gán lại biến newSchedulerExtension để đổi thứ tự job hay bỏ khoá cho vài job mà không phải giữ bản vá trên plugin_scheduler.go."
+ },
+ "weed/admin/plugin/scheduler_lane.go": {
+  "character": "Chia job type thành bốn lane để việc của bảng và lifecycle không phải xếp hàng sau việc của volume",
+  "gotchas": [
+   "Thêm job type mới mà quên bảng này thì nó vào lane default và bị tuần tự hoá, không có cảnh báo.",
+   "Tách lane không tách slot: mọi lane dùng chung slot của worker.",
+   "Trong cùng một lane không cần khoá, các job type vẫn chờ nhau, xem cờ ở plugin_scheduler.go."
+  ],
+  "if_broken": "Một job bảng rơi vào lane default sẽ đợi sau balance và EC và giữ khoá shell.",
+  "ux": "Trạng thái scheduler theo lane trong admin UI.",
+  "what": "Bốn lane: default (vacuum, volume_balance, ec_balance, erasure_coding, volume_tier_move, admin_script), iceberg (iceberg_maintenance, mq_topic_table, s3tables_row_ingest), lifecycle (s3_lifecycle, filer_ttl, meta_log_purge, dir_usage) và lance (các job lance_*). Bảng ánh xạ viết cứng; loại không có trong bảng vào lane default. Chỉ lane default cần khoá cluster và chạy tuần tự. Nhịp ngủ là 61 giây, riêng lifecycle 5 phút.",
+  "when": "Mỗi lần cần biết một job type thuộc lane nào.",
+  "why": "Thiết kế (#8821): job volume dùng chung trạng thái cluster nên phải lần lượt và phải nhường weed shell; job bảng và lifecycle không đụng volume nên không cần khoá. Lane không có trong DESIGN.md, tài liệu viết trước khi có chúng."
+ },
+ "weed/admin/plugin/scheduler_status.go": {
+  "character": "Số liệu trạng thái của bộ lên lịch cho admin UI, kèm cách tính thời gian nghỉ",
+  "gotchas": [
+   "GetSchedulerStatus và GetLaneSchedulerStatus chép gần như nguyên khối dựng danh sách job type (khoảng 55 dòng). Thêm trường ở một hàm phải thêm ở hàm kia.",
+   "Thời gian nghỉ ở đây chỉ để hiển thị; việc bỏ qua thật do worker quyết định (interval.go), nên hai bên có thể lệch nhau khi đồng hồ lệch.",
+   "Mỗi lần hỏi đọc lại descriptor, cấu hình và lịch sử của mọi job type từ đĩa.",
+   "Lỗi quét gần nhất vẫn hiện cho tới lần quét thành công kế tiếp, và một lần quét được một phần ghi cả thành công lẫn lỗi (#14562)."
+  ],
+  "if_broken": "Job vẫn chạy nhưng người vận hành không biết vì sao nó chưa chạy.",
+  "ux": "/api/plugin/scheduler-status và thẻ trạng thái trong trang Plugins.",
+  "what": "Ghi lại lần quét thành công, lỗi hay bỏ qua gần nhất, lần chạy gần nhất và pha hiện tại của từng lane. GetSchedulerStatus gộp mọi lane, GetLaneSchedulerStatus cho một lane: lần quét kế tiếp, danh sách job đang chạy, lý do đang đợi (cooldown, detection_in_flight, next_detection_at). populateSchedulerCooldown đọc descriptor để biết trường cấu hình nào là thời gian nghỉ, rồi cộng với lần thành công gần nhất.",
+  "when": "Mỗi lần UI hỏi trạng thái, và mỗi bước của bộ lên lịch.",
+  "why": "Sinh ra từ câu hỏi 'sao job không chạy' (#12185): phần lớn trường hợp là đang nghỉ, nên UI phải nói rõ nghỉ tới khi nào."
+ },
+ "weed/admin/plugin/types.go": {
+  "character": "Các bản ghi JSON của job, lần chạy, hoạt động và trạng thái lịch",
+  "gotchas": [
+   "Thời gian là con trỏ (*time.Time) để phân biệt chưa có với bằng không; quên kiểm tra nil là panic."
+  ],
+  "if_broken": "Không đọc lại được trạng thái đã lưu.",
+  "ux": "Các trường này là dữ liệu mà trang job hiển thị.",
+  "what": "Khai báo JobRunRecord, JobTypeRunHistory, TrackedJob, JobActivity, JobDetail, SchedulerJobTypeState, giới hạn lịch sử (10 thành công, 10 lỗi) và lỗi ErrJobNotFound.",
+  "when": "Mọi nơi đọc hay ghi trạng thái job.",
+  "why": "Đây vừa là định dạng trên đĩa vừa là định dạng API của admin UI, nên đổi tên trường làm hỏng cả file cũ lẫn giao diện."
+ },
+ "weed/admin/plugin/worker_job_queues.go": {
+  "character": "Hàng đợi theo worker trong một lượt giao việc: job về worker cùng máy với dữ liệu, worker rảnh được lấy hộ khi hàng dài",
+  "gotchas": [
+   "Hàng dưới 5 job của một worker đang bận không được lấy hộ, dù worker khác rảnh. Đó là chủ ý.",
+   "Hàng đợi chỉ sống trong một lượt giao việc và chỉ nằm trong bộ nhớ admin.",
+   "homes được đọc không có khoá trong hasHome; an toàn vì chỉ được ghi lúc dựng hàng, trước khi các goroutine chạy.",
+   "Hàm chỉ có tác dụng khi job mang thông tin bản sao; job bảng và lifecycle luôn vào hàng chung."
+  ],
+  "if_broken": "Job đọc volume qua mạng, hoặc đợi một worker đã mất.",
+  "ux": "Cột worker của job đang chờ cho biết job xếp ở hàng nào.",
+  "what": "assignJobsToWorkerQueues xếp mỗi job vào hàng của worker ít việc nhất trong số worker cùng máy với bản sao; không worker nào cùng máy thì vào hàng chung. takeQueuedJob chọn job cho goroutine giao việc: trước hết hàng của worker còn chỗ và ít việc nhất; nếu không có thì một worker rảnh lấy hộ từ hàng dài ít nhất 5 job, hoặc từ hàng của worker đã mất quá 30 giây, rồi tới hàng chung. pushFront trả job lại đầu hàng khi worker hết chỗ.",
+  "when": "Trong dispatchScheduledProposals, cả theo lịch lẫn bấm tay.",
+  "why": "Thiết kế (#11718): job EC đọc cả volume, chạy ngay trên máy giữ volume thì không tốn mạng. Ngưỡng 5 giữ sự ưu tiên đó khi hàng ngắn và vẫn chia việc khi hàng dài."
+ },
  "weed/cluster/cluster.go": {
   "character": "Danh bạ của master về các tiến trình đang nối tới nó: filer, broker, S3 gateway và vector worker, chia theo filer group",
   "gotchas": [
@@ -111,6 +360,32 @@
   "what": "ListExistingPeerUpdates gọi ListClusterNodes và trả danh sách dưới dạng ClusterNodeUpdate; lỗi RPC được trả về chứ không biến thành danh sách rỗng. LookupClusterLeader gọi GetMasterConfiguration và trả leader raft mà master đó đang thấy, hoặc chuỗi rỗng khi đang bầu.",
   "when": "Filer khởi động tìm peer để chép metadata, filer kiểm tra mình đã vào danh bạ chưa, và MetaAggregator theo dõi các filer ngang hàng.",
   "why": "Chỉ leader mới có danh bạ thành viên, nên filer khởi động phải tìm leader trước rồi mới hỏi. #11700 đổi hàm này để trả lỗi: trước đó một lần gọi thất bại trông giống hệt một cluster không có peer nào, và một filer mới tin rằng mình là filer đầu tiên thì sẽ bắt đầu với store trống thay vì chép metadata từ peer. #9775: caller hết giờ chờ không được đóng kết nối master dùng chung."
+ },
+ "weed/command/worker.go": {
+  "character": "Lệnh weed worker: cờ dòng lệnh và phần trợ giúp",
+  "gotchas": [
+   "-address mặc định rỗng, worker báo hostname của máy. Job EC được ưu tiên giao cho worker cùng máy với volume bằng cách so tên máy này với địa chỉ volume server, nên cluster dùng IP cần đặt -address mới có ưu tiên đó.",
+   "-heartbeat lớn hơn 2 phút làm admin coi worker là mất giữa hai nhịp (registry.go).",
+   "Không đặt -workingDir và -id thì mỗi lần khởi động worker có ID mới."
+  ],
+  "if_broken": "Không chạy được worker riêng; admin vẫn lên nhưng không job nào chạy.",
+  "ux": "weed worker -admin=<host:port>; không có cờ nào bắt buộc ngoài địa chỉ admin.",
+  "what": "Khai báo cờ (-admin, -id, -jobType, -workingDir, -heartbeat, -reconnect, -maxDetect, -maxExecute, -address, -metricsPort, -metricsIp, -debug) và chuyển chúng cho runPluginWorkerWithOptions. -admin mặc định là localhost:12535.",
+  "when": "Khi người vận hành chạy weed worker.",
+  "why": "Từ bản 4.15 (#8369) weed worker chỉ chạy hệ thống plugin. Hệ thống bảo trì cũ (weed/admin/maintenance và weed/worker) vẫn còn trong mã nguồn nhưng chỉ worker cũ bên trong weed mini dùng; nó không có trong graph này."
+ },
+ "weed/command/worker_runtime.go": {
+  "character": "Dựng và chạy worker: đọc cấu hình bảo mật, tìm cổng gRPC của admin, dựng handler, mở metrics và chờ tín hiệu dừng",
+  "gotchas": [
+   "Địa chỉ gRPC chỉ được hỏi một lần lúc khởi động. Admin chưa lên lúc đó và dùng cổng gRPC riêng thì worker giữ địa chỉ sai tới khi khởi động lại; ghi rõ dạng host:httpPort.grpcPort để tránh.",
+   "Hỏi https bằng http.Client mặc định, nên chứng chỉ tự ký bị từ chối và rơi về quy tắc cộng 10000.",
+   "SIGTERM huỷ context, tức huỷ mọi job đang chạy; không có chế độ đợi job xong."
+  ],
+  "if_broken": "Worker lên mà không bao giờ nối được admin, /ready trả 503.",
+  "ux": "'Resolved admin worker gRPC endpoint: … -> …', 'Starting plugin worker (admin=…)', và các đầu /health, /ready.",
+  "what": "runPluginWorkerWithOptions nạp security.toml, đặt giá trị mặc định cho tuỳ chọn, và đổi địa chỉ HTTP của admin thành địa chỉ có cổng gRPC bằng cách hỏi /api/plugin/status (thử http rồi https, 2 giây mỗi lần); không hỏi được thì dùng quy tắc cổng HTTP cộng 10000. ID của worker lấy từ -id hoặc từ file worker.id trong -workingDir. Sau đó dựng handler theo -jobType, tạo Worker và gọi Run. Dừng xong thì đợi tối đa 10 giây để các chunk của upload lỗi được xoá (#14114). Cổng metrics phục vụ /health (luôn 200), /ready (200 khi đang nối với admin) và /metrics.",
+  "when": "Một lần mỗi process weed worker.",
+  "why": "Hệ quả: đây là nơi quyết định worker có tới được admin không. Hỏi cổng gRPC qua HTTP để người vận hành chỉ cần đưa một địa chỉ dù admin dùng -port.grpc riêng. TLS của kết nối lấy từ mục grpc.worker trong security.toml."
  },
  "weed/credential/config_loader.go": {
   "character": "Chọn kho credential lúc khởi động: theo tham số, theo credential.toml, hoặc mặc định filer_etc",
@@ -1675,6 +1950,161 @@
   "what": "RecursiveListingNeverError dựng status codes.Unimplemented kèm ErrorInfo reason RECURSIVE_LISTING_NEVER (domain seaweedfs); nếu gắn detail thất bại thì trả Unimplemented trần. IsRecursiveListingNever nhận ra nó qua util.ServerStatus: đúng mã Unimplemented và có ErrorInfo mang đúng reason đó. Thêm ở #14075.",
   "when": "ListEntriesRecursive của filer trả RecursiveListingNeverError khi store trả filer.ErrStoreCannotListRecursively (filer_grpc_server_list_recursive.go); listRecursiveFromStore của gateway gọi IsRecursiveListingNever trên lỗi của lần list (s3api_object_handlers_list_recursive.go).",
   "why": "Hệ quả: gateway phải phân biệt 'store của filer này không bao giờ list đệ quy được' (đúng cho mọi bucket, suốt đời process filer) với 'từ chối cho một cây con' (remote mount, range trải qua các bảng bucket), vì chỉ trường hợp đầu cho phép nhớ câu trả lời cho mọi bucket. Thiết kế (#14075): giữ nguyên mã Unimplemented và thêm reason, nên gateway cũ bỏ qua reason và filer cũ trả Unimplemented trần như trước; cả hai rơi về việc thử lại theo từng bucket."
+ },
+ "weed/pb/plugin.proto": {
+  "character": "Hợp đồng gRPC giữa admin server và worker: một stream hai chiều duy nhất, WorkerStream, mang mọi message của việc điều phối",
+  "gotchas": [
+   "Vài phần của protocol có khai báo nhưng code Go chưa dùng: admin không bao giờ gửi AdminShutdown, không đặt CancelRequest.force, worker luôn gửi QueuedJobsByType rỗng, và not_before chỉ được chép sang ScheduledAt chứ không hoãn job. Priority được chép vào job và hiện lên UI nhưng bộ lên lịch không sắp thứ tự theo nó.",
+   "AdminHello mang heartbeat 30 giây và reconnect 5 giây, nhưng worker Go bỏ qua message này và dùng cờ của chính nó (15 giây và 5 giây).",
+   "detection_interval_seconds, nếu khác 0, thay cho detection_interval_minutes. execution_timeout_seconds tính cho một lần thử, còn job_type_max_runtime_seconds tính cho cả lượt chạy của job type.",
+   "Bản AST chỉ thấy tham chiếu kiểu tới node này. Lời gọi thật giữa worker và admin đi qua mạng nên không có cạnh nào giữa plugin/worker/worker.go và admin/plugin/plugin.go."
+  ],
+  "if_broken": "Worker và admin không hiểu nhau: không detection, không job, không form cấu hình.",
+  "ux": "Người vận hành không thấy trực tiếp. Tên trường của AdminRuntimeConfig hiện trong màn hình cấu hình job type và trong config.json.",
+  "what": "Service PluginControlService có đúng một RPC, WorkerStream, do worker mở tới admin. Chiều worker gửi: WorkerHello (id, địa chỉ, job type kèm khả năng detect/execute và số slot), WorkerHeartbeat (slot đang dùng, việc đang chạy), WorkerAcknowledge, ConfigSchemaResponse, DetectionProposals, DetectionComplete, JobProgressUpdate, JobCompleted, WorkerObservations và kết quả preview. Chiều admin gửi: AdminHello, RequestConfigSchema, RunDetectionRequest, ExecuteJobRequest, CancelRequest, AdminShutdown và yêu cầu preview. JobTypeDescriptor mô tả job type bằng dữ liệu: form cấu hình, giá trị mặc định, lịch chạy mặc định. ClusterContext cho worker biết địa chỉ cluster: filer_addresses là dạng pb.ServerAddress (host:httpPort.grpcPort), các danh sách còn lại là địa chỉ gRPC; ngoài ra có s3_grpc_addresses và lance_namespace_urls. Node này đứng thay cho hai file Go được sinh ra trong plugin_pb.",
+  "when": "Mọi lúc có worker nối với admin.",
+  "why": "Hệ quả: đây là điểm nối duy nhất giữa hai nửa, và cả worker Rust weed-worker (job Lance) cũng nói protocol này, nên đổi nghĩa một trường là đổi cho hai ngôn ngữ. Thiết kế (DESIGN.md): worker chủ động kết nối nên admin không cần tới được worker, và form cấu hình đi theo descriptor nên thêm job type không phải sửa UI. DetectionComplete cho phép success = true kèm error_message, nghĩa là quét được một phần; #14562 dùng đường này để một table hỏng không chặn các table khác."
+ },
+ "weed/plugin/worker/activity.go": {
+  "character": "Hai hàm dựng ActivityEvent cho handler",
+  "gotchas": [
+   "Stage là chuỗi tự do. Phía admin có chỗ so sánh theo giá trị (ví dụ skipped_by_interval), nên đổi tên stage là đổi hành vi hiển thị."
+  ],
+  "if_broken": "UI mất lời giải thích, job vẫn chạy.",
+  "ux": "Các dòng trong mục hoạt động của job type và của từng job.",
+  "what": "BuildExecutorActivity và BuildDetectorActivity điền nguồn (executor hay detector), stage, message và thời điểm; bản của detector nhận thêm map chi tiết.",
+  "when": "Trong Detect và Execute của mọi handler.",
+  "why": "Activity là thứ admin UI hiện để giải thích một lần quét đã bỏ qua cái gì và vì sao, nên mọi handler dùng chung một hình dạng."
+ },
+ "weed/plugin/worker/admin_script_handler.go": {
+  "character": "Job type admin_script: chạy các lệnh weed shell theo lịch, thay cho việc admin tự gõ",
+  "gotchas": [
+   "Khi chạy theo lịch hay bằng nút Run, script chỉ được khoá cluster của lane default bảo vệ: job volume khác không chạy cùng lúc, nhưng job của lane iceberg, lifecycle và lance vẫn chạy song song. Chỉ đường thi hành một job lẻ qua API mới chặn thêm mọi detection (acquireDetectionExecutionGate trong plugin.go).",
+   "Lệnh shell dùng filer đầu tiên trong ClusterContext và filer group rỗng. Cluster nhiều filer có store riêng chỉ được dọn trên filer đó.",
+   "command.Do không nhận context, nên hết timeout hay bị huỷ thì lệnh đang chạy vẫn chạy tới hết; vòng lặp chỉ dừng trước lệnh kế tiếp.",
+   "Dedupe key là hash của script: đổi script khi job cũ còn chạy thì hai job không bị coi là trùng."
+  ],
+  "if_broken": "Các việc dọn dẹp mặc định (volume rỗng, thiếu bản sao, multipart upload bỏ dở) ngừng chạy.",
+  "ux": "Form 'Admin Script Configuration'; kết quả job có số lệnh, số lỗi và output đã cắt.",
+  "what": "Descriptor khai báo ô script và khoảng nghỉ (mặc định 17 phút), lịch bật sẵn, một job mỗi lần, không retry, tối đa 1.800 giây. Script mặc định là 'volume.deleteEmpty -quietFor=24h -apply', 'volume.fix.replication -apply' và 's3.clean.uploads -timeAgo=24h'. Detect luôn đề xuất đúng một job nếu script có lệnh và đã hết thời gian nghỉ. Execute tách dòng, bỏ chú thích, tách theo dấu chấm phẩy ngoài dấu nháy (#14485), bỏ lệnh lock và unlock, dựng một CommandEnv của shell rồi chạy từng lệnh. Lệnh lỗi hay không tồn tại được ghi lại và script vẫn chạy tiếp; job chỉ thành công khi không lệnh nào lỗi. Output giữ 16 KB đầu. NewShellCommandEnv được dùng chung với volume_tier_move.",
+  "when": "Mặc định mỗi 17 phút, trong lane default.",
+  "why": "Hệ quả: đây là job chạy lệnh tuỳ ý với quyền của worker, nên ai sửa được cấu hình job type là sửa được cluster. Thiết kế: shell chạy với ForceNoLock vì admin server đã giữ khoá cluster cho job; worker tự khoá lần nữa thì sẽ tự chặn mình. ec.balance bị bỏ khỏi script mặc định vì đã có job type riêng (#9848)."
+ },
+ "weed/plugin/worker/config.go": {
+  "character": "Bộ đọc giá trị cấu hình: biến ConfigValue của protobuf thành kiểu Go, thiếu hay sai kiểu thì dùng giá trị mặc định",
+  "gotchas": [
+   "ReadBoolConfig là ngoại lệ: nó không đổi kiểu, giá trị 'true' dạng chuỗi bị bỏ qua và dùng mặc định.",
+   "ReadIntConfig trả mặc định khi giá trị vượt int32, kể cả trên máy 64 bit.",
+   "Double bị cắt phần lẻ khi đọc bằng ReadInt64Config."
+  ],
+  "if_broken": "Job chạy với ngưỡng mặc định thay vì ngưỡng đã đặt.",
+  "ux": "Không có gì trực tiếp.",
+  "what": "ReadStringConfig, ReadDoubleConfig, ReadInt64Config, ReadInt32Config, ReadUint32Config, ReadIntConfig, ReadBoolConfig, ReadBytesConfig và ReadStringListConfig đọc một trường trong map cấu hình. Phần lớn tự đổi kiểu: số từ chuỗi, chuỗi từ số, danh sách từ chuỗi phân cách bằng dấu phẩy. MapTaskPriority đổi mức ưu tiên của task sang enum của protocol.",
+  "when": "Mỗi lần Detect và Execute của một handler.",
+  "why": "Hệ quả: các hàm này không bao giờ báo lỗi, nên một giá trị gõ sai lặng lẽ thành giá trị mặc định; handler nào cần chặt chẽ phải tự kiểm tra (iceberg có ParseConfig). Admin cũng dùng chúng để đọc tham số job (host_affinity.go, plugin_monitor.go), nên hai phía hiểu một giá trị như nhau."
+ },
+ "weed/plugin/worker/filer_store.go": {
+  "character": "Cách một job nói chuyện với filer: client mang token admin, danh sách filer từ ClusterContext, và việc chọn mỗi store một filer",
+  "gotchas": [
+   "Một filer không tới được chỉ để lại một activity; lần quét vẫn báo thành công, nên dữ liệu chỉ filer đó có sẽ không được xử lý mà không có lỗi.",
+   "ClusterFilerAddresses giữ dạng host:httpPort.grpcPort. Truyền nguyên chuỗi này vào chỗ cần địa chỉ gRPC là lỗi mà #9600 đã sửa cho job Iceberg."
+  ],
+  "if_broken": "Job chạy hai lần trên cùng dữ liệu, hoặc im lặng bỏ qua một filer.",
+  "ux": "Activity 'filer_unreachable' cho biết filer nào bị bỏ qua.",
+  "what": "AdminFilerClient hiện thực giao diện filer client cho một địa chỉ, gắn security.FilerAdminToken vào mỗi call. ClusterFilerAddresses trả các địa chỉ filer khác rỗng. OneFilerPerStore hỏi GetFilerConfiguration của từng filer và chỉ giữ filer đầu tiên của mỗi chữ ký store; filer không tới được thì gửi activity 'filer_unreachable' và bỏ qua.",
+  "when": "Đầu Detect của các job quét filer. filer_ttl, meta_log_purge và dir_usage gọi cả ClusterFilerAddresses lẫn OneFilerPerStore; mq_topic_table và s3tables_row_ingest chỉ lấy danh sách địa chỉ và nối filer đầu tiên trả lời.",
+  "why": "Hệ quả: các filer dùng chung một store (ví dụ cùng một MySQL) có chung hàng, quét cả hai là làm một việc hai lần; còn filer có store riêng (leveldb) giữ những hàng không filer nào khác thấy, bỏ sót nó là bỏ sót dữ liệu. filer.conf được đọc qua client này để đúng cả khi nội dung nằm trong chunk."
+ },
+ "weed/plugin/worker/handler_registry.go": {
+  "character": "Sổ đăng ký job type của worker: mỗi handler tự ghi tên trong init(), và -jobType chọn handler theo nhóm hoặc theo tên",
+  "gotchas": [
+   "Alias 'iceberg' chỉ chọn iceberg_maintenance. Ví dụ '-jobType=default,iceberg' trong phần trợ giúp của lệnh bỏ sót mq_topic_table và s3tables_row_ingest; bật row ingestion mà chạy worker như vậy thì hàng của PutRows không được commit. Dùng all hoặc heavy.",
+   "Handler đăng ký bằng init() nên AST không có cạnh từ registry tới từng handler, chỉ có chiều ngược lại.",
+   "RegisterHandler không kiểm tra trùng tên; NewWorker mới phát hiện."
+  ],
+  "if_broken": "Worker không lên được hoặc lên với thiếu job type.",
+  "ux": "Cờ -jobType của weed worker; tên sai trả 'unknown job type'.",
+  "what": "RegisterHandler thêm một HandlerFactory (tên job type, nhóm, alias, hàm Build) vào danh sách toàn cục. ResolveHandlerFactories nhận chuỗi phân cách bằng dấu phẩy, mỗi phần là một nhóm (all, default, heavy) hoặc tên hay alias của một job type, và trả danh sách không trùng theo đúng thứ tự. HandlerBuildOptions mang tuỳ chọn từ dòng lệnh tới hàm Build: dial option, MaxExecute, WorkingDir và WorkerAddress.",
+  "when": "init() của các package handler lúc process khởi động; ResolveHandlerFactories một lần khi weed worker dựng handler.",
+  "why": "Thiết kế: nhóm chia theo mức tốn tài nguyên để người vận hành tách worker mà không phải liệt kê job type. Nhóm heavy gồm erasure_coding, iceberg_maintenance, mq_topic_table và s3tables_row_ingest; mọi job type khác thuộc default. Hệ quả: một job type không worker nào nhận thì admin không bao giờ quét nó, và không có cảnh báo."
+ },
+ "weed/plugin/worker/handlers/handlers.go": {
+  "character": "Danh sách import để mọi handler có mặt trong binary",
+  "gotchas": [
+   "Các job Lance (lance_compact, lance_vector_index và các job khác) không có trong danh sách: chúng nằm ở worker Rust weed-worker và nói cùng plugin.proto."
+  ],
+  "if_broken": "-jobType=<tên> trả 'unknown job type'.",
+  "ux": "Không có gì trực tiếp.",
+  "what": "Chỉ gồm mười blank import (balance, dir_usage, ec_balance, erasure_coding, filer_ttl, iceberg, meta_log_purge, s3_lifecycle, tier_move, vacuum) để init() của chúng chạy và ghi vào registry. admin_script không có ở đây vì nó nằm ngay trong package pluginworker, và package iceberg đăng ký cả ba job type của nó.",
+  "when": "Lúc process khởi động, qua command/worker_runtime.go và weed mini.",
+  "why": "Hệ quả: viết handler mới mà quên thêm một dòng ở đây thì job type không tồn tại, dù code biên dịch và test riêng của nó vẫn qua. Tách thành package riêng để tránh vòng import: các handler import pluginworker."
+ },
+ "weed/plugin/worker/interval.go": {
+  "character": "Thời gian nghỉ giữa hai lần chạy thành công của một job type, do worker áp",
+  "gotchas": [
+   "Mốc là lần chạy thành công gần nhất, lấy từ lịch sử admin giữ. Job luôn thất bại thì không có thời gian nghỉ, và được đề xuất lại ở mỗi lần quét.",
+   "So sánh dùng đồng hồ của worker với thời điểm do admin ghi, nên lệch giờ giữa hai máy làm dài hay ngắn khoảng nghỉ."
+  ],
+  "if_broken": "Job chạy dày hơn cấu hình, hoặc không bao giờ chạy lại.",
+  "ux": "'Cooldown after last completed job (17m0s)' trong trạng thái job type (#12185).",
+  "what": "ShouldSkipDetectionByInterval so last_successful_run trong yêu cầu detection với khoảng nghỉ tối thiểu. SkipDetectionByInterval dùng nó: nếu chưa tới giờ thì gửi một activity, một danh sách đề xuất rỗng và DetectionComplete thành công kèm skipped_reason và eligible_after.",
+  "when": "Đầu Detect của handler có khoảng nghỉ. Ở commit này chỉ admin_script gọi; không handler Go nào khác dùng hai hàm này.",
+  "why": "Thiết kế (#13961): eligible_after cho admin biết khi nào hết nghỉ, để bringDetectionForward kéo lần quét kế tiếp về đúng lúc đó thay vì chờ hết một chu kỳ nữa. Khoảng nghỉ nằm ở worker vì chỉ handler biết trường cấu hình nào mang nó."
+ },
+ "weed/plugin/worker/volume_lookup.go": {
+  "character": "Hỏi lại master ngay trước khi thi hành: volume này đang nằm ở đâu",
+  "gotchas": [
+   "Không cạnh vào nào vì các job gọi nó nằm ngoài graph.",
+   "Master trả lời 'không biết volume' được coi là câu trả lời cuối; không hỏi master khác. Một master vừa lên làm leader chưa nhận đủ heartbeat có thể trả thiếu.",
+   "Việc nhận ra 'không có EC volume' dựa vào nội dung chuỗi lỗi của master."
+  ],
+  "if_broken": "Job volume thất bại, hoặc với EC là để lại bản gốc hay shard cũ.",
+  "ux": "Không có gì trực tiếp.",
+  "what": "Ba hàm hỏi thẳng master, không qua cache. LookupVolumeLocations trả nơi giữ volume, rỗng nếu master không biết. LookupEcVolumeLocations trả các server giữ EC shard và coi 'ec volume … not found' là rỗng. LookupRegularVolumeLocations chỉ trả nơi giữ bản thường, bằng cách đọc danh sách volume.",
+  "when": "Trong Execute của volume_balance và erasure_coding.",
+  "why": "Hệ quả: đề xuất có thể đã cũ khi tới lượt chạy, và làm theo đề xuất cũ là xoá hay ghi đè nhầm chỗ. LookupRegularVolumeLocations có riêng vì khi không còn bản thường, LookupVolume của master trả các server giữ shard; job EC dùng nó để không xoá thiếu bản gốc (#13739), và LookupEcVolumeLocations để dọn shard cũ trên mọi server master biết (#12876)."
+ },
+ "weed/plugin/worker/volume_metrics.go": {
+  "character": "Lấy danh sách volume từ master và đổi thành số liệu để các job volume quyết định",
+  "gotchas": [
+   "Các hàm trong file này được gọi từ các job type ngoài graph, nên node chỉ có một cạnh vào.",
+   "Mỗi địa chỉ được dial cả hai dạng, tối đa 5 giây mỗi lần. Với địa chỉ đã là cổng gRPC, dạng thứ hai là một cổng không tồn tại; firewall nuốt gói thì mất thêm 5 giây khi dạng đúng lỗi.",
+   "Chú thích của FetchVolumeList nằm nhầm trên FetchDefaultReplicaPlacement.",
+   "ActiveTopology được dựng mới cho mỗi lần quét, nên nó không biết các job đang chạy; việc tránh trùng nằm ở dedupe key phía admin."
+  ],
+  "if_broken": "Không job volume nào được đề xuất: 'failed to load topology from all provided masters'.",
+  "ux": "Không có gì trực tiếp; độ đầy và tỉ lệ rác hiện trong lý do đề xuất.",
+  "what": "CollectVolumeMetricsFromMasters thử lần lượt từng master tới khi có danh sách dùng được, rồi trả ba thứ: số liệu từng volume (kích thước, tỉ lệ rác, độ đầy, tuổi), ActiveTopology cho bộ hoạch định và bản đồ bản sao. FetchDefaultReplicaPlacement đọc replication mặc định của master, lỗi thì trả rỗng. MasterAddressCandidates trả hai dạng địa chỉ cho một master: như đã cho, và cộng 10000 cho cổng gRPC.",
+  "when": "Mỗi lần Detect của các job volume.",
+  "why": "Hệ quả: vacuum, volume_balance, erasure_coding và ec_balance đều quyết định trên ảnh chụp này, nên sai ở đây là chuyển hay mã hoá nhầm volume. Bản đồ bản sao được dựng trước khi lọc collection vì bản sao có thể nằm trên node bị lọc. Lỗi cấu hình (regex sai) trả ngay thay vì thử master khác, vì master nào cũng sẽ lỗi như vậy."
+ },
+ "weed/plugin/worker/volume_state.go": {
+  "character": "Hai bộ lọc số liệu volume: theo trạng thái đầy và theo vị trí",
+  "gotchas": [
+   "Ngưỡng 1,01 so với giới hạn kích thước volume, không đọc cờ read-only. Volume bị đánh dấu read-only khi chưa đầy vẫn được coi là ACTIVE.",
+   "Không cạnh vào nào vì hai job gọi nó nằm ngoài graph."
+  ],
+  "if_broken": "Job xử lý cả những volume người vận hành muốn loại ra.",
+  "ux": "Các ô Volume State, Data Center, Rack và Node trong form của hai job type.",
+  "what": "FilterMetricsByVolumeState giữ volume ACTIVE (độ đầy dưới 1,01) hoặc FULL (từ 1,01 trở lên); giá trị khác trả nguyên danh sách. FilterMetricsByLocation lọc theo wildcard của data center, rack và node; ô trống khớp mọi thứ.",
+  "when": "Trong Detect của vacuum và volume_balance.",
+  "why": "Cho phép người vận hành giới hạn vacuum và balance vào một phần cluster mà không phải viết script."
+ },
+ "weed/plugin/worker/worker.go": {
+  "character": "Runtime của worker: giữ stream tới admin, nhận yêu cầu detection và execution, chạy handler của job type trong giới hạn slot rồi gửi kết quả về",
+  "gotchas": [
+   "Không có recover quanh handler.Detect và handler.Execute: một panic trong handler làm chết cả process worker cùng mọi job khác của nó. Job Iceberg tự bọc recoverRead (#12188); handler khác phải tự lo.",
+   "Kết quả gửi sau khi stream đứt bị bỏ ('stream closed'), không gửi lại sau khi nối lại. Job có thể đã xong thật mà admin ghi là thất bại.",
+   "Capability của handler khai báo số slot riêng (ví dụ admin_script 1/1), nhưng buildHello ghi đè bằng slot chung của worker (-maxDetect, -maxExecute). Giới hạn theo job type nằm ở phía admin, trong cấu hình của job type.",
+   "-maxDetect mặc định là 1 và dùng chung cho mọi job type: một detection lâu làm các detection khác của worker đó đợi, và thời gian đợi tính vào timeout detection của admin.",
+   "Hàm cancel của một execution được đăng ký trong goroutine, sau khi đã gửi ack. CancelRequest tới đúng lúc đó nhận 'cancel target not found'; admin gửi lại ở heartbeat sau.",
+   "AdminShutdown chỉ được ack, worker không dừng."
+  ],
+  "if_broken": "Worker không nhận được việc, hoặc nhận mà admin không biết kết quả, nên job nằm ở trạng thái running tới khi hết hạn.",
+  "ux": "Log 'Plugin worker … stream ended' khi mất kết nối; danh sách worker và slot trong admin UI đến từ hello và heartbeat của file này.",
+  "what": "Khai báo interface JobHandler (Capability, Descriptor, Detect, Execute) và hai sender mà handler dùng để trả kết quả. NewWorker gom handler theo job type (không phân biệt hoa thường, trùng thì lỗi) và tạo hai semaphore: slot detection và slot execution. Run gọi runOnce trong vòng lặp, đứt thì đợi ReconnectDelay (5 giây) rồi nối lại. runOnce dial admin, mở WorkerStream kèm token admin nếu có khoá ký, gửi hello, rồi mở hai goroutine: một gửi hàng đợi 256 message, một gửi heartbeat mỗi 15 giây. Yêu cầu detection vượt slot thì xếp hàng trong worker; yêu cầu execution vượt slot thì bị trả lỗi ngay với 'executor is at capacity'. Việc đang chạy được ghi vào runningWork để heartbeat liệt kê, và hàm cancel được giữ theo request ID và job ID để CancelRequest tìm thấy.",
+  "when": "Suốt đời process weed worker, và trong weed mini.",
+  "why": "Hệ quả: context của mọi job sinh từ connCtx của kết nối, nên stream đứt là mọi job đang chạy bị huỷ, không job nào sống qua một lần admin khởi động lại; phía admin dựa vào đúng điều này để kết luận job đã mất (orphaned_execution.go). Token admin chỉ gắn vào context của stream (#12391): nó được ký một lần cho cả kết nối, nếu để job mang theo thì mọi RPC của job sẽ chuyển tiếp một token có thể đã hết hạn. Execution bị từ chối thay vì xếp hàng vì admin mới là nơi giữ hàng đợi và chọn worker."
  },
  "weed/s3api/auth_credentials.go": {
   "character": "IdentityAccessManagement: kho identity theo từng gateway, được bảo vệ bằng RWMutex (một singleton cho mỗi S3ApiServer), cùng middleware Auth bọc mọi route S3; các kiểu giá trị Identity/Account/Credential",
@@ -5113,13 +5543,14 @@
  "weed/worker/tasks/iceberg/handler.go": {
   "character": "Điểm vào của job type iceberg_maintenance: đăng ký với framework plugin worker trong init(), khai báo các form cấu hình và lịch chạy mặc định, và hai method Detect/Execute mà framework gọi qua interface JobHandler",
   "gotchas": [
-   "AST không có cạnh vào Detect hay Execute: framework gọi chúng qua interface JobHandler sau khi init() đăng ký. Hai cạnh vào của file này đến từ topic_table_handler.go, file bọc một Handler (NewHandler, connectToFiler, dialFiler).",
+   "AST không có cạnh vào Detect hay Execute: runtime của worker (plugin/worker/worker.go) gọi chúng qua interface JobHandler sau khi init() đăng ký vào handler_registry.go. Hai cạnh vào của file này đến từ topic_table_handler.go, file bọc một Handler (NewHandler, connectToFiler, dialFiler).",
    "Execute chỉ dial filer ghi trong proposal và không thử filer khác. Filer đó chết giữa detection và execution thì job thất bại (mặc định retry 1 lần sau 60 giây).",
    "ctx bị huỷ giữa job (ví dụ hết ExecutionTimeoutSeconds, mặc định 1 giờ) thì vòng lặp trả ctx.Err() ở đầu thao tác kế tiếp mà không gọi recordJobStatus. Nếu đó là thao tác cuối, recordJobStatus chạy với ctx đã huỷ. Vì vậy trạng thái job của lần chạy đó thường không được ghi.",
    "ErrorMessage chỉ mang lỗi của thao tác lỗi sau cùng; lỗi của các thao tác trước chỉ có trong Summary.",
    "Bật resource group thì mỗi lần detection quét toàn bộ table (scanLimit 0) thay vì dừng ở MaxResults.",
    "Placeholder của Where Filter (region = 'us' AND dt IN ('2026-03-15')) từ #14274 đúng cả với partition kiểu ngày; trước đó literal ISO không khớp gì trên các partition đó.",
-   "WorkerDefaultValues (cấu hình ban đầu admin lưu cho job type) và DefaultValues của form worker là hai map chép tay; WorkerDefaultValues thiếu min_manifests_to_rewrite. ParseConfig vẫn rơi về 5 nên hành vi không đổi, nhưng thêm setting mới phải sửa cả hai map."
+   "WorkerDefaultValues (cấu hình ban đầu admin lưu cho job type) và DefaultValues của form worker là hai map chép tay; WorkerDefaultValues thiếu min_manifests_to_rewrite. ParseConfig vẫn rơi về 5 nên hành vi không đổi, nhưng thêm setting mới phải sửa cả hai map.",
+   "Job này chung lane iceberg với mq_topic_table và s3tables_row_ingest, và bộ lên lịch chỉ bắt đầu lượt mới khi mọi loại trong lane xong. Một lượt bảo trì dài vì vậy hoãn cả hai job kia, xem cờ ở admin/plugin/plugin_scheduler.go."
   ],
   "if_broken": "Không table nào được bảo trì (detection lỗi hoặc rỗng), job thất bại ngay khi nhận, hoặc một file Parquet hỏng làm chết worker thay vì chỉ làm hỏng một thao tác.",
   "ux": "Trong admin UI: form cấu hình 'Iceberg Maintenance', tiến độ job theo thao tác và theo bin compaction, bản tóm tắt dạng 'compact: …; expire_snapshots: …' và các metric.",
@@ -5216,7 +5647,9 @@
    "Thay đổi bên ngoài chỉ chờ 10 s, còn detection chạy mỗi phút và batch mặc định chỉ đến hạn sau một phút; một UpdateTable hay RenameTable ngay sau PutRows vì vậy thường trả 409 cho tới khi một job đã commit hàng đó.",
    "Detection đọc channel entry của mọi table đã bật ingestion mỗi phút; không có chỉ mục nào.",
    "Execute chỉ nối filer ghi trong proposal; filer đó không trả lời thì job lỗi, dù cluster có filer khác.",
-   "Hàng hiện ra trong table sau tối đa due_age_seconds cộng khoảng cách giữa hai lần detection, nên muốn commit trong vòng một phút phải giảm cả hai; giá trị ngắn tạo nhiều file nhỏ và snapshot hơn."
+   "Hàng hiện ra trong table sau tối đa due_age_seconds cộng khoảng cách giữa hai lần detection, nên muốn commit trong vòng một phút phải giảm cả hai; giá trị ngắn tạo nhiều file nhỏ và snapshot hơn.",
+   "Chung lane với iceberg_maintenance và mq_topic_table: lần detection kế tiếp đợi tới khi lượt của mọi loại trong lane xong, nên có thể trễ hơn một phút nhiều khi một job khác chạy lâu (xem cờ ở admin/plugin/plugin_scheduler.go).",
+   "Thuộc nhóm heavy: worker chạy với -jobType=default hoặc default,iceberg không nhận job này (alias iceberg chỉ là iceberg_maintenance), và không cảnh báo nào nói rằng hàng của PutRows đang không được commit."
   ],
   "if_broken": "Hàng không bao giờ được commit, PutRows bị throttle mãi, mọi thay đổi table đang nhận hàng trả 409, hoặc channel của table đã xoá không bao giờ được dọn.",
   "ux": "Job \"S3 Tables Row Ingest\" trên admin UI, với tóm tắt \"committed N rows in M files, watermark S\". Từ #13705, form cấu hình worker có ô \"Due Age (seconds)\".",
@@ -5369,7 +5802,8 @@
    "Detection đọc topic.conf của mọi topic, metadata của mọi table được khai và danh sách file của mọi partition, mỗi phút theo mặc định.",
    "Topic có table đã bị thay hay đã rời (checkTopicTableOwner trả errTopicTableDetached) được detection báo là scan_error mỗi lần, và làm detection báo không thành công khi không topic nào khác đến hạn (#14562); chỉ execution coi đó là kết thúc bình thường.",
    "Execution nối đúng filer mà detection ghi vào proposal; filer đó không trả lời thì job lỗi, dù cluster có filer khác.",
-   "Không lấy được lock trong 1 phút thì job lỗi; mặc định chỉ thử lại 1 lần."
+   "Không lấy được lock trong 1 phút thì job lỗi; mặc định chỉ thử lại 1 lần.",
+   "Chung lane với iceberg_maintenance và s3tables_row_ingest: lần detection kế tiếp đợi tới khi lượt của mọi loại trong lane xong, nên có thể trễ hơn một phút nhiều khi một job khác chạy lâu (xem cờ ở admin/plugin/plugin_scheduler.go)."
   ],
   "if_broken": "Dữ liệu topic không bao giờ vào table, job chép trùng lặp tranh nhau trên một topic, hoặc topic đã tách khỏi table vẫn bị chép tiếp.",
   "ux": "Job type 'MQ Topic Tables' trong admin. Proposal 'Copy topic <topic> to table <ns>.<table>: <partition> has N sealed bytes' hay '... has a sealed file from <thời điểm>'. Kết quả 'appended N rows in M files to <ns>.<table>, offsets {...}', 'nothing sealed past the table's offsets', 'another writer already copied these offsets', hay 'stopped, ...'. Lỗi đọc topic hiện thành activity scan_error của detection.",

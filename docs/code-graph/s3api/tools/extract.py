@@ -44,6 +44,13 @@ IAM_FILE_DIRS = [REPO / 'weed/iam', REPO / 'weed/iam/integration', REPO / 'weed/
                  REPO / 'weed/iam/policy', REPO / 'weed/iam/utils', REPO / 'weed/credential']
 IAM_COLLAPSED = [REPO / 'weed/iam/providers', REPO / 'weed/iam/oidc', REPO / 'weed/iam/ldap',
                  REPO / 'weed/iam/util']
+# What schedules and runs the worker jobs (lane 23): the admin server's plugin
+# system, the runtime of a plugin worker with the package that links every job
+# in, the code generated from plugin.proto (one node), and the weed worker
+# command.
+COORDINATION_FILE_DIRS = [REPO / 'weed/admin/plugin', REPO / 'weed/plugin/worker',
+                          REPO / 'weed/plugin/worker/handlers', REPO / 'weed/pb/plugin_pb']
+COORDINATION_FILES = [REPO / 'weed/command/worker.go', REPO / 'weed/command/worker_runtime.go']
 FILER_SERVER_GLOBS = [(REPO / 'weed/server', 'filer_grpc_*.go')]
 EXCLUDE = {'weed/s3api/kms_azure.go', 'weed/s3api/policy_engine/examples.go',
            # test-support hooks other packages' tests call; not production paths
@@ -65,8 +72,9 @@ for d in FILE_PKGS:
     seeds += sorted(p for p in (S3/d).glob('*.go') if ok(p))
 for d in FILER_COLLAPSED + IAM_COLLAPSED:
     neigh += sorted(p for p in d.glob('*.go') if ok(p))
-for d in WORKER_FILE_DIRS + FILER_FILE_DIRS + CLUSTER_FILE_DIRS + IAM_FILE_DIRS:
+for d in WORKER_FILE_DIRS + FILER_FILE_DIRS + CLUSTER_FILE_DIRS + IAM_FILE_DIRS + COORDINATION_FILE_DIRS:
     seeds += sorted(p for p in d.glob('*.go') if ok(p))
+seeds += [p for p in COORDINATION_FILES if ok(p)]
 for d, pattern in FILER_SERVER_GLOBS:
     seeds += sorted(p for p in d.glob(pattern) if ok(p))
 print('seed files', len(seeds), 'neighbor files', len(neigh), file=sys.stderr)
