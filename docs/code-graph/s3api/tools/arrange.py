@@ -206,6 +206,11 @@ NAME_COLLISIONS = {
      'weed/s3api/s3notification/match.go', '.matches()'),          # parameter matches
     ('weed/s3api/s3tables/iceberg_schema.go', '.IcebergSchema()',
      'weed/s3api/s3tables/rowingest/schema.go', 'field'),          # field :=
+    # found at 90c9e9f419 by reading every new pair in the caller
+    ('weed/pb/filer_pb/filer_client_bfs.go', 'processOneDirectory()',
+     'weed/s3api/s3api_object_handlers_list_prefetch.go', '.enqueue()'),  # parameter enqueue
+    ('weed/s3api/policy_engine/conditions.go', 'MatchArn()',
+     'weed/s3api/s3notification/match.go', '.matches()'),          # parameter matches
 }
 # Types defined outside the graphed files. graphify pins such a type to the
 # first input file that mentions it, so a reference to it would point at a file
