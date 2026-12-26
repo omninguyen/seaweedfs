@@ -3,6 +3,7 @@ package credential
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 
@@ -22,6 +23,10 @@ import (
 
 var _ CredentialStore = &PropagatingCredentialStore{}
 var _ PolicyManager = &PropagatingCredentialStore{}
+var _ UserRenamer = &PropagatingCredentialStore{}
+
+// errRenameUserNotSupported says that the store behind the propagating one is no UserRenamer.
+var errRenameUserNotSupported = errors.New("credential store does not support renaming a user")
 
 type propagatingManagedPolicyLoader interface {
 	LoadManagedPolicies(ctx context.Context) ([]*iam_pb.Policy, error)
@@ -274,6 +279,31 @@ func (s *PropagatingCredentialStore) UpdateUser(ctx context.Context, username st
 			}
 		}
 		return nil
+	})
+	return nil
+}
+
+// RenameUser forwards to a store that has its own rename, and propagates the
+// rename the way UpdateUser does.
+func (s *PropagatingCredentialStore) RenameUser(ctx context.Context, oldName, newName string) error {
+	store, ok := s.CredentialStore.(UserRenamer)
+	if !ok {
+		return errRenameUserNotSupported
+	}
+	if err := store.RenameUser(ctx, oldName, newName); err != nil {
+		return err
+	}
+	identity, err := s.CredentialStore.GetUser(ctx, newName)
+	if err != nil {
+		glog.Warningf("failed to get user %s after renaming it from %s: %v", newName, oldName, err)
+		return nil
+	}
+	s.propagateChange(ctx, func(tx context.Context, client s3_pb.SeaweedS3IamCacheClient) error {
+		if _, err := client.PutIdentity(tx, &iam_pb.PutIdentityRequest{Identity: identity}); err != nil {
+			return err
+		}
+		_, err := client.RemoveIdentity(tx, &iam_pb.RemoveIdentityRequest{Username: oldName})
+		return err
 	})
 	return nil
 }

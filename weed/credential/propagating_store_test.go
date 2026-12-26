@@ -7,6 +7,7 @@ import (
 	"github.com/seaweedfs/seaweedfs/weed/credential"
 	"github.com/seaweedfs/seaweedfs/weed/credential/memory"
 	"github.com/seaweedfs/seaweedfs/weed/pb/iam_pb"
+	"github.com/seaweedfs/seaweedfs/weed/s3api/policy_engine"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -61,4 +62,51 @@ func TestSaveConfigurationDiffSnapshotTakenBeforeWrite(t *testing.T) {
 	users, err := upstream.ListUsers(ctx)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"alice"}, users)
+}
+
+// A store that has its own rename is asked for it through the wrapper too:
+// Postgres can move a user's inline policies in no other way.
+func TestRenameUserUsesTheRenameOfTheStore(t *testing.T) {
+	ctx := context.Background()
+	upstream := &memory.MemoryStore{}
+	require.NoError(t, upstream.Initialize(nil, ""))
+	require.NoError(t, upstream.CreateUser(ctx, &iam_pb.Identity{
+		Name: "alice", Credentials: []*iam_pb.Credential{{AccessKey: "KEY1", SecretKey: "secret1"}},
+	}))
+	require.NoError(t, upstream.CreateUser(ctx, &iam_pb.Identity{Name: "carol"}))
+	require.NoError(t, upstream.PutUserInlinePolicy(ctx, "alice", "read", policy_engine.PolicyDocument{Version: "2012-10-17"}))
+	cm := &credential.CredentialManager{Store: upstream}
+	cm.SetMasterClient(nil, nil)
+
+	supported, err := cm.RenameUser(ctx, "alice", "carol")
+	assert.True(t, supported)
+	require.ErrorIs(t, err, credential.ErrUserAlreadyExists)
+
+	supported, err = cm.RenameUser(ctx, "alice", "bob")
+	assert.True(t, supported)
+	require.NoError(t, err)
+	_, err = upstream.GetUser(ctx, "alice")
+	require.ErrorIs(t, err, credential.ErrUserNotFound)
+	bob, err := upstream.GetUserByAccessKey(ctx, "KEY1")
+	require.NoError(t, err)
+	assert.Equal(t, "bob", bob.Name)
+	policies, err := upstream.ListUserInlinePolicies(ctx, "bob")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"read"}, policies)
+}
+
+// For any other store, such as filer_etc, the caller still has to rename the user itself.
+func TestRenameUserOfAStoreWithoutOne(t *testing.T) {
+	ctx := context.Background()
+	upstream := &memory.MemoryStore{}
+	require.NoError(t, upstream.Initialize(nil, ""))
+	require.NoError(t, upstream.CreateUser(ctx, &iam_pb.Identity{Name: "alice"}))
+	cm := &credential.CredentialManager{Store: struct{ credential.CredentialStore }{upstream}}
+	cm.SetMasterClient(nil, nil)
+
+	supported, err := cm.RenameUser(ctx, "alice", "bob")
+	assert.False(t, supported)
+	require.NoError(t, err)
+	_, err = upstream.GetUser(ctx, "alice")
+	require.NoError(t, err)
 }

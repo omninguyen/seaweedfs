@@ -2,6 +2,7 @@ package credential
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -387,7 +388,11 @@ func (cm *CredentialManager) RenameUser(ctx context.Context, oldName, newName st
 	if err := ValidateUserOrGroupName(newName); err != nil {
 		return true, err
 	}
-	return true, store.RenameUser(ctx, oldName, newName)
+	err := store.RenameUser(ctx, oldName, newName)
+	if errors.Is(err, errRenameUserNotSupported) {
+		return false, nil
+	}
+	return true, err
 }
 
 // LoadS3ConfigFile reads a static S3 identity config file and registers
