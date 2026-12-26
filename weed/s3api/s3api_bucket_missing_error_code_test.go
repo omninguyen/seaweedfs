@@ -177,14 +177,62 @@ func TestDeleteBucketPolicyOnBucketVanishingMidRequest(t *testing.T) {
 	const bucket = "vanishing-bucket"
 	entry := &filer_pb.Entry{Name: bucket, IsDirectory: true,
 		Extended: map[string][]byte{BUCKET_POLICY_METADATA_KEY: []byte(testPolicyBody(bucket))}}
-	// The delete handler looks the bucket up twice (existence check, policy
-	// read) before deleteBucketPolicy's own lookup fails.
+	// The delete handler looks the bucket up once, to read the policy, before
+	// deleteBucketPolicy's own lookup fails.
 	code, body := writeSubresource(t,
-		&fakeLookupFiler{entry: entry, failAfter: 2, failErr: filer_pb.ErrNotFound},
+		&fakeLookupFiler{entry: entry, failAfter: 1, failErr: filer_pb.ErrNotFound},
 		http.MethodDelete, bucket, "",
 		func(s3a *S3ApiServer) http.HandlerFunc { return s3a.DeleteBucketPolicyHandler })
 	if code != http.StatusNotFound || !strings.Contains(body, "NoSuchBucket") {
 		t.Fatalf("vanishing bucket policy delete: %d %s, want 404 NoSuchBucket", code, body)
+	}
+}
+
+// The policy is read together with the bucket it is on, and still tells a
+// missing bucket, a missing policy and a failed lookup apart.
+func TestBucketPolicyReadsTheBucketOnce(t *testing.T) {
+	const bucket = "policy-bucket"
+	withPolicy := &filer_pb.Entry{Name: bucket, IsDirectory: true,
+		Extended: map[string][]byte{BUCKET_POLICY_METADATA_KEY: []byte(testPolicyBody(bucket))}}
+	for _, tc := range []struct {
+		name    string
+		bucket  string
+		filer   fakeLookupFiler
+		status  int
+		code    string
+		lookups int
+	}{
+		{"policy", bucket, fakeLookupFiler{entry: withPolicy}, 0, "", 1},
+		{"no policy", bucket, fakeLookupFiler{entry: &filer_pb.Entry{Name: bucket, IsDirectory: true}}, http.StatusNotFound, "NoSuchBucketPolicy", 1},
+		{"no bucket", bucket, fakeLookupFiler{}, http.StatusNotFound, "NoSuchBucket", 1},
+		{"filer failure", bucket, fakeLookupFiler{lookupErr: status.Error(codes.Internal, "filer store unavailable")}, http.StatusInternalServerError, "InternalError", 1},
+		{"internal directory", ".system", fakeLookupFiler{entry: withPolicy}, http.StatusNotFound, "NoSuchBucket", 0},
+	} {
+		t.Run(tc.name+"/get", func(t *testing.T) {
+			filer := tc.filer
+			code, body := writeSubresource(t, &filer, http.MethodGet, tc.bucket, "",
+				func(s3a *S3ApiServer) http.HandlerFunc { return s3a.GetBucketPolicyHandler })
+			want, answer := tc.status, "<Code>"+tc.code+"</Code>"
+			if tc.code == "" {
+				want, answer = http.StatusOK, "2012-10-17"
+			}
+			if code != want || !strings.Contains(body, answer) || filer.lookups != tc.lookups {
+				t.Fatalf("get: %d %s after %d lookups, want %d %s after %d", code, body, filer.lookups, want, answer, tc.lookups)
+			}
+		})
+		t.Run(tc.name+"/delete", func(t *testing.T) {
+			filer := tc.filer
+			code, body := writeSubresource(t, &filer, http.MethodDelete, tc.bucket, "",
+				func(s3a *S3ApiServer) http.HandlerFunc { return s3a.DeleteBucketPolicyHandler })
+			want, answer, lookups := tc.status, "<Code>"+tc.code+"</Code>", tc.lookups
+			if tc.code == "" {
+				// The delete reads the bucket again to change it.
+				want, answer, lookups = http.StatusNoContent, "", 2
+			}
+			if code != want || !strings.Contains(body, answer) || filer.lookups != lookups {
+				t.Fatalf("delete: %d %s after %d lookups, want %d %s after %d", code, body, filer.lookups, want, answer, lookups)
+			}
+		})
 	}
 }
 

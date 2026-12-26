@@ -35,18 +35,6 @@ func (s3a *S3ApiServer) GetBucketPolicyHandler(w http.ResponseWriter, r *http.Re
 
 	glog.V(3).Infof("GetBucketPolicyHandler: bucket=%s", bucket)
 
-	// Validate bucket exists first for correct error mapping
-	_, err := s3a.getBucketEntry(bucket)
-	if err != nil {
-		if errors.Is(err, filer_pb.ErrNotFound) {
-			s3err.WriteErrorResponse(w, r, s3err.ErrNoSuchBucket)
-		} else {
-			glog.Errorf("Failed to check bucket existence for %s: %v", bucket, err)
-			s3err.WriteErrorResponse(w, r, s3err.ErrInternalError)
-		}
-		return
-	}
-
 	// Get bucket policy from filer metadata
 	policyDocument, err := s3a.getBucketPolicy(bucket)
 	if err != nil {
@@ -154,18 +142,6 @@ func (s3a *S3ApiServer) DeleteBucketPolicyHandler(w http.ResponseWriter, r *http
 
 	glog.V(3).Infof("DeleteBucketPolicyHandler: bucket=%s", bucket)
 
-	// Validate bucket exists first for correct error mapping
-	_, err := s3a.getBucketEntry(bucket)
-	if err != nil {
-		if errors.Is(err, filer_pb.ErrNotFound) {
-			s3err.WriteErrorResponse(w, r, s3err.ErrNoSuchBucket)
-		} else {
-			glog.Errorf("Failed to check bucket existence for %s: %v", bucket, err)
-			s3err.WriteErrorResponse(w, r, s3err.ErrInternalError)
-		}
-		return
-	}
-
 	// Check if bucket policy exists
 	if _, err := s3a.getBucketPolicy(bucket); err != nil {
 		if errors.Is(err, ErrPolicyNotFound) {
@@ -173,6 +149,7 @@ func (s3a *S3ApiServer) DeleteBucketPolicyHandler(w http.ResponseWriter, r *http
 		} else if errors.Is(err, ErrBucketNotFound) {
 			s3err.WriteErrorResponse(w, r, s3err.ErrNoSuchBucket)
 		} else {
+			glog.Errorf("Failed to get bucket policy for %s: %v", bucket, err)
 			s3err.WriteErrorResponse(w, r, s3err.ErrInternalError)
 		}
 		return
@@ -216,36 +193,23 @@ func (s3a *S3ApiServer) DeleteBucketPolicyHandler(w http.ResponseWriter, r *http
 
 // getBucketPolicy retrieves the bucket policy from filer
 func (s3a *S3ApiServer) getBucketPolicy(bucket string) (*policy_engine.PolicyDocument, error) {
-
-	var policyDoc policy_engine.PolicyDocument
-	err := s3a.WithFilerClient(false, func(client filer_pb.SeaweedFilerClient) error {
-		resp, err := filer_pb.LookupEntry(context.Background(), client, &filer_pb.LookupDirectoryEntryRequest{
-			Directory: s3a.bucketRoot(bucket),
-			Name:      bucket,
-		})
-		if err != nil {
-			if errors.Is(err, filer_pb.ErrNotFound) {
-				return fmt.Errorf("%w: %v", ErrBucketNotFound, err)
-			}
-			return err
-		}
-
-		policyJSON, exists := resp.Entry.Extended[BUCKET_POLICY_METADATA_KEY]
-		if !exists || len(policyJSON) == 0 {
-			return ErrPolicyNotFound
-		}
-
-		if err := json.Unmarshal(policyJSON, &policyDoc); err != nil {
-			return fmt.Errorf("failed to parse stored bucket policy: %v", err)
-		}
-
-		return nil
-	})
-
+	entry, err := s3a.getBucketEntry(bucket)
 	if err != nil {
+		if errors.Is(err, filer_pb.ErrNotFound) {
+			return nil, fmt.Errorf("%w: %v", ErrBucketNotFound, err)
+		}
 		return nil, err
 	}
 
+	policyJSON := entry.Extended[BUCKET_POLICY_METADATA_KEY]
+	if len(policyJSON) == 0 {
+		return nil, ErrPolicyNotFound
+	}
+
+	var policyDoc policy_engine.PolicyDocument
+	if err := json.Unmarshal(policyJSON, &policyDoc); err != nil {
+		return nil, fmt.Errorf("failed to parse stored bucket policy: %v", err)
+	}
 	return &policyDoc, nil
 }
 
