@@ -615,28 +615,33 @@ func (s3a *S3ApiServer) evaluateGovernanceBypassRequest(r *http.Request, bucket,
 	return true
 }
 
+// objectLocksApply reports whether the locks recorded on a bucket's objects are
+// enforced. A missing bucket has none to enforce.
+func (s3a *S3ApiServer) objectLocksApply(bucket string) (bool, error) {
+	objectLockEnabled, err := s3a.isObjectLockEnabled(bucket)
+	if errors.Is(err, filer_pb.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		// We can't determine lock status, so the caller should fail.
+		glog.Errorf("objectLocksApply: failed to check object lock for bucket %s: %v", bucket, err)
+		return false, err
+	}
+	return objectLockEnabled, nil
+}
+
 // enforceObjectLockProtections enforces object lock protections for operations
 func (s3a *S3ApiServer) enforceObjectLockProtections(request *http.Request, bucket, object, versionId string, governanceBypassAllowed bool) error {
 	// Quick check: if bucket doesn't have Object Lock enabled, skip the expensive entry lookup
 	// This optimization avoids a filer gRPC call for every DELETE operation on buckets without Object Lock
-	objectLockEnabled, err := s3a.isObjectLockEnabled(bucket)
-	if err != nil {
-		if errors.Is(err, filer_pb.ErrNotFound) {
-			// Bucket does not exist, so no protections to enforce
-			return nil
-		}
-		// For other errors, we can't determine lock status, so we should fail.
-		glog.Errorf("enforceObjectLockProtections: failed to check object lock for bucket %s: %v", bucket, err)
+	if apply, err := s3a.objectLocksApply(bucket); err != nil || !apply {
 		return err
-	}
-	if !objectLockEnabled {
-		// Object Lock is not enabled on this bucket, no protections to enforce
-		return nil
 	}
 
 	// Get the object entry to check both retention and legal hold
 	// For delete operations without versionId, we need to check the latest version
 	var entry *filer_pb.Entry
+	var err error
 
 	if versionId != "" {
 		// Check specific version

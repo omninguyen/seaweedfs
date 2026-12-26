@@ -146,6 +146,7 @@ func (s3a *S3ApiServer) deleteVersionedObject(r *http.Request, bucket, object, v
 
 	switch {
 	case versionId != "":
+		governanceBypassAllowed := s3a.evaluateGovernanceBypassRequest(r, bucket, object)
 		versionEntry, versionLookupErr := s3a.getSpecificObjectVersion(bucket, object, versionId)
 		nullMarker := false
 		if versionId == "null" && errors.Is(versionLookupErr, filer_pb.ErrNotFound) {
@@ -161,9 +162,19 @@ func (s3a *S3ApiServer) deleteVersionedObject(r *http.Request, bucket, object, v
 				result.deleteMarker = true
 			}
 		}
-		governanceBypassAllowed := s3a.evaluateGovernanceBypassRequest(r, bucket, object)
-		if err := s3a.enforceObjectLockProtections(r, bucket, object, versionId, governanceBypassAllowed); err != nil {
-			glog.V(2).Infof("deleteVersionedObject: object lock check failed for %s/%s version %s: %v", bucket, object, versionId, err)
+		var lockErr error
+		if versionLookupErr == nil && versionEntry != nil {
+			var locksApply bool
+			if locksApply, lockErr = s3a.objectLocksApply(bucket); locksApply {
+				lockErr = s3a.enforceObjectLockOnEntry(versionEntry, bucket, object, versionId, governanceBypassAllowed)
+			}
+		} else {
+			// Without the version in hand the check looks it up again, and
+			// refuses the delete unless it is found to be gone.
+			lockErr = s3a.enforceObjectLockProtections(r, bucket, object, versionId, governanceBypassAllowed)
+		}
+		if lockErr != nil {
+			glog.V(2).Infof("deleteVersionedObject: object lock check failed for %s/%s version %s: %v", bucket, object, versionId, lockErr)
 			return result, s3err.ErrAccessDenied
 		}
 		var deleteErr error
