@@ -97,7 +97,7 @@ type Statement struct {
 	Action    interface{}                       `json:"Action"`    // Can be string or []string
 	Resource  interface{}                       `json:"Resource"`  // Can be string or []string
 	Condition map[string]map[string]interface{} `json:"Condition,omitempty"`
-	// The evaluator reads none of these; they are here to be refused.
+	// The evaluator cannot honor these; they are here to be noticed.
 	NotPrincipal json.RawMessage `json:"NotPrincipal,omitempty"`
 	NotAction    json.RawMessage `json:"NotAction,omitempty"`
 	NotResource  json.RawMessage `json:"NotResource,omitempty"`
@@ -139,6 +139,20 @@ func conditionKeys(data []byte) (null, split bool) {
 // the evaluator never grants on and always vetoes with.
 func (s *Statement) SplitCondition() bool {
 	return s.splitCondition
+}
+
+// notField names a Not field the statement uses, or is empty. The evaluator never
+// grants on such a statement, and vetoes with it as if the field excluded nothing.
+func (s *Statement) notField() string {
+	switch {
+	case s.NotPrincipal != nil:
+		return "NotPrincipal"
+	case s.NotAction != nil:
+		return "NotAction"
+	case s.NotResource != nil:
+		return "NotResource"
+	}
+	return ""
 }
 
 type PolicyContext struct {
@@ -221,9 +235,9 @@ func CheckTableOrBucketPermission(operation, principal, resourceOwner, resourceP
 // that does not parse, that uses NotPrincipal, NotAction or NotResource, whose
 // actions and resources name the vector service, whose conditions the evaluator
 // cannot compare, or whose Allow carries a null Condition. Any of them stored
-// here would be a rule the writer believes is enforced — the Not fields are not
-// read, so an Allow with NotResource grants every resource and a Deny with
-// NotPrincipal vetoes nobody, vector requests authorize their s3tables action
+// here would be a rule the writer believes is enforced — what a Not field
+// excludes is not read, so an Allow with one never grants and a Deny with one
+// vetoes what it excludes too, vector requests authorize their s3tables action
 // on a s3tables ARN, an unusable condition is skipped on an Allow and vetoes
 // everything on a Deny, and a null Condition reads as none, so the Allow grants
 // unconditionally.
@@ -233,12 +247,8 @@ func validatePolicyDocument(raw string) error {
 		return fmt.Errorf("invalid policy document: %w", err)
 	}
 	for _, stmt := range doc.Statement {
-		for field, value := range map[string]json.RawMessage{
-			"NotPrincipal": stmt.NotPrincipal, "NotAction": stmt.NotAction, "NotResource": stmt.NotResource,
-		} {
-			if value != nil {
-				return fmt.Errorf("invalid policy document: %s is not supported", field)
-			}
+		if field := stmt.notField(); field != "" {
+			return fmt.Errorf("invalid policy document: %s is not supported", field)
 		}
 		// A null Condition on a Deny only widens the veto, so it stays allowed.
 		if stmt.Effect == "Allow" && stmt.nullCondition {
@@ -425,7 +435,8 @@ func withinActionBoundary(operation string, ctx *PolicyContext) bool {
 // matching this request with Effect Deny. Malformed policies return false;
 // the caller's normal evaluation still denies them. A Deny whose condition
 // cannot be evaluated applies: it was written to protect the resource, and
-// dropping it would widen access.
+// dropping it would widen access. So does a Deny with a Not field stored before
+// validatePolicyDocument refused it.
 func matchesDenyStatement(operation, principal, resourcePolicy, resourceARN string, ctx *PolicyContext) bool {
 	if resourcePolicy == "" {
 		return false
@@ -439,15 +450,17 @@ func matchesDenyStatement(operation, principal, resourcePolicy, resourceARN stri
 		return false
 	}
 	for _, stmt := range policy.Statement {
+		anyCaller := stmt.Principal == nil && stmt.NotPrincipal != nil
+		anyAction := stmt.Action == nil && stmt.NotAction != nil
 		if stmt.Effect != "Deny" ||
-			!matchesDenyCaller(stmt.Principal, principal, ctx) ||
-			!matchesAction(stmt.Action, fullAction) ||
+			(!anyCaller && !matchesDenyCaller(stmt.Principal, principal, ctx)) ||
+			(!anyAction && !matchesAction(stmt.Action, fullAction)) ||
 			(resourceARN != "" && !matchesResource(stmt.Resource, resourceARN)) {
 			continue
 		}
 		matched, usable := matchesConditions(stmt.Condition, ctx)
-		if !usable || stmt.splitCondition {
-			glog.Warningf("S3Tables: policy on %q has a Deny condition that cannot be evaluated; denying %s for %s until the policy is replaced", resourceARN, fullAction, principal)
+		if !usable || stmt.splitCondition || (matched && stmt.notField() != "") {
+			glog.Warningf("S3Tables: policy on %q has a Deny that cannot be evaluated; denying %s for %s until the policy is replaced", resourceARN, fullAction, principal)
 			return true
 		}
 		if matched {
@@ -523,8 +536,9 @@ func checkPermission(operation, principal, owner, resourcePolicy, resourceARN st
 		}
 
 		// A condition that cannot be evaluated never grants, nor does a null
-		// or split one stored before validatePolicyDocument refused it.
-		if stmt.Effect == "Allow" && (stmt.nullCondition || stmt.splitCondition) {
+		// or split one, or a Not field, stored before validatePolicyDocument
+		// refused it.
+		if stmt.Effect == "Allow" && (stmt.nullCondition || stmt.splitCondition || stmt.notField() != "") {
 			continue
 		}
 		if matched, usable := matchesConditions(stmt.Condition, ctx); !usable || !matched {
