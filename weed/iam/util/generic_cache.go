@@ -8,6 +8,13 @@ import (
 	"github.com/seaweedfs/seaweedfs/weed/glog"
 )
 
+const (
+	// refreshTimeout limits the read that renews an expired copy, which a request can do without.
+	refreshTimeout = 2 * time.Second
+	// refreshRetryInterval is how long the copy is used after such a read failed.
+	refreshRetryInterval = 10 * time.Second
+)
+
 // CacheableStore defines the interface for stores that can be cached
 type CacheableStore[T any] interface {
 	Get(ctx context.Context, filerAddress string, key string) (T, error)
@@ -82,6 +89,14 @@ func (c *CachedStore[T]) Get(ctx context.Context, filerAddress string, key strin
 		return c.copyFunc(value), nil
 	}
 
+	if item != nil {
+		// This request renews the copy, also when its client is gone. The others use it meanwhile.
+		item.Extend(refreshTimeout)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
+		defer cancel()
+	}
+
 	// Cache miss - fetch from base store
 	glog.V(4).Infof("Cache miss for key %s, fetching from store", key)
 	value, err := c.baseStore.Get(ctx, filerAddress, key)
@@ -94,6 +109,7 @@ func (c *CachedStore[T]) Get(ctx context.Context, filerAddress string, key strin
 		if item != nil {
 			// The store did not answer, so the expired copy is still the best knowledge there is.
 			glog.V(1).Infof("Keep using the expired copy of %s: %v", key, err)
+			item.Extend(min(c.ttl, refreshRetryInterval))
 			return c.copyFunc(item.Value().(T)), nil
 		}
 		return zero, err

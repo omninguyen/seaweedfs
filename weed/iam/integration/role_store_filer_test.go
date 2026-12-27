@@ -316,6 +316,7 @@ func TestCachedRoleStoreKeepsRoleWhileTheFilerFails(t *testing.T) {
 	assert.Equal(t, []string{"reader"}, role.AttachedPolicies)
 
 	fail(filer_pb.ErrNotFound)
+	time.Sleep(2 * ttl)
 	_, err = cached.GetRole(ctx, "", "app")
 	require.ErrorIs(t, err, ErrRoleNotFound)
 
