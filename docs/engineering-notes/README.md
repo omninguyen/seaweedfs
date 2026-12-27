@@ -13,6 +13,7 @@ Nhánh `docs/engineering-notes` chỉ chứa tài liệu, không có code và kh
 | Khi nào | Đọc gì |
 | --- | --- |
 | Sắp sửa một module | File của module trong `modules/`, chú ý mục "Quy tắc" |
+| Trước khi chọn hướng sửa | Phần đầu của [checklist.md](checklist.md): đọc quyết định đã có, so ít nhất hai hướng |
 | Trước khi mở PR | [checklist.md](checklist.md), trả lời đủ 7 câu |
 | Thiết kế cách sửa | [patterns.md](patterns.md) |
 | Muốn biết bản sửa thường hỏng ở đâu | [fix-regressions.md](fix-regressions.md) |
@@ -27,19 +28,21 @@ Knowledge graph trả lời "file này làm gì". Ghi chú này trả lời "s�
 | [modules/iceberg-worker.md](modules/iceberg-worker.md) | `weed/worker/tasks/iceberg` | 33 |
 | [modules/iceberg-catalog.md](modules/iceberg-catalog.md) | `weed/s3api/iceberg` | 21 |
 | [modules/s3tables.md](modules/s3tables.md) | `weed/s3api/s3tables`, gồm row ingestion | 28 |
+| [modules/s3-versioned-read.md](modules/s3-versioned-read.md) | đọc object trong bucket có versioning, một phần của `weed/s3api` | 14 |
 
 ## Đã đọc tới đâu
 
 | Phạm vi | Số commit | Đọc tới | Ngày |
 | --- | --- | --- | --- |
 | `weed/worker/tasks/iceberg`, `weed/s3api/iceberg`, `weed/s3api/s3tables` | 332 | upstream `a4776459de` | 2026-12-27 |
+| Đọc object có versioning trong `weed/s3api` | 26, chọn theo đoạn code PR 93 sửa | `2918769d7d` | 2026-12-27 |
 
 - Đã xem tiêu đề của cả 332 commit, và đọc nội dung khoảng 140 commit là bản sửa, tối ưu hoặc quyết định thiết kế. Commit có mô tả dài thì chỉ đọc phần đầu. 105 commit của tháng 1/2026 (lúc mới dựng S3 Tables) chỉ xem tiêu đề.
 - **Chưa phủ kỹ:** phần cài đặt của row ingestion (mới có thiết kế), bảng lưu topic MQ, và catalog Lance.
 - Code được đối chiếu ở `f77631dce9` (master của fork). Ba thư mục trên giống hệt upstream ở commit đã đọc.
 - Lần cập nhật graph tới `2918769d7d`: ba thư mục trên không có commit mới. Bốn mục CAT-21, PAT-16, REG-15 và REG-16 được đối chiếu ở commit này.
 - Tài liệu thiết kế đã đọc: `weed/s3api/s3tables/docs/row-ingestion.md` và phần an toàn commit của `design-lance-catalog.md`.
-- **Chưa đọc được:** trao đổi review trên PR của upstream. Nguồn ở đây là commit, code, chú thích trong code và tài liệu thiết kế. Cũng không có người thứ hai kiểm lại các mục này.
+- **Chưa đọc trọn được:** trao đổi review trên PR của upstream. Phiên làm việc này chỉ có quyền tìm kiếm trên upstream, nên đọc được mô tả PR và **đoạn trích** bình luận khớp từ khoá. Nguồn chính vẫn là commit, code, chú thích trong code và tài liệu thiết kế. Cũng không có người thứ hai kiểm lại các mục này.
 
 ## Mẫu một mục
 
@@ -53,7 +56,7 @@ Knowledge graph trả lời "file này làm gì". Ghi chú này trả lời "s�
 - **Mức tin cậy:** một trong ba mức dưới đây.
 ```
 
-Tiền tố mã: `ICE` là worker Iceberg, `CAT` là REST catalog, `S3T` là S3 Tables, `PAT` là pattern dùng chung, `REG` là bản sửa từng sinh bug. Mã không đổi và không dùng lại, kể cả khi mục bị bỏ.
+Tiền tố mã: `ICE` là worker Iceberg, `CAT` là REST catalog, `S3T` là S3 Tables, `VER` là đọc object có versioning, `PAT` là pattern dùng chung, `REG` là bản sửa từng sinh bug. Mã không đổi và không dùng lại, kể cả khi mục bị bỏ.
 
 ### Mức tin cậy
 

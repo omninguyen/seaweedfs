@@ -62,6 +62,20 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 - **Cách tìm lần sau:** liệt kê mọi nơi tạo danh sách chunk mới từ một entry có sẵn, rồi hỏi hai câu: thứ tự chồng nhau có giữ không, manifest đã mở chưa.
 - **Test canh giữ:** `TestCopyObjectPreservesSourcePrecedence`, `TestRenameKeyHoldingNestedKeysCopiesTheObject`.
 
+### REG-17: "Không đọc được" thành "không có", sửa năm lần
+
+- **Chuyện gì:** cùng một lỗi trên đường tìm version hiện hành được sửa ở từng chỗ một: hàm đọc chung `c27d7fe5a4` (#12083), đường xoá `10ea662522` (#12482), cập nhật object lock `249f04e63a` (#12592), rồi GET, HEAD và attributes `4cb096e32f` (#13289). PR 93 ở fork là lần thứ năm, cho nhánh bản null.
+- **Vì sao lọt:** #12083 tự ghi trong mô tả rằng hàm bên cạnh "has the same collapse pattern" và để lại. #13289 sửa nhánh có con trỏ, không sửa nhánh bản null nằm ngay bên dưới. Ba handler chép cùng một đoạn, nên phải sửa đủ ba nơi.
+- **PR 93 cũng sót:** `versionMissCode` vẫn trả 404 khi lần tìm delete marker của bản null thất bại, và GET có điều kiện trả 500 ở chỗ GET thường trả 503. CodeRabbit tìm ra, không phải checklist.
+- **Bài học:** với một lớp lỗi, tìm theo **mẫu code** (mọi nơi kiểm tra `err == nil` hoặc `err != nil` sau một lần đọc filer), không tìm theo triệu chứng. Bỏ được bản chép thì bỏ.
+
+### REG-18: Khoảng chờ cho thứ đang tới, phủ từng trạng thái một
+
+- **Lần đầu:** `96321141cc` (#13063) thêm khoảng chờ khi con trỏ trỏ tới file chưa có.
+- **Còn sót:** thư mục trống chưa có con trỏ. Vá ở `8e396e3876` (#14159), sau khi có người mất dữ liệu thật.
+- **Vẫn còn:** cờ null tới trước object null, xem [VER-13](modules/s3-versioned-read.md).
+- **Bài học:** liệt kê đủ các trạng thái trung gian (thư mục, con trỏ, cờ, file: có hoặc chưa) rồi mới quyết định trạng thái nào được sửa ngay.
+
 ## Vá nơi lộ lỗi, chưa tới gốc
 
 ### REG-06: Version suy từ tên file metadata

@@ -1,0 +1,140 @@
+# Module: đọc object trong bucket có versioning
+
+Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, và những gì đường đọc được phép ghi lại. Code chính: `weed/s3api/s3api_object_versioning.go`, `s3api_object_handlers.go`, `s3api_object_versioned_finalize.go`.
+
+- Code và test đã đối chiếu ở commit `2918769d7d`.
+- Đã đọc 26 commit và 18 mô tả PR (9 cái chỉ đọc phần đầu). Trao đổi review chỉ đọc được **đoạn trích** qua tìm kiếm của GitHub, chưa đọc trọn.
+- Phần còn lại của S3 gateway chưa có ghi chú.
+- Nghĩa của "Mức tin cậy": xem [README](../README.md#mức-tin-cậy).
+
+## Mô hình dữ liệu
+
+- Mỗi version là một file `v_<id>` trong thư mục `<key>.versions`. Bản null nằm ở chính đường dẫn của key.
+- Thư mục `.versions` giữ **con trỏ** tới version hiện hành (`ExtLatestVersionIdKey`, `ExtLatestVersionFileNameKey`).
+- Con trỏ trống có ba nghĩa: bản null đang là hiện hành, con trỏ bị mất, hoặc con trỏ chưa sao chép tới filer này. Cờ `ExtNullVersionIsLatestKey` nói rõ trường hợp đầu.
+
+## Chọn version hiện hành
+
+### VER-01: Con trỏ trống thì bản null thắng, rồi mới quét lại
+
+- **Quy tắc:** đọc bản null trước. Chỉ quét `.versions` khi **chắc chắn** không có bản null.
+- **Lý do:** ghi vào bucket suspended cố ý xoá con trỏ. Quét trước thì một version cũ được đưa lên thành hiện hành.
+- **Nguồn:** Chris Lu, `bf37fba0e1` (#9782). Mô tả PR còn ghi "Rescan goes first because a real version always sorts newer than a `null` object". Review chỉ ra bucket suspended làm điều đó sai, và commit cuối đảo lại thứ tự. Đọc mô tả mà không đọc review thì hiểu ngược thiết kế.
+- **Test canh giữ:** trên master không có unit test nào giữ đúng thứ tự này. `TestFailedNullVersionLookupKeepsItCurrent` có trên nhánh của PR 93 ở fork.
+- **Mức tin cậy:** đã đọc code.
+
+### VER-02: Có cờ thì tin cờ, không có cờ mới đoán
+
+- **Quy tắc:** ghi bản null thành hiện hành thì phải đặt `ExtNullVersionIsLatestKey`. Đưa một version lên thì phải xoá cờ.
+- **Lý do:** chỉ con trỏ trống thì không phân biệt được với con trỏ chưa sao chép tới.
+- **Nguồn:** Chris Lu, `7c87d78ea2` (#10684).
+- **Chưa đồng bộ:** listing dùng cờ, không có cờ thì so thời gian sửa (`nullObjectWins`). `recoverLatestVersionWithoutPointer` của đường đọc không xem cờ. `healStaleLatestVersionPointer` đặt con trỏ mới mà để nguyên cờ, nên một thư mục có thể mang cả hai.
+- **Test canh giữ:** chưa thấy test nào so listing với đường đọc.
+- **Mức tin cậy:** đã đọc code.
+
+### VER-03: Đưa lên version mới nhất, kể cả khi nó là delete marker
+
+- **Quy tắc:** quét lại thì chọn mục mới nhất, không bỏ qua delete marker.
+- **Lý do:** bỏ qua marker thì object đã xoá sống lại.
+- **Nguồn:** Chris Lu, `0315da9022` (#9125), sửa theo review ngay trong PR.
+- **Test canh giữ:** `TestSelectLatestVersion_PromotesNewestDeleteMarker`.
+- **Mức tin cậy:** đã chạy test.
+
+### VER-04: Đọc ở filer giữ key đó
+
+- **Quy tắc:** hỏi filer chủ của key trước. Chỉ chuyển filer khi lỗi đường truyền. "Không có" từ filer chủ là câu trả lời cuối, trừ lúc vòng lock vừa đổi thì hỏi thêm chủ cũ một lần.
+- **Lý do:** hỏi khắp các filer sẽ làm sống lại bản đã xoá mà filer khác chưa kịp biết.
+- **Nguồn:** Chris Lu, `2d1b8be22b` (#9806).
+- **Test canh giữ:** chưa chạy riêng cho mục này.
+- **Mức tin cậy:** đã đọc code.
+
+### VER-05: Điều kiện đọc xét trên đúng version được hỏi, và thiếu object là 404
+
+- **Quy tắc:** `If-Match` trên object không tồn tại trả 404, không phải 412. Có `versionId` thì xét trên version đó.
+- **Lý do:** client không phân biệt được "đã mất" với "đã đổi".
+- **Nguồn:** Chris Lu, `d8a189f07f` (#10985).
+- **Test canh giữ:** `TestValidateConditionalHeadersForReadsMissingObject`.
+- **Mức tin cậy:** đã chạy test.
+
+## Khi tra cứu thất bại
+
+### VER-06: Không đọc được không phải là không có
+
+- **Quy tắc:** chỉ `isObjectEntryMiss` mới thành 404. Lỗi tạm thời thành 503, lỗi khác thành 500. Trên đường xoá, chỉ `ErrNotFound` mới được coi là đã xoá xong.
+- **Lý do:** client tưởng object đã mất. Lifecycle bỏ qua object mãi mãi. Lệnh xoá báo xong mà chưa xoá.
+- **Nguồn:** `c27d7fe5a4` (#12083), `10ea662522` (#12482), `249f04e63a` (#12592), `4cb096e32f` (#13289). Cùng một lỗi phải sửa nhiều lần: xem [REG-17](../fix-regressions.md).
+- **Test canh giữ:** `TestVersionedReadLookupFailureIsNotNoSuchKey`, `TestGetObjectEntryPreservesTransientErrors`, `TestDeleteSpecificObjectVersionLookupErrors`.
+- **Mức tin cậy:** đã chạy test.
+
+### VER-07: "Không có" là câu trả lời, không thử lại
+
+- **Quy tắc:** chỉ thử lại khi `isRetryableFilerErr`. Đọc `.versions` mà gặp "không có" thì đi tiếp ngay.
+- **Lý do:** thử lại cả "không có" làm mỗi lệnh hỏi retention của key chưa tồn tại chờ 12,7 giây (Veeam gặp liên tục).
+- **Nguồn:** Chris Lu, `4c9cbf72bc` (#11067).
+- **Hệ quả:** đoạn "quick check" riêng trong GET, HEAD và attributes sinh ra để né 12,7 giây đó. Từ PR này `getLatestObjectVersion` tự làm được việc ấy, nên ba bản chép không còn lý do tồn tại, và mỗi bản lại phải sửa riêng.
+- **Test canh giữ:** `TestLookupVersionsEntryTerminalErrorsSkipTheLadder`, `TestLookupVersionsEntryTransientErrorsStillRetry`.
+- **Mức tin cậy:** đã chạy test. Phần hệ quả: đã thử bỏ ba bản chép trên nhánh của PR 93, 2.048 test của `weed/s3api` vẫn pass.
+
+### VER-08: Xoá hỏng thì kiểm tra lại đúng một lần
+
+- **Quy tắc:** lần đọc trước khi xoá được thử lại. Lần kiểm tra sau khi xoá hỏng thì không, trả lỗi để bên gọi làm lại.
+- **Lý do:** bên gọi (client, lifecycle) đã có vòng thử lại của nó. Hai tầng thử lại nhân thời gian chờ lên.
+- **Nguồn:** `10ea662522` (#12482), đổi ngay trong PR.
+- **Test canh giữ:** `TestDeleteSpecificObjectVersionRecheckDoesNotRetry`, `TestDeleteSpecificObjectVersionRetriesTransientLookup`.
+- **Mức tin cậy:** đã chạy test. Phần lý do là suy đoán riêng.
+
+## Đường đọc có ghi
+
+### VER-09: Lần đọc sửa con trỏ thì phải ghi có điều kiện
+
+- **Quy tắc:** ghi kèm `IF_ENTRY_EQUAL` trên bản vừa đọc lại. Thua thì bỏ, vẫn trả kết quả đã quét.
+- **Lý do:** một PUT hoặc DELETE xen vào lúc đang quét sẽ bị lần đọc này lùi lại.
+- **Nguồn:** `576837f1b2` (#11627), từ một nhận xét review của #11618.
+- **Test canh giữ:** `TestAnonymousObjectACLHealPointerConcurrentWriter`, `TestClearStaleLatestVersionPointerConcurrentWriter`.
+- **Mức tin cậy:** đã chạy test.
+
+### VER-10: Vừa được ghi thì chưa sửa, đợi 10 phút
+
+- **Quy tắc:** con trỏ trỏ tới file chưa có, hoặc thư mục `.versions` trống, mà mới ghi trong 10 phút thì chỉ trả lời từ kết quả quét, không ghi và không xoá.
+- **Lý do:** `filer.sync` hai chiều chuyển thư mục, con trỏ và file **không theo thứ tự**. Lần đọc ở cụm B sửa hoặc xoá thứ đang trên đường tới, rồi thay đổi đó nhân ngược về cụm A và mất dữ liệu thật.
+- **Nguồn:** Chris Lu, `96321141cc` (#13063). Alex Hu, `8e396e3876` (#14159), đo được 8 key mất trên 2.400.
+- **Test canh giữ:** `TestHealVersionsPointerInFlight`, `TestHealPointerlessKeepsEmptyDirWhenJustStored`, `TestVersionPointerGraceLeft`.
+- **Mức tin cậy:** đã chạy test.
+- **Còn hở:** xem [VER-13](#ver-13-cờ-null-tới-trước-object-null).
+
+### VER-11: Listing không ghi
+
+- **Quy tắc:** listing gặp con trỏ trống thì quét, không lưu con trỏ.
+- **Lý do:** một lần listing chạm rất nhiều object, mỗi object một lần ghi là quá đắt.
+- **Nguồn:** Chris Lu, `6c1fd3aeab` (#9841), ghi rõ "Read-only on purpose".
+- **Test canh giữ:** không có test riêng.
+- **Mức tin cậy:** đã đọc code.
+
+### VER-12: Trên bucket suspended, dấu mới ghi trước, bản cũ xoá sau
+
+- **Quy tắc:** expiration ghi delete marker trước rồi mới xoá bản null. PUT ghi bản null, xoá con trỏ và xoá marker trong **một** transaction ở filer chủ.
+- **Lý do:** hỏng giữa hai bước thì key phải đọc ra trạng thái mới, không được lộ version cũ.
+- **Nguồn:** Chris Lu, `5f7fefadae` (#12664), `276f516d1e` (#14026).
+- **Test canh giữ:** `TestLifecycleDelete_SuspendedMarkerFailureLeavesNullForRetry`, `TestSuspendedPutRetiresPointerBeforeConditionalDelete`.
+- **Mức tin cậy:** đã chạy test.
+
+## Còn hở trên master
+
+Hai mục dưới đây là phát hiện riêng, chưa có PR và chưa có ai xác nhận.
+
+### VER-13: Cờ null tới trước object null
+
+- **Quy tắc:** có cờ `ExtNullVersionIsLatestKey` mà chưa thấy bản null, thư mục lại vừa ghi, thì không nên lưu con trỏ.
+- **Lý do:** với `filer.sync` hai chiều, cờ (chỉ là metadata) có thể tới cụm B trước object null (phải chép dữ liệu). Một GET lúc đó lưu con trỏ về version cũ. Object null tới sau vẫn bị che, và con trỏ sai nhân ngược về cụm A. VER-10 chưa phủ trường hợp này, vì thư mục không có con trỏ thì được sửa ngay.
+- **Nguồn:** đọc `healStaleLatestVersionPointer` và `filer_sync_jobs.go`. Chạy thử với filer giả trên `2918769d7d`: sau khi object null tới, lần đọc kế vẫn ra version cũ.
+- **Test canh giữ:** chưa có. `TestHealPointerlessVersionsEntryIgnoresRecentCommit` giữ hành vi "sửa ngay" khi **không** có cờ, nên bản sửa phải dựa vào cờ.
+- **Mức tin cậy:** phần gateway đã chạy thử. Thứ tự tới của `filer.sync` mới đọc code, chưa dựng hai cụm thật.
+
+### VER-14: Ghi vào bucket suspended che lỗi đọc `.versions`
+
+- **Quy tắc:** `updateIsLatestFlagsForSuspendedVersioning` phải phân biệt "không có thư mục" với "không đọc được".
+- **Lý do:** hiện mọi lỗi đều thành "không có gì để làm" và hàm báo thành công. Con trỏ cũ còn nguyên, nên client ghi xong mà đọc ra bản cũ. Multipart cố ý trả lỗi khi bước này hỏng, nhưng lỗi đã bị che nên nó vẫn trả 200.
+- **Nguồn:** đọc code, và chạy thử trên `2918769d7d`: lỗi đọc cho kết quả thành công với con trỏ cũ.
+- **Phạm vi hẹp:** gần như chỉ xảy ra khi gateway chưa biết vòng lock. Có filer chủ thì PUT, COPY và multipart làm việc này trong transaction. Hai nhánh tiếp tục một multipart dở dang vẫn gọi hàm này cả khi có filer chủ.
+- **Test canh giữ:** chưa có.
+- **Mức tin cậy:** đã chạy thử với filer giả.

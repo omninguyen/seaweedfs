@@ -4,6 +4,17 @@ Trả lời đủ 7 câu trước khi mở PR. Câu nào chưa trả lời đư�
 
 Checklist làm giảm rủi ro, không bảo đảm hết bug.
 
+Bảy câu chỉ hỏi hướng đang chọn **có đủ không**. Chúng không hỏi có hướng nào **tốt hơn không**. Phần dưới đây làm việc đó, và phải làm trước.
+
+## Trước khi chọn hướng sửa
+
+1. **Đọc quyết định đã có.** Tìm PR đã viết và đã sửa đoạn code này (`git log -S`, `git log -L`). Đọc cả phần review, không chỉ commit và mô tả: thiết kế hay đổi giữa chừng mà mô tả không được cập nhật ([VER-01](modules/s3-versioned-read.md)).
+2. **Hỏi lý do của code sắp sửa còn đúng không.** Đoạn né một vấn đề cũ có thể đã thừa từ khi vấn đề đó được sửa ở nơi khác ([VER-07](modules/s3-versioned-read.md)).
+3. **Viết ra ít nhất hai hướng**, trong đó một hướng **bớt code** thay vì thêm. So: sửa ở mấy chỗ, còn bản chép nào không, số lần gọi filer, thay đổi vận hành.
+4. **Tạm gác checklist một lúc.** Nếu được viết lại đoạn này từ đầu thì sẽ viết thế nào? Hướng đó khác hướng đang chọn ở đâu, và vì sao không chọn nó?
+
+Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn là đã cân nhắc và ghi lại lý do.
+
 ## 1. Gốc
 
 > Giá trị sai sinh ra ở đâu? Bản sửa có tới được chỗ đó không, hay chỉ vá ở nơi nó lộ ra?
@@ -18,6 +29,8 @@ Checklist làm giảm rủi ro, không bảo đảm hết bug.
 
 - Tìm theo tên hàm được gọi, theo khoá attribute, theo cặp thao tác (kiểm tra rồi ghi, đọc rồi ghi lại cả map).
 - Soát các cặp hay bị quên: bảng và view; commit và transaction; create, stage-create và create-on-commit; REST và S3 Tables; bảng và bucket; worker và gateway.
+- Với S3 gateway: GET, HEAD, attributes, copy và listing; có điều kiện và không điều kiện; có filer chủ và không có; đường đọc và đường ghi của cùng dữ liệu.
+- Phải thêm cùng một nhánh `if` vào từ ba chỗ trở lên thì dừng lại: gộp các bản chép thường là bản sửa đúng hơn ([REG-17](fix-regressions.md)).
 - Đây là thiếu sót hay gặp nhất trong lịch sử của ba module Iceberg: xem [REG-01 đến REG-05](fix-regressions.md).
 
 ## 3. Bên phụ thuộc
@@ -34,6 +47,7 @@ Checklist làm giảm rủi ro, không bảo đảm hết bug.
 - Với mỗi cặp đọc rồi ghi, thử bốn trường hợp: bị sửa, bị xoá, bị xoá rồi tạo lại cùng tên, bị đổi tên.
 - Lần ghi có điều kiện theo đúng thứ đã đọc không? Điều kiện có đủ mạnh không (cùng tên, cùng version, cùng UUID đều có thể trùng)?
 - Mất câu trả lời thì có dọn nhầm thứ đã ghi thành công không?
+- Đường **đọc** có ghi gì không? Tự sửa trong lúc đọc phải có điều kiện, và phải chắc chắn dữ liệu sai thật chứ không phải chưa tới ([VER-09, VER-10](modules/s3-versioned-read.md)).
 
 ## 5. Đầu vào biên
 
@@ -48,6 +62,7 @@ Checklist làm giảm rủi ro, không bảo đảm hết bug.
 > Bản sửa chạy thế nào trên cụm thật?
 
 - **Nhiều máy:** master, filer, volume ở IP khác nhau, sau proxy, sau hostname.
+- **Nhiều cụm:** `filer.sync` hai chiều chuyển thư mục, attribute và file không theo thứ tự, và nhân ngược mọi thứ cụm kia tự ghi.
 - **Nâng cấp cuốn chiếu:** gateway mới nói chuyện với filer cũ, worker cũ gửi form cũ lên admin mới.
 - **Hạ cấp:** bản cũ đọc được dữ liệu bản mới ghi không?
 - **Cấu hình mặc định:** người không đổi gì có thấy hành vi khác không? Cài đặt mới phải mặc định giữ hành vi cũ.
@@ -77,6 +92,8 @@ Checklist làm giảm rủi ro, không bảo đảm hết bug.
 ```markdown
 | Câu hỏi | Trả lời |
 | --- | --- |
+| Quyết định đã có | PR nào, họ chọn gì, vì sao |
+| Hướng đã cân nhắc | hướng khác là gì, vì sao không chọn |
 | Gốc | |
 | Chỗ tương tự | đã tìm ở đâu, sửa hay để lại, vì sao |
 | Bên phụ thuộc | |
