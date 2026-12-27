@@ -68,6 +68,8 @@ Dẫn: [CAT-07](modules/iceberg-catalog.md), [ICE-21](modules/iceberg-worker.md)
 
 Không chắc file có được dùng không thì giữ. Không chắc bound đúng không thì bỏ trống. Không chắc policy nghĩa là gì thì không cấp quyền. Nhưng siết quyền phải tính tới cụm nhiều máy: xem [REG-08](fix-regressions.md).
 
+Trường loại trừ (`NotResource`, `NotPrincipal`) hỏng theo chiều ngược: mẫu không khớp ai thì không loại trừ ai, nên `Allow` thành cấp cho tất cả. Vì vậy `Allow` có biến không giải được trong trường loại trừ thì không cấp gì, còn `Deny` vẫn áp dụng. Nguồn: `2535e0d2b2` (#14412) cho `NotResource`, test `TestNotResourceAllowWithUnresolvedVariable` (đã chạy test). PR 83 của fork (chưa merge) làm vậy cho `NotPrincipal` ở `weed/iam/policy`. S3 policy engine chưa làm cho `NotPrincipal`, nhưng bucket policy có trường này bị từ chối khi lưu.
+
 Dẫn: [ICE-09, ICE-17](modules/iceberg-worker.md), [S3T-16](modules/s3tables.md).
 
 ### PAT-11: Lỗi của một mục không lan sang mục khác
