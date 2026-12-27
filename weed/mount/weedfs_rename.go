@@ -583,11 +583,11 @@ func (wfs *WFS) Rename(cancel <-chan struct{}, in *fuse.RenameIn, oldName string
 	ctx, cancelFunc := ctxFromCancel(cancel)
 	defer cancelFunc()
 	// RENAME_NOREPLACE is the filer's check, under its locks; a filer that
-	// does not make it would replace the target, so nothing is sent to one.
-	// A filer that cannot be asked is not one without the check: EINVAL would
-	// send the caller to a lookup-then-rename fallback.
+	// does not make it would replace the target, so nothing is sent while there
+	// is one. A filer that cannot be asked is not one without the check: EINVAL
+	// would send the caller to a lookup-then-rename fallback.
 	if in.Flags == RenameNoReplace {
-		if checks, err := wfs.filerHasCapability(ctx, filer_pb.CapabilityRenameNoReplace); err != nil {
+		if checks, err := wfs.everyFilerChecksNoReplace(ctx); err != nil {
 			glog.V(0).Infof("Rename %s => %s: read the filer's capabilities: %v", oldPath, newPath, err)
 			return fuse.EIO
 		} else if !checks {
@@ -885,9 +885,10 @@ func (wfs *WFS) Rename(cancel <-chan struct{}, in *fuse.RenameIn, oldName string
 			}
 		}
 		source := wfs.renameSource(oldPath, mappedSourceInode, oldEntry)
+		left := replacedInode != 0 && wfs.leftBeforeRename(ctx, replacedInode, newPath)
 		var err error
 		movedTsNs, err = wfs.doRename(context.Background(), request, oldPath, newPath, source, mappedSourceInode, &newPathLock)
-		if err == nil && replacedInode != 0 {
+		if err == nil && replacedInode != 0 && !left {
 			// Under the publication locks: a flush of the destination that
 			// waited for the rename sees the mark, or its new name, and leaves
 			// the new content alone; after a refused rename it publishes.
