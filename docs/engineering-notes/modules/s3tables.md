@@ -142,6 +142,7 @@ Phạm vi: `weed/s3api/s3tables`, gồm cả row ingestion (`rowchannel`, `rowin
 
 - **Quy tắc:** từ chối khi lưu policy có condition không dùng được. Policy đã lưu sẵn mà không hiểu được thì Allow không cấp quyền, Deny vẫn chặn.
 - **Lý do:** condition trên khoá không bao giờ có giá trị thì Deny không bao giờ chạy. `NaN` qua được `ParseFloat` nhưng mọi phép so với nó đều sai.
+- **Cũng áp dụng cho trường `Not*`:** PR 92 của fork (chưa merge) từ chối `NotPrincipal`, `NotAction`, `NotResource` khi lưu. Commit đầu chỉ chặn lúc lưu nên policy có sẵn vẫn mở quyền, commit sau mới xử lý theo quy tắc này. Bài học: chặn ở nơi lưu thì phải hỏi luôn dữ liệu đã nằm sẵn, xem S3T-10.
 - **Nguồn:** `15ff5c113a` (#12389).
 - **Test canh giữ:** `TestPutPolicyRejectsUnusableCondition`, `TestStoredKeylessAllowDoesNotGrant`.
 - **Mức tin cậy:** đã chạy test.
