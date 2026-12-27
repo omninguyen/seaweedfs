@@ -640,7 +640,7 @@ func (e *PolicyEngine) statementApplies(statement *Statement, evalCtx *Evaluatio
 			return false
 		}
 	}
-	if statement.NotPrincipal != nil && isNotPrincipal(statement.NotPrincipal, evalCtx) {
+	if statement.NotPrincipal != nil && excludedByNotPrincipal(statement, evalCtx) {
 		return false
 	}
 
@@ -795,13 +795,19 @@ func (e *PolicyEngine) matchesPrincipal(principal interface{}, evalCtx *Evaluati
 	return false
 }
 
-// isNotPrincipal reports whether NotPrincipal lists the caller, which takes the statement
-// away from them. One entry of any type is enough, and an entry can hold wildcards: the
-// S3 policy engine reads the NotPrincipal of the same bucket policies this way.
-func isNotPrincipal(notPrincipal interface{}, evalCtx *EvaluationContext) bool {
+// excludedByNotPrincipal reports whether NotPrincipal takes the caller out of the
+// statement. One entry of any type is enough, and an entry can hold wildcards: the
+// S3 policy engine reads the NotPrincipal of the same bucket policies this way. An
+// Allow whose NotPrincipal names a variable the request does not supply grants
+// nothing, as with NotResource.
+func excludedByNotPrincipal(statement *Statement, evalCtx *EvaluationContext) bool {
 	lists := func(entries interface{}, contextKey string) bool {
+		patterns := conditionStrings(entries)
+		if statement.Effect == "Allow" && hasUnresolvedVariable(patterns, evalCtx) {
+			return true
+		}
 		caller, _ := evalCtx.RequestContext[contextKey].(string)
-		for _, entry := range conditionStrings(entries) {
+		for _, entry := range patterns {
 			if entry == "*" || caller != "" && awsIAMResourceMatch(entry, caller, evalCtx) {
 				return true
 			}
@@ -809,9 +815,9 @@ func isNotPrincipal(notPrincipal interface{}, evalCtx *EvaluationContext) bool {
 		return false
 	}
 
-	byType, ok := notPrincipal.(map[string]interface{})
+	byType, ok := statement.NotPrincipal.(map[string]interface{})
 	if !ok {
-		return lists(notPrincipal, "principal")
+		return lists(statement.NotPrincipal, "principal")
 	}
 	for principalType, entries := range byType {
 		if lists(entries, getPrincipalContextKey(principalType)) {
