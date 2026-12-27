@@ -84,6 +84,15 @@ Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, v�
 - **Test canh giữ:** `TestDeleteSpecificObjectVersionRecheckDoesNotRetry`, `TestDeleteSpecificObjectVersionRetriesTransientLookup`.
 - **Mức tin cậy:** đã chạy test. Phần lý do là suy đoán riêng.
 
+### VER-17: Đọc lại bị lỗi thì đừng ghi đè kết quả đã có
+
+- **Quy tắc:** trong vòng thử lại, gán kết quả vào biến riêng rồi mới thay biến cũ. Lần đọc lại thất bại thì trả lỗi, không thấy thì dùng nhánh "không có".
+- **Lý do:** `.versions` chưa có metadata thì `doGetLatestObjectVersion` đọc lại tối đa 3 lần. Lần đọc lại hỏng làm biến thành `nil`, rồi dòng sau dùng tiếp nên panic. HTTP chỉ mất kết nối, còn lifecycle đi qua gRPC nên cả gateway dừng.
+- **Khi nào gặp:** filer lỗi đúng lúc đó, hoặc không cần lỗi nào: có người đọc khi version cuối vừa bị xoá. Trên server thật là 11 panic trong 250 lần xoá.
+- **Nguồn:** có từ `e00c6ca949` (#7231). Gemini Neon tìm ra khi review PR 93 ở fork, commit thứ ba của PR 93 (chưa merge) sửa.
+- **Test canh giữ:** `TestVersionsDirectoryWithoutMetadataIsReadAgain`, mới có trên nhánh của PR 93.
+- **Mức tin cậy:** đã chạy trên server thật. Riêng phần lifecycle làm dừng tiến trình: đã chạy test với gRPC server.
+
 ## Đường đọc có ghi
 
 ### VER-09: Lần đọc sửa con trỏ thì phải ghi có điều kiện
@@ -121,7 +130,7 @@ Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, v�
 
 ## Còn hở trên master
 
-Hai mục dưới đây là phát hiện riêng, chưa có PR và chưa có ai xác nhận.
+Ba mục dưới đây là phát hiện riêng, chưa có PR và chưa có ai xác nhận.
 
 ### VER-13: Cờ null tới trước object null
 
@@ -139,6 +148,14 @@ Hai mục dưới đây là phát hiện riêng, chưa có PR và chưa có ai x
 - **Phạm vi hẹp:** gần như chỉ xảy ra khi gateway chưa biết vòng lock. Có filer chủ thì PUT, COPY và multipart làm việc này trong transaction. Hai nhánh tiếp tục một multipart dở dang vẫn gọi hàm này cả khi có filer chủ.
 - **Test canh giữ:** chưa có.
 - **Mức tin cậy:** đã chạy thử với filer giả.
+
+### VER-18: Copy từ bucket suspended lấy nhầm bản null cũ
+
+- **Quy tắc:** nguồn của copy phải là đúng bản mà GET trả về.
+- **Lý do:** `resolveSuspendedCopySourceEntry` lấy object ở đường dẫn thường trước, không xem con trỏ. Bucket có object từ trước versioning, bật versioning, ghi đè, rồi suspended: GET trả bản mới, CopyObject chép bản cũ và báo thành công.
+- **Nguồn:** chạy trên server thật với code `2918769d7d` và nhánh PR 93, cả hai cùng kết quả. Chưa có PR.
+- **Test canh giữ:** chưa có.
+- **Mức tin cậy:** đã chạy trên server thật.
 
 ## Đã biết, quyết định chưa sửa
 

@@ -67,6 +67,7 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 - **Chuyện gì:** cùng một lỗi trên đường tìm version hiện hành được sửa ở từng chỗ một: hàm đọc chung `c27d7fe5a4` (#12083), đường xoá `10ea662522` (#12482), cập nhật object lock `249f04e63a` (#12592), rồi GET, HEAD và attributes `4cb096e32f` (#13289). PR 93 ở fork là lần thứ năm, cho nhánh bản null.
 - **Vì sao lọt:** #12083 tự ghi trong mô tả rằng hàm bên cạnh "has the same collapse pattern" và để lại. #13289 sửa nhánh có con trỏ, không sửa nhánh bản null nằm ngay bên dưới. Ba handler chép cùng một đoạn, nên phải sửa đủ ba nơi.
 - **PR 93 cũng sót ở commit đầu:** `versionMissCode` vẫn trả 404 khi lần tìm delete marker của bản null thất bại, và GET có điều kiện hoặc có tên version trả 500 ở chỗ GET thường trả 503. CodeRabbit tìm ra, không phải checklist. Commit `65fb4fd710` sửa cả ba và bỏ ba bản chép.
+- **Và sót lần nữa:** nhánh đọc lại `.versions` nằm ngay trong hàm đang sửa vẫn panic, xem VER-17. Khi sửa một hàm thì đọc hết mọi lần gọi filer trong hàm đó, kể cả trong vòng thử lại.
 - **Còn lại:** ghi có điều kiện (`checkConditionalHeaders`) vẫn trả 500 khi lần đọc thất bại. Không sai dữ liệu, nên PR 93 không đụng tới.
 - **Bài học:** với một lớp lỗi, tìm theo **mẫu code** (mọi nơi kiểm tra `err == nil` hoặc `err != nil` sau một lần đọc filer), không tìm theo triệu chứng. Bỏ được bản chép thì bỏ.
 
