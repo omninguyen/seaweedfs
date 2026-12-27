@@ -8,8 +8,8 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 
 | Kiểu sót | Mục | Câu trong checklist |
 | --- | --- | --- |
-| Vá một chỗ, sót chỗ làm cùng việc | REG-01 đến REG-05 | 2. Chỗ tương tự |
-| Vá nơi lộ lỗi, chưa tới gốc | REG-06, REG-07, REG-13 | 1. Gốc |
+| Vá một chỗ, sót chỗ làm cùng việc | REG-01 đến REG-05, REG-16 | 2. Chỗ tương tự |
+| Vá nơi lộ lỗi, chưa tới gốc | REG-06, REG-07, REG-13, REG-15 | 1. Gốc |
 | Siết kiểm tra làm hỏng cụm thật | REG-08 | 6. Production |
 | Đổi hành vi mà bên khác đang dựa vào | REG-09 đến REG-12 | 3. Bên phụ thuộc |
 | Lùi cả bản sửa đúng cùng với bản sửa sai | REG-14 | 6. Production |
@@ -54,6 +54,14 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 
 - **Vì sao lọt:** bản sửa dừng ở nơi báo cáo lỗi chỉ tới. Hàng 2 và 3 còn là **hệ quả của chính bản sửa**: khi A đổi hành vi, B đang dựa vào A thành sai.
 
+### REG-16: Bản copy đảo thứ tự các chunk chồng nhau
+
+- **Lần đầu:** `780760fccc` (#11884) xếp chunk đích theo thời gian của chunk nguồn, nhưng chỉ cho `UploadPartCopy`.
+- **Sót:** `CopyObject` và `RenameObject`, vá ở `35300894f3` (#14607) hơn hai tháng sau. File từng được sửa tại chỗ qua mount có thể ra bản copy mang dữ liệu cũ.
+- **Lộ thêm khi soát:** `RenameObject` của một key có key lồng bên dưới copy các manifest như thể chúng là dữ liệu, rồi xoá nguồn, tức mất dữ liệu.
+- **Cách tìm lần sau:** liệt kê mọi nơi tạo danh sách chunk mới từ một entry có sẵn, rồi hỏi hai câu: thứ tự chồng nhau có giữ không, manifest đã mở chưa.
+- **Test canh giữ:** `TestCopyObjectPreservesSourcePrecedence`, `TestRenameKeyHoldingNestedKeysCopiesTheObject`.
+
 ## Vá nơi lộ lỗi, chưa tới gốc
 
 ### REG-06: Version suy từ tên file metadata
@@ -74,6 +82,15 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 - **Lần đầu:** `6cab199400` (#9527) bỏ phép cộng ở worker Iceberg.
 - **Sót:** worker chạy script admin nhận cùng giá trị đó và vẫn cộng thêm.
 - **Gốc:** admin chỉ gửi địa chỉ gRPC, nên nơi nhận không biết có phải đổi hay không. `87fdea5330` (#9600) gửi địa chỉ đầy đủ, nơi dùng tự đổi khi kết nối, và đổi tên trường cho khớp nội dung.
+
+### REG-15: Dọn upload thất bại xoá nhầm chunk của upload khác
+
+- **Bối cảnh:** một file id có thể được cấp hai lần khi master đổi. Upload thất bại dọn theo file id, nên có thể xoá chunk của upload kia, vốn đã được báo thành công.
+- **Lần đầu:** `90c9e9f419` (#14564) không dọn khi volume server báo id đã có người dùng.
+- **Sót:** volume server đang tắt thì không báo được gì, nên bước dọn vẫn chạy và xoá nhầm khi nó sống lại.
+- **Gốc:** không quyết định theo lỗi nhận được. `500e659fa9` (#14567) đưa mọi upload thất bại qua lệnh xoá có kiểm cookie, để nơi giữ dữ liệu tự từ chối.
+- **Bài học:** mất câu trả lời là "không biết", xem [PAT-08](patterns.md). Điều kiện xoá phải do bên giữ dữ liệu kiểm, xem [PAT-04](patterns.md).
+- **Test canh giữ:** `TestFailedUploadsAreDeletedByTheirCookies`, `TestFailedUploadDeletedWhereItIsStored`.
 
 ## Siết kiểm tra làm hỏng cụm thật
 

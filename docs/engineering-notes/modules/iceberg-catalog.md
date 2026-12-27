@@ -171,6 +171,16 @@ Phạm vi: `weed/s3api/iceberg`. Đây là lớp HTTP theo chuẩn Iceberg REST,
 - **Test canh giữ:** `TestVendedLoadAnswerIsNoStore`, `TestWriteLoadResultVariesOnTheDelegationHeader`.
 - **Mức tin cậy:** đã chạy test.
 
+### CAT-21: Trust policy của role cấp credential được xét với điều kiện của request
+
+- **Quy tắc:** đường nào cấp credential cũng phải đưa các khoá của request (IP nguồn, tên phiên, thời hạn được xin) vào context trước. Hai cổng Iceberg và Lance làm việc này bằng middleware `WithTrustConditions`.
+- **Lý do:** trust policy được xét hai lần, ở IAM manager rồi ở STS service, và cả hai phải thấy cùng một request. Thiếu khoá thì role có `Condition` từ chối mọi người, còn điều kiện dạng `...IfExists` thì cho qua tất cả.
+- **Khi nâng cấp:** trước bản này, `Condition` của câu Allow cho credential bị bỏ qua. Role đang chạy với điều kiện sai sẽ thôi cấp credential.
+- **Kèm theo:** thao tác nội bộ của S3 Vectors không xin credential nữa, và khai báo bảng Lance vẫn thành công khi việc cấp credential bị từ chối.
+- **Nguồn:** Yip Leo và Chris Lu, `bb34cea1ad` (#14570).
+- **Test canh giữ:** `TestVendingFollowsTheConditionsOfTheTrustPolicy`, `TestCredentialsTrustPolicySeesTheRequestedDuration`, `TestDescribeTableInternalVendsNothing`, `TestDeclareAnswersWithoutCredentialsWhenTheVendIsRefused`.
+- **Mức tin cậy:** đã chạy test.
+
 ## Tạo và gỡ bảng, view
 
 ### CAT-19: Ghi file trước, đăng ký record sau

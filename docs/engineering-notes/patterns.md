@@ -101,3 +101,13 @@ Dẫn: [CAT-09](modules/iceberg-catalog.md), [ICE-29](modules/iceberg-worker.md)
 `DeleteEntry` trả lỗi trong `resp.Error`, không phải lúc nào cũng là lỗi gRPC. Dùng `filer_pb.DoRemove`. Nếu lần xoá có **điều kiện**, đừng dùng `DoRemoveRequest`: nó coi "không tìm thấy" trong lỗi điều kiện là đã xoá xong.
 
 Nguồn: Chris Lu, `9e06e1d0f9` (#11003); `a94edebf00` (#12276). Test: `TestDeleteDirectoryIfMatchesReportsAVanishedEntry`, `TestDeleteDirectoryIfMatchesReportsResponseError`. Mức tin cậy: đã chạy test.
+
+### PAT-16: Hỏi "có phải không tìm thấy" bằng `filer_pb.IsLookupMiss`
+
+Filer trả `ErrNotFound` thô qua gRPC, nên phía gọi nhận mã `Unknown` kèm một dòng chữ, không phải `NotFound`. So với `codes.NotFound` hoặc `errors.Is` trên lỗi gRPC thô thì không bao giờ khớp, và "không có" bị coi là "đọc lỗi". Dùng `filer_pb.IsLookupMiss`, hoặc gọi qua `filer_pb.LookupEntry`.
+
+Filer giả trong test phải trả đúng thứ filer thật trả. Filer giả trả `NotFound` làm test xanh trong khi code hỏng trên cụm thật.
+
+Ví dụ còn trên master: `isNotFoundPolicyStoreError` của kho policy IAM, nên policy còn ở tên file cũ không đọc được. Đang sửa ở omninguyen/seaweedfs#82, chưa merge.
+
+Nguồn: `1939a6fa82` (#14107) thêm hàm này; đối chiếu `LookupDirectoryEntry` của filer và một filer thật. Mức tin cậy: đã đọc code, không có test riêng cho hàm này.
