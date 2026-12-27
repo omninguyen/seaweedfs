@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/seaweedfs/seaweedfs/weed/pb"
 	"github.com/seaweedfs/seaweedfs/weed/pb/filer_pb"
@@ -26,6 +27,8 @@ type policyStoreTestFilerServer struct {
 	filer_pb.UnimplementedSeaweedFilerServer
 	mu      sync.RWMutex
 	entries map[string]*filer_pb.Entry
+
+	afterLookup func(name string) // runs once a lookup has its answer
 }
 
 func newPolicyStoreTestFilerServer() *policyStoreTestFilerServer {
@@ -35,6 +38,9 @@ func newPolicyStoreTestFilerServer() *policyStoreTestFilerServer {
 }
 
 func (s *policyStoreTestFilerServer) LookupDirectoryEntry(_ context.Context, req *filer_pb.LookupDirectoryEntryRequest) (*filer_pb.LookupDirectoryEntryResponse, error) {
+	if s.afterLookup != nil {
+		defer s.afterLookup(req.Name)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -108,8 +114,12 @@ func (s *policyStoreTestFilerServer) DeleteEntry(_ context.Context, req *filer_p
 	defer s.mu.Unlock()
 
 	key := policyStoreTestEntryKey(req.Directory, req.Name)
-	if _, found := s.entries[key]; !found {
+	entry, found := s.entries[key]
+	if !found {
 		return nil, status.Error(codes.NotFound, filer_pb.ErrNotFound.Error())
+	}
+	if cutoff := req.IfNotModifiedAfter; cutoff > 0 && entry.GetAttributes().GetMtime() > cutoff {
+		return &filer_pb.DeleteEntryResponse{}, nil // as the filer does: it keeps the file and reports no error
 	}
 
 	delete(s.entries, key)
@@ -269,6 +279,10 @@ func TestFilerPolicyStoreKeepsPolicyNamedLikeALegacyFile(t *testing.T) {
 		"saved by the IAM API": func(t *testing.T, store *FilerPolicyStore, server *policyStoreTestFilerServer) {
 			server.putIAMPolicy(t, store.basePath, "policy_readonly", other)
 		},
+		"saved by the IAM API without an MD5": func(t *testing.T, store *FilerPolicyStore, server *policyStoreTestFilerServer) {
+			server.putIAMPolicy(t, store.basePath, "policy_readonly", other)
+			server.entries[policyStoreTestEntryKey(store.basePath, "policy_readonly.json")].Attributes.Md5 = nil
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store, server := newTestFilerPolicyStore(t)
@@ -316,6 +330,37 @@ func TestFilerPolicyStoreStillReadsLegacyFiles(t *testing.T) {
 	assert.False(t, server.hasEntry(store.basePath, "policy_old.json"))
 	_, err = store.GetPolicy(ctx, "", "old")
 	assert.Error(t, err)
+}
+
+// A policy "policy_old" saved while the legacy file of "old" is being removed takes that
+// file's place, and must not be removed in its stead.
+func TestFilerPolicyStoreKeepsPolicySavedDuringLegacyCleanup(t *testing.T) {
+	ctx := context.Background()
+	document := testPolicyDocument("s3:GetObject", "arn:aws:s3:::old/*")
+
+	for name, change := range map[string]func(*FilerPolicyStore) error{
+		"storing old":  func(store *FilerPolicyStore) error { return store.StorePolicy(ctx, "", "old", document) },
+		"deleting old": func(store *FilerPolicyStore) error { return store.DeletePolicy(ctx, "", "old") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, server := newTestFilerPolicyStore(t)
+			server.putPolicyFile(t, store.basePath, "policy_old.json", document)
+			server.entries[policyStoreTestEntryKey(store.basePath, "policy_old.json")].Attributes = &filer_pb.FuseAttributes{
+				FileMode: 0600,
+				Mtime:    time.Now().Add(-time.Hour).Unix(),
+			}
+			server.afterLookup = func(fileName string) {
+				if fileName == "policy_old.json" {
+					server.afterLookup = nil
+					assert.NoError(t, store.StorePolicy(ctx, "", "policy_old", document))
+				}
+			}
+
+			require.NoError(t, change(store))
+			assert.Nil(t, server.afterLookup, "policy_old was never saved")
+			assert.True(t, server.hasEntry(store.basePath, "policy_old.json"))
+		})
+	}
 }
 
 func TestCopyPolicyDocumentClonesConditionState(t *testing.T) {

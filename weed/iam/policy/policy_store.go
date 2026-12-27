@@ -495,6 +495,8 @@ func (s *FilerPolicyStore) deleteLegacyPolicyFileIfPresent(ctx context.Context, 
 		IsDeleteData:         true,
 		IsRecursive:          false,
 		IgnoreRecursiveError: false,
+		// Keep a policy named "policy_<name>" that was saved here since the lookup.
+		IfNotModifiedAfter: found.Entry.GetAttributes().GetMtime(),
 	})
 	if err != nil {
 		if isNotFoundPolicyStoreError(err) {
