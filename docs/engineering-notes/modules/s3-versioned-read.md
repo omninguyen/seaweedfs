@@ -71,9 +71,10 @@ Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, v�
 - **Quy tắc:** chỉ thử lại khi `isRetryableFilerErr`. Đọc `.versions` mà gặp "không có" thì đi tiếp ngay.
 - **Lý do:** thử lại cả "không có" làm mỗi lệnh hỏi retention của key chưa tồn tại chờ 12,7 giây (Veeam gặp liên tục).
 - **Nguồn:** Chris Lu, `4c9cbf72bc` (#11067).
-- **Hệ quả:** đoạn "quick check" riêng trong GET, HEAD và attributes sinh ra để né 12,7 giây đó. Từ PR này `getLatestObjectVersion` tự làm được việc ấy, nên ba bản chép không còn lý do tồn tại, và mỗi bản lại phải sửa riêng.
+- **Hệ quả:** đoạn "quick check" riêng trong GET, HEAD và attributes sinh ra để né 12,7 giây đó. Từ PR này `getLatestObjectVersion` tự làm được việc ấy, nên ba bản chép không còn lý do tồn tại, và mỗi bản lại phải sửa riêng. PR 93 ở fork bỏ cả ba (`65fb4fd710`, chưa merge).
+- **Khi bỏ bản chép, chú ý:** bản chép vô tình cho GET, HEAD và attributes thêm một lần đọc `.versions` sau lỗi hết hạn chờ (`DeadlineExceeded`). Hàm chung coi lỗi đó là kết thúc, nên bỏ bản chép thì trả 503 ngay. Lỗi mất kết nối (`Unavailable`) vẫn được thử lại.
 - **Test canh giữ:** `TestLookupVersionsEntryTerminalErrorsSkipTheLadder`, `TestLookupVersionsEntryTransientErrorsStillRetry`.
-- **Mức tin cậy:** đã chạy test. Phần hệ quả: đã thử bỏ ba bản chép trên nhánh của PR 93, 2.048 test của `weed/s3api` vẫn pass.
+- **Mức tin cậy:** đã chạy test. Phần bỏ bản chép: đã chạy 2.048 test của `weed/s3api` trên nhánh của PR 93, và so với master trên server thật với một lần đọc bị làm hỏng.
 
 ### VER-08: Xoá hỏng thì kiểm tra lại đúng một lần
 
