@@ -402,6 +402,7 @@
  "weed/iam/sts/session_policy.go": 22,
  "weed/iam/sts/sts_service.go": 22,
  "weed/iam/sts/token_utils.go": 22,
+ "weed/iam/sts/trust_request.go": 22,
  "weed/iam/util/": 22,
  "weed/iam/utils/arn_utils.go": 22,
  "weed/iam/validation.go": 22,

@@ -236,6 +236,11 @@ NAME_COLLISIONS = {
      'weed/server/filer_grpc_server_sub_meta_scope.go', '.send()'),
     ('weed/plugin/worker/worker.go', '.sendHeartbeat()',
      'weed/server/filer_grpc_server_sub_meta_scope.go', '.send()'),
+    # matches is a parameter of matchesResourceV2, descends a field of listPrefetcher
+    ('weed/s3api/auth_signature_v2.go', 'matchesResourceV2()',
+     'weed/s3api/s3notification/match.go', '.matches()'),
+    ('weed/s3api/s3api_object_handlers_list_prefetch.go', '.read()',
+     'weed/s3api/s3api_object_versioning.go', '.descends()'),
 }
 # Types defined outside the graphed files. graphify pins such a type to the
 # first input file that mentions it, so a reference to it would point at a file
