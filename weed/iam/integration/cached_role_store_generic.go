@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/seaweedfs/seaweedfs/weed/glog"
@@ -38,6 +39,11 @@ func (a *RoleStoreAdapter) Delete(ctx context.Context, filerAddress string, key 
 // List implements CacheableStore interface
 func (a *RoleStoreAdapter) List(ctx context.Context, filerAddress string) ([]string, error) {
 	return a.store.ListRoles(ctx, filerAddress)
+}
+
+// IsNotFound implements CacheableStore interface
+func (a *RoleStoreAdapter) IsNotFound(err error) bool {
+	return errors.Is(err, ErrRoleNotFound)
 }
 
 // GenericCachedRoleStore implements RoleStore using the generic cache

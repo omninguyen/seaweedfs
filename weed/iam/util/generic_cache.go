@@ -14,6 +14,8 @@ type CacheableStore[T any] interface {
 	Store(ctx context.Context, filerAddress string, key string, value T) error
 	Delete(ctx context.Context, filerAddress string, key string) error
 	List(ctx context.Context, filerAddress string) ([]string, error)
+	// IsNotFound tells an error of Get that says the item does not exist from a failed read
+	IsNotFound(err error) bool
 }
 
 // CopyFunction defines how to deep copy cached values
@@ -85,6 +87,15 @@ func (c *CachedStore[T]) Get(ctx context.Context, filerAddress string, key strin
 	value, err := c.baseStore.Get(ctx, filerAddress, key)
 	if err != nil {
 		var zero T
+		if c.baseStore.IsNotFound(err) {
+			c.cache.Delete(key)
+			return zero, err
+		}
+		if item != nil {
+			// The store did not answer, so the expired copy is still the best knowledge there is.
+			glog.V(1).Infof("Keep using the expired copy of %s: %v", key, err)
+			return c.copyFunc(item.Value().(T)), nil
+		}
 		return zero, err
 	}
 

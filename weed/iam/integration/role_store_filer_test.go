@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/seaweedfs/seaweedfs/weed/pb"
 	"github.com/seaweedfs/seaweedfs/weed/pb/filer_pb"
@@ -25,13 +26,14 @@ import (
 // roleStoreTestFiler is a filer holding one directory. It evaluates the write
 // conditions FilerRoleStore sends as the filer does, and can run another
 // writer between a role's read and its write (afterLookup) or break a listing
-// stream partway (failListAfter).
+// stream partway (failListAfter), or fail every lookup (lookupErr).
 type roleStoreTestFiler struct {
 	filer_pb.UnimplementedSeaweedFilerServer
 	mu            sync.Mutex
 	entries       map[string]*filer_pb.Entry
 	afterLookup   func()
 	failListAfter int
+	lookupErr     error
 }
 
 func (s *roleStoreTestFiler) LookupDirectoryEntry(_ context.Context, req *filer_pb.LookupDirectoryEntryRequest) (*filer_pb.LookupDirectoryEntryResponse, error) {
@@ -39,7 +41,11 @@ func (s *roleStoreTestFiler) LookupDirectoryEntry(_ context.Context, req *filer_
 	entry, found := s.entries[req.Name]
 	hook := s.afterLookup
 	s.afterLookup = nil
+	lookupErr := s.lookupErr
 	s.mu.Unlock()
+	if lookupErr != nil {
+		return nil, lookupErr
+	}
 	if hook != nil {
 		defer hook()
 	}
@@ -283,4 +289,37 @@ func TestFilerRoleListingFailsOnABrokenStream(t *testing.T) {
 	assert.Error(t, err)
 	assert.Nil(t, attaching)
 	assert.False(t, errors.Is(err, ErrRoleNotFound))
+}
+
+// A session loses its access when its role cannot be read, so a filer error keeps the copy
+// already read. A role deleted on the filer is gone, and stays gone when the filer fails.
+func TestCachedRoleStoreKeepsRoleWhileTheFilerFails(t *testing.T) {
+	const ttl = 50 * time.Millisecond
+	ctx := context.Background()
+	store, filer := newTestFilerRoleStore(t)
+	require.NoError(t, store.StoreRole(ctx, "", "app", &RoleDefinition{RoleName: "app", AttachedPolicies: []string{"reader"}}))
+	cached, err := NewGenericCachedRoleStore(map[string]interface{}{"ttl": ttl.String()}, store.filerAddressProvider)
+	require.NoError(t, err)
+	cached.adapter.store.(*FilerRoleStore).grpcDialOption = store.grpcDialOption
+	fail := func(err error) {
+		filer.mu.Lock()
+		defer filer.mu.Unlock()
+		filer.lookupErr = err
+	}
+	_, err = cached.GetRole(ctx, "", "app")
+	require.NoError(t, err)
+
+	fail(status.Error(codes.Unavailable, "filer store: connection refused"))
+	time.Sleep(2 * ttl)
+	role, err := cached.GetRole(ctx, "", "app")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"reader"}, role.AttachedPolicies)
+
+	fail(filer_pb.ErrNotFound)
+	_, err = cached.GetRole(ctx, "", "app")
+	require.ErrorIs(t, err, ErrRoleNotFound)
+
+	fail(status.Error(codes.Unavailable, "filer store: connection refused"))
+	_, err = cached.GetRole(ctx, "", "app")
+	require.Error(t, err, "the deleted role came back once the filer failed")
 }

@@ -3,11 +3,15 @@ package policy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/seaweedfs/seaweedfs/weed/glog"
 	"github.com/seaweedfs/seaweedfs/weed/iam/util"
+	"github.com/seaweedfs/seaweedfs/weed/pb/filer_pb"
 )
+
+var errPolicyNotFound = errors.New("policy not found")
 
 // PolicyStoreAdapter adapts PolicyStore interface to CacheableStore[*PolicyDocument]
 type PolicyStoreAdapter struct {
@@ -37,6 +41,11 @@ func (a *PolicyStoreAdapter) Delete(ctx context.Context, filerAddress string, ke
 // List implements CacheableStore interface
 func (a *PolicyStoreAdapter) List(ctx context.Context, filerAddress string) ([]string, error) {
 	return a.store.ListPolicies(ctx, filerAddress)
+}
+
+// IsNotFound implements CacheableStore interface
+func (a *PolicyStoreAdapter) IsNotFound(err error) bool {
+	return errors.Is(err, errPolicyNotFound) || filer_pb.IsLookupMiss(err)
 }
 
 // GenericCachedPolicyStore implements PolicyStore using the generic cache

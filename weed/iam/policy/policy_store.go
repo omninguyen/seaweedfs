@@ -269,7 +269,7 @@ func (s *FilerPolicyStore) GetPolicy(ctx context.Context, filerAddress string, n
 				if isNotFoundPolicyStoreError(err) {
 					continue
 				}
-				return fmt.Errorf("policy lookup failed: %v", err)
+				return fmt.Errorf("policy lookup failed: %w", err)
 			}
 
 			if response.Entry == nil {
@@ -280,7 +280,7 @@ func (s *FilerPolicyStore) GetPolicy(ctx context.Context, filerAddress string, n
 			return nil
 		}
 
-		return fmt.Errorf("policy not found")
+		return errPolicyNotFound
 	})
 
 	if err != nil {
