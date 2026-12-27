@@ -3,7 +3,6 @@ package policy
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -544,10 +543,7 @@ func (s *FilerPolicyStore) savePolicyFile(ctx context.Context, client filer_pb.S
 }
 
 func isNotFoundPolicyStoreError(err error) bool {
-	if err == nil {
-		return false
-	}
-	return errors.Is(err, filer_pb.ErrNotFound) || status.Code(err) == codes.NotFound
+	return filer_pb.IsLookupMiss(err)
 }
 
 func isAlreadyExistsPolicyStoreError(err error) bool {

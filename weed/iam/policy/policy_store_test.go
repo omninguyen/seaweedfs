@@ -40,7 +40,7 @@ func (s *policyStoreTestFilerServer) LookupDirectoryEntry(_ context.Context, req
 
 	entry, found := s.entries[policyStoreTestEntryKey(req.Directory, req.Name)]
 	if !found {
-		return nil, status.Error(codes.NotFound, filer_pb.ErrNotFound.Error())
+		return nil, filer_pb.ErrNotFound // as the filer does: a miss carries no status code
 	}
 
 	return &filer_pb.LookupDirectoryEntryResponse{Entry: clonePolicyStoreEntry(entry)}, nil
