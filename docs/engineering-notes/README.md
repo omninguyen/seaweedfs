@@ -1,0 +1,73 @@
+# Ghi chú kỹ thuật SeaweedFS
+
+Nơi lưu những điều đã rút ra từ code và lịch sử commit: thiết kế, bất biến, pattern, edge case, tối ưu, và những bản sửa từng sinh thêm bug.
+
+Nhánh `docs/engineering-notes` chỉ chứa tài liệu, không có code và không mở PR lên upstream.
+
+## Nguyên tắc
+
+Ưu tiên sự ổn định cho production. Tìm ra một bug là tốt, nhưng bản sửa làm phát sinh bug khác, hoặc không phủ đủ, thì vẫn là bản sửa **chưa đầy đủ**.
+
+## Dùng thế nào
+
+| Khi nào | Đọc gì |
+| --- | --- |
+| Sắp sửa một module | File của module trong `modules/`, chú ý mục "Quy tắc" |
+| Trước khi mở PR | [checklist.md](checklist.md), trả lời đủ 7 câu |
+| Thiết kế cách sửa | [patterns.md](patterns.md) |
+| Muốn biết bản sửa thường hỏng ở đâu | [fix-regressions.md](fix-regressions.md) |
+| Muốn biết một file làm gì, ai gọi nó | Knowledge graph, nhánh `claude/brave-carson-13bjg1` |
+
+Knowledge graph trả lời "file này làm gì". Ghi chú này trả lời "sửa nó thì phải giữ điều gì, và người trước đã vấp ở đâu". Hai bên dẫn sang nhau, không chép lại của nhau.
+
+## Các module
+
+| File | Phạm vi | Số mục |
+| --- | --- | --- |
+| [modules/iceberg-worker.md](modules/iceberg-worker.md) | `weed/worker/tasks/iceberg` | 33 |
+| [modules/iceberg-catalog.md](modules/iceberg-catalog.md) | `weed/s3api/iceberg` | 20 |
+| [modules/s3tables.md](modules/s3tables.md) | `weed/s3api/s3tables`, gồm row ingestion | 28 |
+
+## Đã đọc tới đâu
+
+| Phạm vi | Số commit | Đọc tới | Ngày |
+| --- | --- | --- | --- |
+| `weed/worker/tasks/iceberg`, `weed/s3api/iceberg`, `weed/s3api/s3tables` | 332 | upstream `a4776459de` | 2026-12-27 |
+
+- Đã xem tiêu đề của cả 332 commit, và đọc nội dung khoảng 140 commit là bản sửa, tối ưu hoặc quyết định thiết kế. Commit có mô tả dài thì chỉ đọc phần đầu. 105 commit của tháng 1/2026 (lúc mới dựng S3 Tables) chỉ xem tiêu đề.
+- **Chưa phủ kỹ:** phần cài đặt của row ingestion (mới có thiết kế), bảng lưu topic MQ, và catalog Lance.
+- Code được đối chiếu ở `f77631dce9` (master của fork). Ba thư mục trên giống hệt upstream ở commit đã đọc.
+- Tài liệu thiết kế đã đọc: `weed/s3api/s3tables/docs/row-ingestion.md` và phần an toàn commit của `design-lance-catalog.md`.
+- **Chưa đọc được:** trao đổi review trên PR của upstream. Nguồn ở đây là commit, code, chú thích trong code và tài liệu thiết kế. Cũng không có người thứ hai kiểm lại các mục này.
+
+## Mẫu một mục
+
+```markdown
+### ICE-01: Tiêu đề nói thẳng quy tắc
+
+- **Quy tắc:** điều phải giữ.
+- **Lý do:** hỏng gì nếu không giữ.
+- **Nguồn:** ai, commit nào, PR nào.
+- **Test canh giữ:** tên test.
+- **Mức tin cậy:** một trong ba mức dưới đây.
+```
+
+Tiền tố mã: `ICE` là worker Iceberg, `CAT` là REST catalog, `S3T` là S3 Tables, `PAT` là pattern dùng chung, `REG` là bản sửa từng sinh bug. Mã không đổi và không dùng lại, kể cả khi mục bị bỏ.
+
+### Mức tin cậy
+
+| Mức | Nghĩa là |
+| --- | --- |
+| đã chạy test | Test được dẫn đã chạy và pass ở commit đã đối chiếu, hoặc trên nhánh của PR nếu ghi rõ |
+| đã đọc code | Đã thấy quy tắc này trong code, nhưng không có test riêng hoặc chưa chạy được |
+| chỉ là lời tác giả | Chỉ thấy trong commit, PR hoặc tài liệu, chưa tự kiểm chứng |
+
+Suy đoán riêng phải ghi rõ là suy đoán.
+
+## Quy tắc ghi
+
+1. Không có nguồn thì không ghi.
+2. Đối chiếu với code trước khi ghi. Tài liệu và code khác nhau thì tin code, và ghi lại chỗ khác.
+3. Ghi quy tắc cần giữ, không kể lại commit.
+4. Mục không còn đúng thì sửa hoặc ghi "đã bỏ" kèm commit làm nó hết đúng. Đừng để mục sai nằm lại.
+5. Mỗi lần cập nhật knowledge graph, hoặc khi maintainer thêm commit vào PR của mình, xem có gì cần ghi thêm ở đây.

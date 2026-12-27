@@ -1,0 +1,118 @@
+# Bản sửa từng sinh thêm bug, hoặc chưa phủ đủ
+
+Mỗi mục trả lời: sửa gì, sót gì, vì sao lọt, và câu nào trong [checklist](checklist.md) đã có thể chặn được.
+
+Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 commit nêu tên một PR trước đó là nguyên nhân. Con số 90 là ước lượng bằng cách tìm chữ, chưa đọc từng commit.
+
+## Tổng hợp
+
+| Kiểu sót | Mục | Câu trong checklist |
+| --- | --- | --- |
+| Vá một chỗ, sót chỗ làm cùng việc | REG-01 đến REG-05 | 2. Chỗ tương tự |
+| Vá nơi lộ lỗi, chưa tới gốc | REG-06, REG-07, REG-13 | 1. Gốc |
+| Siết kiểm tra làm hỏng cụm thật | REG-08 | 6. Production |
+| Đổi hành vi mà bên khác đang dựa vào | REG-09 đến REG-12 | 3. Bên phụ thuộc |
+| Lùi cả bản sửa đúng cùng với bản sửa sai | REG-14 | 6. Production |
+
+"Chỗ tương tự" là kiểu gặp nhiều nhất trong ba module Iceberg.
+
+## Vá một chỗ, sót chỗ tương tự
+
+### REG-01: Hỏi quyền trước khi ghi
+
+- **Lần đầu:** `28862c866e` (#10991) thêm cho create, stage-create và create-on-commit.
+- **Sót:** commit và transaction, vá ở `917b6f4afd` (#11891) gần hai tháng sau. Commit của view được thêm trong lúc review PR đó.
+- **Vì sao lọt:** tìm theo tên thao tác "create", không tìm theo hành vi "ghi file rồi mới hỏi quyền".
+- **Cách tìm lần sau:** liệt kê mọi nơi gọi hàm ghi file metadata, rồi hỏi quyền được xét ở đâu.
+
+### REG-02: Xoá bảng xoá nhầm file của bảng khác
+
+- **Các lần vá:** `1c5f8244a4` (#10091), `ab8b34720a` (#10986), `6f93f87446`, `85f04b54fd`, `763c3d1bdf` (#12953).
+- **Gốc của bốn lần đầu:** hai record được phép dùng chung thư mục. Gốc chỉ được sửa ở `5b1450b06b` (#12473), một record cho một thư mục.
+- **Vì sao lọt:** mỗi lần chặn một hình dạng cụ thể: thư mục cha, đúng thư mục, thư mục con.
+- **Bài học:** tới lần vá thứ hai cho cùng một hậu quả thì dừng lại và tìm bất biến bị vi phạm.
+
+### REG-03: Deny bị Allow ở tầng khác đè lên
+
+- **Lần đầu:** `00804b32fa` (#11772) cho thao tác bảng chính.
+- **Sót:** maintenance, policy và tag, vá ở `e7923c14d1` (#11825) ba ngày sau. Bucket-level Allow lúc đó gỡ được chính policy đang bảo vệ bảng.
+- **Cách tìm lần sau:** liệt kê mọi handler, không chỉ handler có trong báo cáo lỗi.
+
+### REG-04: Ghi lên record đã bị thay
+
+- **Lần đầu:** `4850def831` (#12328), PR từ fork này, cho bảng, view và namespace.
+- **Sót:** policy, tag và maintenance của bucket, vá ở `66a6598fdd` (#12329). Xoá namespace, vá ở `7298b4ed37` (#12331). Cả hai do Chris Lu thêm ngay hôm đó, và soát luôn sang S3 Vectors.
+- **Bài học:** cùng một khe hở thì soát mọi loại record: bucket, namespace, bảng, view, và dịch vụ khác dùng chung lớp này.
+
+### REG-05: PR từ fork này được maintainer mở rộng
+
+| PR | Bản sửa ban đầu | Chris Lu thêm |
+| --- | --- | --- |
+| `e0fc0818da` (#14560) | Mã hoá file do worker Iceberg ghi | Batch và page của row channel cũng không mã hoá |
+| `ab6b9bbaee` (#14562) | Một bảng hỏng không chặn job của bảng khác | `DeletedChannels` cũng dừng ở channel hỏng. Lượt chạy thành công một phần xoá mất lỗi đang báo. Nút Run không báo phần bị bỏ qua |
+| `205850c9d0` (#14321) | Worker không động vào bảng bị claim | `PutRows` vẫn nhận row mà worker không còn công bố nữa |
+
+- **Vì sao lọt:** bản sửa dừng ở nơi báo cáo lỗi chỉ tới. Hàng 2 và 3 còn là **hệ quả của chính bản sửa**: khi A đổi hành vi, B đang dựa vào A thành sai.
+
+## Vá nơi lộ lỗi, chưa tới gốc
+
+### REG-06: Version suy từ tên file metadata
+
+- **Lần đầu:** `6668e94963` (nhánh của seaweedfs/seaweedfs#14620, chưa merge) sửa phép phân tích tên để hiểu file số 0.
+- **Gốc:** worker không nên suy version từ tên file. Chris Lu đổi sang đọc từ record (`683a319fdd`, cùng nhánh).
+- **Lộ thêm khi sửa tới gốc:** bốn bug khác **đã có sẵn trên master**: cập nhật chỉ đổi vị trí, cập nhật giữ nguyên version bị ghi đè, metadata log ghi sai vị trí, expire xoá file mà snapshot mới đang dùng. Đã chạy test của từng bug trên master để xác nhận chúng không do bản sửa sinh ra.
+- **Dẫn:** [ICE-01, ICE-02, ICE-05](modules/iceberg-worker.md).
+
+### REG-07: Token OAuth hết hạn
+
+- **Lần đầu:** đổi 501 thành 401, đúng chuẩn nhưng client vẫn kẹt. Cả ba lần sửa nằm trong `c968084b34` (#11242).
+- **Gốc:** client Java làm mới bằng token exchange, thứ server chưa hỗ trợ.
+- **Bài học:** sửa xong phải chạy lại đúng client đã báo lỗi. Đúng chuẩn chưa có nghĩa là client chạy được.
+
+### REG-13: Địa chỉ filer bị cộng thêm 10000 vào cổng
+
+- **Lần đầu:** `6cab199400` (#9527) bỏ phép cộng ở worker Iceberg.
+- **Sót:** worker chạy script admin nhận cùng giá trị đó và vẫn cộng thêm.
+- **Gốc:** admin chỉ gửi địa chỉ gRPC, nên nơi nhận không biết có phải đổi hay không. `87fdea5330` (#9600) gửi địa chỉ đầy đủ, nơi dùng tự đổi khi kết nối, và đổi tên trường cho khớp nội dung.
+
+## Siết kiểm tra làm hỏng cụm thật
+
+### REG-08: Hai bản siết bảo mật bị lùi trong một ngày
+
+- **`43a8c4fdca` (#9472)** lùi #9440: volume server từ chối lệnh quản trị khi không có whitelist. Trên cụm nhiều máy, IP của master không phải loopback, nên **mọi** lệnh cấp volume bị từ chối.
+- **`f51468cf73` (#9474)** lùi #9443: master đòi IP trong heartbeat trùng với IP kết nối. Trên docker-compose và k8s, volume server khai hostname, nên không volume nào đăng ký được.
+- **Vì sao lọt:** đúng trên một máy. Tác giả ghi rõ hướng làm lại: phân biệt master với người quản trị, và phân giải hostname trước khi so.
+- **Bài học:** kiểm tra mới về địa chỉ hoặc danh tính phải thử trên cụm nhiều máy có hostname, với cấu hình mặc định.
+
+## Đổi hành vi mà bên khác dựa vào
+
+### REG-09: Che giấu mục không có quyền làm client tưởng mất bảng
+
+- **Lần đầu:** `4ec564469a` (#11365) đổi mọi từ chối thành "không có".
+- **Sinh ra:** người vừa load được bảng nhận 404 khi ghi. Vá ở `9a365549c3` (#11650).
+- **Lỗ hổng còn lại của ý tưởng:** `8c3d8fcea0` (#11905), rồi `4bdbfbaaa8` (#11912) vì ARN viết khác vẫn dò được tên.
+
+### REG-10: Một thư mục một record làm bảng đổi tên không commit được
+
+- **Lần đầu:** `6f93f87446` đòi vị trí nằm trong namespace của bảng.
+- **Sinh ra:** bảng đổi tên sang namespace khác giữ file ở namespace cũ, nên mọi commit bị từ chối. Vá ở `2143761319` (#12515).
+- **Vì sao lọt:** test chỉ có bảng nằm đúng chỗ. Rename là trường hợp chuẩn khiến tên và vị trí lệch nhau, phải luôn có trong test.
+
+### REG-11: Cho client chọn vị trí làm kẹt cả namespace
+
+- **Lần đầu:** `8bb5c069ec` (#13160) cho phép vị trí "còn trống".
+- **Sinh ra:** thư mục của chính namespace cũng còn trống. Một bảng chiếm nó thì mọi bảng sau trong namespace bị báo trùng. Vá ở `d884626249` (#13719).
+- **Vì sao lọt:** thiếu trường hợp biên của quy tắc "tại, dưới hoặc trên".
+
+### REG-12: Thêm endpoint vào câu trả lời làm client mất credential
+
+- **Lần đầu:** `9554e259dd` (#9109) trả thêm địa chỉ S3 cho client.
+- **Sinh ra:** DuckDB xin credential, nhận được mỗi địa chỉ, bỏ credential của mình và gặp 403. Vá ở `d448e9db7b` (#10570).
+- **Bài học:** thêm trường vào câu trả lời cũng là đổi hành vi.
+
+## Lùi lại
+
+### REG-14: Lùi một PR làm mất luôn bản sửa đúng nằm chung
+
+- **Chuyện gì:** #9440 còn chứa một bản sửa khác (CIDR sai làm chương trình panic). Lùi PR làm mất bản sửa đó, và nó phải được đưa lại trong chính PR lùi (`43a8c4fdca`, #9472).
+- **Bài học:** mỗi PR một bản sửa. Khi lùi một PR, đọc lại toàn bộ diff để xem có gì đúng nằm chung.

@@ -1,0 +1,88 @@
+# Điều kiện để một bản sửa được xem là đầy đủ
+
+Trả lời đủ 7 câu trước khi mở PR. Câu nào chưa trả lời được thì bản sửa chưa xong.
+
+Checklist làm giảm rủi ro, không bảo đảm hết bug.
+
+## 1. Gốc
+
+> Giá trị sai sinh ra ở đâu? Bản sửa có tới được chỗ đó không, hay chỉ vá ở nơi nó lộ ra?
+
+- Lần ngược từ triệu chứng tới nơi **đầu tiên** giá trị sai xuất hiện.
+- Nếu bản sửa làm một phép suy đoán đoán giỏi hơn, hỏi tiếp: vì sao phải đoán, có nguồn nào nói thẳng giá trị đó không?
+- Ví dụ: worker suy ra version từ tên file metadata. Vá phép phân tích tên chỉ chữa một kiểu tên. Đọc version từ record thì hết cả lớp lỗi ([ICE-02](modules/iceberg-worker.md)).
+
+## 2. Chỗ tương tự
+
+> Còn code nào làm cùng việc này theo cùng cách không?
+
+- Tìm theo tên hàm được gọi, theo khoá attribute, theo cặp thao tác (kiểm tra rồi ghi, đọc rồi ghi lại cả map).
+- Soát các cặp hay bị quên: bảng và view; commit và transaction; create, stage-create và create-on-commit; REST và S3 Tables; bảng và bucket; worker và gateway.
+- Đây là thiếu sót hay gặp nhất trong lịch sử của ba module Iceberg: xem [REG-01 đến REG-05](fix-regressions.md).
+
+## 3. Bên phụ thuộc
+
+> Ai đang dựa vào hành vi cũ?
+
+- Trạng thái và dashboard, log cảnh báo, mã HTTP mà client dùng để quyết định thử lại, code gọi hàm này ở module khác.
+- Bản sửa làm một thất bại thành thành công thì lỗi cũ có còn được báo ở đâu không? ([ICE-32](modules/iceberg-worker.md))
+
+## 4. Đồng thời
+
+> Dữ liệu đổi ở giữa lúc đọc và lúc ghi thì sao?
+
+- Với mỗi cặp đọc rồi ghi, thử bốn trường hợp: bị sửa, bị xoá, bị xoá rồi tạo lại cùng tên, bị đổi tên.
+- Lần ghi có điều kiện theo đúng thứ đã đọc không? Điều kiện có đủ mạnh không (cùng tên, cùng version, cùng UUID đều có thể trùng)?
+- Mất câu trả lời thì có dọn nhầm thứ đã ghi thành công không?
+
+## 5. Đầu vào biên
+
+> Rỗng, thiếu, 0, giá trị rất lớn, và dữ liệu do bản cũ hoặc engine khác ghi?
+
+- "Thiếu" khác "bằng 0". "Không đọc được" khác "không có".
+- Dữ liệu ghi bởi bản SeaweedFS trước đó, DuckDB, Spark, Trino, PyIceberg.
+- Không quyết định được thì dừng và giữ nguyên dữ liệu, không đoán.
+
+## 6. Production
+
+> Bản sửa chạy thế nào trên cụm thật?
+
+- **Nhiều máy:** master, filer, volume ở IP khác nhau, sau proxy, sau hostname.
+- **Nâng cấp cuốn chiếu:** gateway mới nói chuyện với filer cũ, worker cũ gửi form cũ lên admin mới.
+- **Hạ cấp:** bản cũ đọc được dữ liệu bản mới ghi không?
+- **Cấu hình mặc định:** người không đổi gì có thấy hành vi khác không? Cài đặt mới phải mặc định giữ hành vi cũ.
+- **Chi phí:** số lần gọi filer, RAM, thời gian giữ khoá trên bucket lớn.
+- Mọi thay đổi vận hành phải được ghi trong mô tả PR.
+
+## 7. Test
+
+> Test có chứng minh được cả hai chiều không?
+
+- Test của bug **fail trên master** và pass với bản sửa, fail vì đúng lý do.
+- Test cho hành vi cũ đang đúng **pass trên cả hai**.
+- Test so **kết quả cuối** (dòng dữ liệu, record, mã trả về), không chỉ so "có chạy".
+- Phá luật vừa sửa rồi chạy lại: test phải fail. Không fail thì test chưa canh được gì.
+- Filer giả phải trả đúng lỗi như filer thật ([ICE-10](modules/iceberg-worker.md)).
+
+## Trước đó: có đúng là bug không?
+
+1. Đối chiếu với code thật.
+2. Có xảy ra với cấu hình mặc định không? Có cài đặt nào tránh được không?
+3. Có ý định nào được ghi trong chú thích, tài liệu thiết kế, PR hay danh sách "biết là fail" không?
+4. Code tương tự ở chỗ khác làm thế nào?
+5. Là lỗi vận hành thì báo cài đặt cần đổi và dừng. Là bug thì sửa với ít thay đổi vận hành nhất.
+
+## Mẫu ghi khi báo cáo một bản sửa
+
+```markdown
+| Câu hỏi | Trả lời |
+| --- | --- |
+| Gốc | |
+| Chỗ tương tự | đã tìm ở đâu, sửa hay để lại, vì sao |
+| Bên phụ thuộc | |
+| Đồng thời | |
+| Đầu vào biên | |
+| Production | |
+| Test | fail trên master: … / canh hành vi cũ: … |
+| Còn hở | điều biết là chưa phủ |
+```
