@@ -82,9 +82,9 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 
 ### REG-06: Version suy từ tên file metadata
 
-- **Lần đầu:** `6668e94963` (nhánh của seaweedfs/seaweedfs#14620, chưa merge) sửa phép phân tích tên để hiểu file số 0.
+- **Lần đầu:** `6668e94963` (commit đầu của seaweedfs/seaweedfs#14620, đã merge ngày 27/12/2026 ở `7bf6c60894`) sửa phép phân tích tên để hiểu file số 0.
 - **Gốc:** worker không nên suy version từ tên file. Chris Lu đổi sang đọc từ record (`683a319fdd`, cùng nhánh).
-- **Lộ thêm khi sửa tới gốc:** bốn bug khác **đã có sẵn trên master**: cập nhật chỉ đổi vị trí, cập nhật giữ nguyên version bị ghi đè, metadata log ghi sai vị trí, expire xoá file mà snapshot mới đang dùng. Đã chạy test của từng bug trên master để xác nhận chúng không do bản sửa sinh ra.
+- **Lộ thêm khi sửa tới gốc:** bốn bug khác **đã có sẵn trên master lúc đó**: cập nhật chỉ đổi vị trí, cập nhật giữ nguyên version bị ghi đè, metadata log ghi sai vị trí, expire xoá file mà snapshot mới đang dùng. Đã chạy test của từng bug trên master để xác nhận chúng không do bản sửa sinh ra.
 - **Dẫn:** [ICE-01, ICE-02, ICE-05](modules/iceberg-worker.md).
 
 ### REG-07: Token OAuth hết hạn

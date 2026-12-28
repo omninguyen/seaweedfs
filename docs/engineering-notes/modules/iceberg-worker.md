@@ -21,17 +21,17 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 
 - **Quy tắc:** commit phải so cả version lẫn version token của record đã đọc, không chỉ số version.
 - **Lý do:** `UpdateTable` có thể đổi file metadata mà giữ nguyên số version. Nếu chỉ so version, worker ghi đè lên thay đổi đó mà không thấy xung đột.
-- **Nguồn:** Chris Lu, `e8fa030824`, seaweedfs/seaweedfs#14620 (chưa merge). Trên master, `setTableMetadata` chỉ so `metadataVersion` và UUID.
-- **Test canh giữ:** `TestWorkerRereadsAfterVersionKeepingUpdate` (nhánh của PR, chưa có trên master).
-- **Mức tin cậy:** đã chạy test. Lỗi có trên master.
+- **Nguồn:** Chris Lu, `e8fa030824`, seaweedfs/seaweedfs#14620, đã merge ngày 27/12/2026 ở `7bf6c60894`. Trước đó `setTableMetadata` chỉ so `metadataVersion` và UUID.
+- **Test canh giữ:** `TestWorkerRereadsAfterVersionKeepingUpdate`.
+- **Mức tin cậy:** đã chạy test.
 
 ### ICE-02: Không suy ra version từ tên file metadata
 
 - **Quy tắc:** lấy version từ record. Tên file chỉ là tên.
 - **Lý do:** engine khác đặt tên theo cách riêng (`00000-<uuid>.metadata.json`), và bảng đăng ký từ file số 0 làm phép suy ra trả về giá trị sai. Vá phép phân tích tên file chỉ chữa một trường hợp. Gốc của lỗi là đã hỏi sai nguồn.
-- **Nguồn:** `6668e94963` (bản vá đầu, chỉ vá phép phân tích), rồi Chris Lu `683a319fdd` và `08f61c81ad` (đọc từ record, bỏ hẳn hàm). seaweedfs/seaweedfs#14620, chưa merge. Trên master `operations.go` vẫn gọi `extractMetadataVersion`.
-- **Test canh giữ:** `TestWorkerCommitsToRegisteredTable`, `TestWorkerCommitsAfterLocationOnlyUpdate` (nhánh của PR).
-- **Mức tin cậy:** đã chạy test. Lỗi có trên master.
+- **Nguồn:** `6668e94963` (bản vá đầu, chỉ vá phép phân tích), rồi Chris Lu `683a319fdd` và `08f61c81ad` (đọc từ record, bỏ hẳn hàm). seaweedfs/seaweedfs#14620, đã merge ngày 27/12/2026 ở `7bf6c60894`.
+- **Test canh giữ:** `TestWorkerCommitsToRegisteredTable`, `TestWorkerCommitsAfterLocationOnlyUpdate`.
+- **Mức tin cậy:** đã chạy test.
 
 ### ICE-03: Kế hoạch cũ phải bị từ chối, không được áp lên bảng mới
 
@@ -53,10 +53,10 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 
 - **Quy tắc:** job giữ nguyên "lần đăng ký" (registration) đã đọc lúc bắt đầu, và mọi operation chỉ commit và xoá file cho đúng lần đăng ký đó.
 - **Lý do:** bảng bị gỡ khỏi catalog rồi đăng ký lại từ cùng file metadata cho ra một record mới với cùng UUID và cùng thư mục. File mà kế hoạch cũ coi là thừa có thể là file bảng mới đang dùng.
-- **Nguồn:** Chris Lu, `724ba2f57a`, `b6d6331ea2`, `7e51ebf6c9`, `1ce11740dc`, seaweedfs/seaweedfs#14620 (chưa merge).
-- **Test canh giữ:** `TestMaintenanceStaysOnTheRegistrationItRead`, `TestExpireSnapshotsDeletesOnlyForTheCommittedRegistration` (nhánh của PR).
+- **Nguồn:** Chris Lu, `724ba2f57a`, `b6d6331ea2`, `7e51ebf6c9`, `1ce11740dc`, seaweedfs/seaweedfs#14620, đã merge ngày 27/12/2026 ở `7bf6c60894`.
+- **Test canh giữ:** `TestMaintenanceStaysOnTheRegistrationItRead`, `TestExpireSnapshotsDeletesOnlyForTheCommittedRegistration`.
 - **Mức tin cậy:** đã chạy test.
-- **Còn hở:** vòng lặp xoá orphan không đọc lại record trước mỗi lần xoá. Nếu bảng được đăng ký lại đúng lúc đó, file vẫn bị xoá. Đã tái hiện bằng test nháp trên nhánh của PR (`1ce11740dc`). Có sẵn trên master, hiếm gặp.
+- **Còn hở:** vòng lặp xoá orphan không đọc lại record trước mỗi lần xoá. Nếu bảng được đăng ký lại đúng lúc đó, file vẫn bị xoá. Đã tái hiện bằng test nháp trên `1ce11740dc`, và bản merge có cùng đoạn code. Hiếm gặp.
 
 ### ICE-06: "Không biết kết quả" khác với "thất bại"
 
