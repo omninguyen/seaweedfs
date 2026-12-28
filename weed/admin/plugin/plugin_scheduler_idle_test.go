@@ -17,9 +17,8 @@ import (
 
 const idleTestJobType = "s3_lifecycle"
 
-// newIdleLaneTestPlugin runs the real lane loops, without a worker yet. The next detection
-// of the lifecycle lane is at nextDetection.
-func newIdleLaneTestPlugin(t *testing.T, dataDir string, nextDetection time.Time) *Plugin {
+// newIdleLaneTestPlugin runs the real lane loops, without a worker or a detection time yet.
+func newIdleLaneTestPlugin(t *testing.T, dataDir string) *Plugin {
 	t.Helper()
 	pluginSvc, err := New(Options{
 		DataDir: dataDir,
@@ -31,10 +30,6 @@ func newIdleLaneTestPlugin(t *testing.T, dataDir string, nextDetection time.Time
 		t.Fatalf("New: %v", err)
 	}
 	t.Cleanup(pluginSvc.Shutdown)
-	pluginSvc.schedulerMu.Lock()
-	pluginSvc.nextDetectionAt[idleTestJobType] = nextDetection
-	pluginSvc.schedulerMu.Unlock()
-	// Before the worker, as a pass that finds a job type without a config drops its time.
 	if err := pluginSvc.SaveJobTypeConfig(&plugin_pb.PersistedJobTypeConfig{
 		JobType:      idleTestJobType,
 		AdminRuntime: &plugin_pb.AdminRuntimeConfig{Enabled: true, DetectionIntervalMinutes: 60},
@@ -42,6 +37,15 @@ func newIdleLaneTestPlugin(t *testing.T, dataDir string, nextDetection time.Time
 		t.Fatalf("SaveJobTypeConfig: %v", err)
 	}
 	return pluginSvc
+}
+
+// setNextIdleTestDetection has the lane wake for a detection. The test must have set up
+// everything else, as a pass that can run the job type moves its time.
+func setNextIdleTestDetection(pluginSvc *Plugin, next time.Time) {
+	pluginSvc.schedulerMu.Lock()
+	pluginSvc.nextDetectionAt[idleTestJobType] = next
+	pluginSvc.schedulerMu.Unlock()
+	pluginSvc.wakeScheduler()
 }
 
 func idleTestHello() *plugin_pb.WorkerHello {
@@ -96,11 +100,12 @@ func TestLaneLoopSleepsWhenAPastDueJobTypeCannotRun(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			nextDetection := time.Now().UTC().Add(300 * time.Millisecond)
-			pluginSvc := newIdleLaneTestPlugin(t, t.TempDir(), nextDetection)
+			pluginSvc := newIdleLaneTestPlugin(t, t.TempDir())
 			pluginSvc.registry.UpsertFromHello(idleTestHello())
 			block(t, pluginSvc)
 
+			nextDetection := time.Now().UTC().Add(100 * time.Millisecond)
+			setNextIdleTestDetection(pluginSvc, nextDetection)
 			waitForLanePass(t, pluginSvc, LaneLifecycle, nextDetection)
 			if passes := countLanePasses(pluginSvc, LaneLifecycle, 500*time.Millisecond); passes > 3 {
 				t.Fatalf("the lane made %d passes in half a second with nothing to run", passes)
@@ -178,9 +183,10 @@ func (s *idleTestStream) Send(message *plugin_pb.AdminToWorkerMessage) error {
 // A worker that connects while its lane sleeps gets the detection it missed at once, not
 // after the idle time of the lane.
 func TestReturningWorkerWakesTheSleepingLane(t *testing.T) {
-	missed := time.Now().UTC().Add(100 * time.Millisecond)
-	pluginSvc := newIdleLaneTestPlugin(t, t.TempDir(), missed)
+	pluginSvc := newIdleLaneTestPlugin(t, t.TempDir())
 	pluginSvc.recordSchedulerRunStart(idleTestJobType) // it ran before the worker left
+	missed := time.Now().UTC().Add(100 * time.Millisecond)
+	setNextIdleTestDetection(pluginSvc, missed)
 	waitForLanePass(t, pluginSvc, LaneLifecycle, missed)
 
 	ctx, cancel := context.WithCancel(peer.NewContext(context.Background(), &peer.Peer{Addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}}))
