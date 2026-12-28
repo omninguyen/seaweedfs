@@ -1,7 +1,7 @@
 package ldap
 
 import (
-	"bufio"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -16,29 +16,112 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
-// answerLDAP reads one short LDAP request and reports success with the given response tag.
-func answerLDAP(conn net.Conn, r io.Reader, responseTag byte) error {
-	header := make([]byte, 2) // SEQUENCE, length
-	if _, err := io.ReadFull(r, header); err != nil {
-		return err
-	}
-	request := make([]byte, header[1]) // INTEGER, 1, message id, ...
-	if _, err := io.ReadFull(r, request); err != nil {
-		return err
-	}
-	// resultCode success, empty matchedDN, empty diagnosticMessage
-	_, err := conn.Write([]byte{0x30, 0x0c, 0x02, 0x01, request[2], responseTag, 0x07, 0x0a, 0x01, 0x00, 0x04, 0x00, 0x04, 0x00})
-	return err
+// testDirectory is an LDAP server whose searches find one user, alice, with any password.
+type testDirectory struct {
+	port             string
+	tlsConfig        *tls.Config
+	startTLSBytes    atomic.Int64 // sent by clients once their StartTLS was accepted
+	unencryptedBinds atomic.Int64
 }
 
-// localhostCertificate is one for the whole process, which loads its trusted roots once.
-var localhostCertificate = sync.OnceValues(func() (tls.Certificate, error) {
+// newTestDirectory listens for ldap://, with StartTLS, or for ldaps://.
+func newTestDirectory(t *testing.T, scheme string, certificate tls.Certificate) *testDirectory {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { listener.Close() })
+	d := &testDirectory{tlsConfig: &tls.Config{Certificates: []tls.Certificate{certificate}}}
+	_, d.port, err = net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+	if scheme == "ldaps" {
+		listener = tls.NewListener(listener, d.tlsConfig)
+	}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go d.serve(conn)
+		}
+	}()
+	return d
+}
+
+func (d *testDirectory) serve(conn net.Conn) {
+	defer conn.Close()
+	for {
+		id, operation, err := readLDAPRequest(conn)
+		if err != nil {
+			return
+		}
+		success := ber(0x0a, 0x00) + ber(0x04) + ber(0x04) // code, matched DN, message
+		answer := func(operation byte, content string) {
+			_, _ = io.WriteString(conn, ber(0x30, []byte(ber(0x02, id)+ber(operation, []byte(content)...))...))
+		}
+		switch operation {
+		case 0x77: // extended request: StartTLS is the only one a client sends here
+			answer(0x78, success)
+			conn = tls.Server(countingConn{conn, &d.startTLSBytes}, d.tlsConfig)
+		case 0x60: // bind
+			if _, encrypted := conn.(*tls.Conn); !encrypted {
+				d.unencryptedBinds.Add(1)
+			}
+			answer(0x61, success)
+		case 0x63: // search
+			answer(0x64, ber(0x04, []byte("cn=alice,dc=example")...)+ber(0x30))
+			answer(0x65, success)
+		default:
+			return
+		}
+	}
+}
+
+// readLDAPRequest returns the message id and the operation of a request, both of one byte.
+func readLDAPRequest(r io.Reader) (id, operation byte, err error) {
+	header := make([]byte, 2) // SEQUENCE, length
+	if _, err = io.ReadFull(r, header); err != nil {
+		return 0, 0, err
+	}
+	length := int(header[1])
+	if length > 0x80 { // the length is in the bytes that follow
+		long := make([]byte, length-0x80)
+		if _, err = io.ReadFull(r, long); err != nil {
+			return 0, 0, err
+		}
+		length = int(new(big.Int).SetBytes(long).Int64())
+	}
+	message := make([]byte, length) // INTEGER, 1, id, operation, ...
+	if _, err = io.ReadFull(r, message); err != nil {
+		return 0, 0, err
+	}
+	return message[2], message[3], nil
+}
+
+// ber encodes an element of less than 128 bytes.
+func ber(tag byte, content ...byte) string {
+	return string(append([]byte{tag, byte(len(content))}, content...))
+}
+
+type countingConn struct {
+	net.Conn
+	read *atomic.Int64
+}
+
+func (c countingConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	c.read.Add(int64(n))
+	return n, err
+}
+
+func newLocalhostCertificate() (tls.Certificate, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return tls.Certificate{}, err
@@ -51,88 +134,58 @@ var localhostCertificate = sync.OnceValues(func() (tls.Certificate, error) {
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, err
-})
-
-// startTLSServer accepts StartTLS and then binds, with a trusted certificate for localhost.
-func startTLSServer(t *testing.T) (port string) {
-	t.Helper()
-	certificate, err := localhostCertificate()
-	require.NoError(t, err)
-	trusted := filepath.Join(t.TempDir(), "roots.pem")
-	require.NoError(t, os.WriteFile(trusted, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Certificate[0]}), 0600))
-	t.Setenv("SSL_CERT_FILE", trusted)
-
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	t.Cleanup(func() { listener.Close() })
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer conn.Close()
-				if answerLDAP(conn, conn, 0x78) != nil { // ExtendedResponse
-					return
-				}
-				secure := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{certificate}})
-				for r := bufio.NewReader(secure); answerLDAP(secure, r, 0x61) == nil; { // BindResponse
-				}
-			}()
-		}
-	}()
-	_, port, err = net.SplitHostPort(listener.Addr().String())
-	require.NoError(t, err)
-	return port
 }
 
-func TestStartTLSVerifiesTheServerName(t *testing.T) {
+// trustedCertificate is one for the whole process, which loads its trusted roots once.
+var trustedCertificate = sync.OnceValues(newLocalhostCertificate)
+
+// A login over StartTLS works like one over ldaps://: the certificate of the server has to
+// be trusted and for the host in the URL, unless the checks are turned off.
+func TestLoginOverTLS(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the test trusts its certificate through SSL_CERT_FILE")
 	}
-	port := startTLSServer(t)
+	trusted, err := trustedCertificate()
+	require.NoError(t, err)
+	unknown, err := newLocalhostCertificate()
+	require.NoError(t, err)
+	roots := filepath.Join(t.TempDir(), "roots.pem")
+	require.NoError(t, os.WriteFile(roots, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: trusted.Certificate[0]}), 0600))
+	t.Setenv("SSL_CERT_FILE", roots)
 
-	for name, tc := range map[string]struct {
-		host     string
-		insecure bool
-		refused  string
-	}{
-		"the certificate is for this name":     {host: "localhost"},
-		"the certificate is for another name":  {host: "127.0.0.1", refused: "certificate for 127.0.0.1"},
-		"another name, but nothing is checked": {host: "127.0.0.1", insecure: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			provider := NewLDAPProvider("test")
-			require.NoError(t, provider.Initialize(map[string]interface{}{
-				"server": "ldap://" + net.JoinHostPort(tc.host, port), "baseDN": "dc=example", "useTLS": true, "insecureSkipVerify": tc.insecure,
-			}))
-			t.Cleanup(func() { provider.Close() })
+	for _, scheme := range []string{"ldap", "ldaps"} {
+		for name, tc := range map[string]struct {
+			host        string
+			certificate tls.Certificate
+			insecure    bool
+			refused     string
+		}{
+			"trusted, for this host":    {host: "localhost", certificate: trusted},
+			"trusted, for another host": {host: "127.0.0.1", certificate: trusted, refused: "certificate for 127.0.0.1"},
+			"not trusted":               {host: "localhost", certificate: unknown, refused: "unknown authority"},
+			"nothing is checked":        {host: "127.0.0.1", certificate: unknown, insecure: true},
+		} {
+			t.Run(scheme+"/"+name, func(t *testing.T) {
+				directory := newTestDirectory(t, scheme, tc.certificate)
+				provider := NewLDAPProvider("test")
+				require.NoError(t, provider.Initialize(map[string]interface{}{
+					"server": scheme + "://" + net.JoinHostPort(tc.host, directory.port), "baseDN": "dc=example",
+					"useTLS": scheme == "ldap", "insecureSkipVerify": tc.insecure,
+				}))
+				t.Cleanup(func() { provider.Close() })
 
-			conn, err := provider.createConnection()
-			if tc.refused != "" {
-				require.ErrorContains(t, err, tc.refused)
-				return
-			}
-			require.NoError(t, err)
-			defer conn.Close()
-			_, encrypted := conn.TLSConnectionState()
-			require.True(t, encrypted)
-			require.NoError(t, conn.Bind("cn=reader", "secret"))
-		})
-	}
-}
-
-func TestServerName(t *testing.T) {
-	for server, want := range map[string]string{
-		"ldap://ldap.example.com":            "ldap.example.com",
-		"ldap://ldap.example.com:1389":       "ldap.example.com",
-		"ldap://ldap.example.com/dc=example": "ldap.example.com",
-		"ldap://[2001:db8::1]:389":           "2001:db8::1",
-		"ldap://192.0.2.1":                   "192.0.2.1",
-	} {
-		if got := serverName(server); got != want {
-			t.Errorf("serverName(%q) = %q, want %q", server, got, want)
+				identity, err := provider.Authenticate(context.Background(), "alice:secret")
+				require.Zero(t, directory.unencryptedBinds.Load(), "the password was sent in the clear")
+				if scheme == "ldap" {
+					require.NotZero(t, directory.startTLSBytes.Load(), "the server accepted StartTLS, but the client sent no TLS byte: %v", err)
+				}
+				if tc.refused != "" {
+					require.ErrorContains(t, err, tc.refused)
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, "cn=alice,dc=example", identity.Attributes["dn"])
+			})
 		}
 	}
 }
