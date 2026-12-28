@@ -142,7 +142,10 @@ Phạm vi: `weed/s3api/s3tables`, gồm cả row ingestion (`rowchannel`, `rowin
 
 - **Quy tắc:** từ chối khi lưu policy có condition không dùng được. Policy đã lưu sẵn mà không hiểu được thì Allow không cấp quyền, Deny vẫn chặn.
 - **Lý do:** condition trên khoá không bao giờ có giá trị thì Deny không bao giờ chạy. `NaN` qua được `ParseFloat` nhưng mọi phép so với nó đều sai.
-- **Cũng áp dụng cho trường `Not*`:** PR 92 của fork (chưa merge) từ chối `NotPrincipal`, `NotAction`, `NotResource` khi lưu. Commit đầu chỉ chặn lúc lưu nên policy có sẵn vẫn mở quyền, commit sau mới xử lý theo quy tắc này. Bài học: chặn ở nơi lưu thì phải hỏi luôn dữ liệu đã nằm sẵn, xem S3T-10.
+- **Cũng áp dụng cho trường `Not*`:** PR 92 của fork (`15b6d48b03`, tạm đóng, chưa vào master) từ chối `NotPrincipal`, `NotAction`, `NotResource` khi lưu. Commit đầu chỉ chặn lúc lưu nên policy có sẵn vẫn mở quyền, commit sau mới xử lý theo quy tắc này. Bài học: chặn ở nơi lưu thì phải hỏi luôn dữ liệu đã nằm sẵn, xem S3T-10.
+- **Còn hở trên master:** ba trường `Not*` vẫn bị bỏ qua lặng lẽ khi lưu. `Allow` + `NotResource` cấp quyền cho cả resource cần loại trừ, `Deny` + `NotPrincipal` không chặn ai. Đừng dùng ba trường này trong policy của table bucket và table.
+- **Chưa rõ so với AWS (tra ngày 28/12/2026):** [ngữ pháp IAM](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html) có cả ba trường, nhưng [trang resource policy của S3 Tables](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-resource-based-policies.html) không nhắc tới chúng. Muốn chắc phải thử trên AWS thật. PR tạm đóng vì điểm này.
+- **Không có cách viết tương đương cho `Deny` + `NotPrincipal`:** AWS khuyên dùng `aws:PrincipalArn`, nhưng `getConditionContextValues` không có khoá này nên policy bị từ chối khi lưu.
 - **Nguồn:** `15ff5c113a` (#12389).
 - **Test canh giữ:** `TestPutPolicyRejectsUnusableCondition`, `TestStoredKeylessAllowDoesNotGrant`.
 - **Mức tin cậy:** đã chạy test.
