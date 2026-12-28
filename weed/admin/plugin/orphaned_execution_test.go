@@ -41,7 +41,7 @@ func dispatchToExecutor(t *testing.T, p *Plugin, session *streamSession, jobID s
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 		defer cancel()
-		completed, err := p.executeJobWithExecutor(ctx, executor, &plugin_pb.JobSpec{JobId: jobID, JobType: orphanTestJobType}, &plugin_pb.ClusterContext{}, 1)
+		completed, err := p.executeJobWithExecutor(ctx, executor, &plugin_pb.JobSpec{JobId: jobID, JobType: orphanTestJobType}, RunTypeManual, &plugin_pb.ClusterContext{}, 1)
 		resultCh <- orphanTestResult{completed: completed, err: err}
 	}()
 	select {
@@ -251,7 +251,7 @@ func TestExecutionNotTrackedWhenWorkerNotConnected(t *testing.T) {
 		t.Fatal("worker-a is not registered")
 	}
 	const jobID = "job-without-session"
-	if _, err := p.executeJobWithExecutor(context.Background(), executor, &plugin_pb.JobSpec{JobId: jobID, JobType: orphanTestJobType}, &plugin_pb.ClusterContext{}, 1); err == nil {
+	if _, err := p.executeJobWithExecutor(context.Background(), executor, &plugin_pb.JobSpec{JobId: jobID, JobType: orphanTestJobType}, RunTypeManual, &plugin_pb.ClusterContext{}, 1); err == nil {
 		t.Fatal("expected an error for a worker without a stream")
 	}
 	if tracked, ok := p.GetTrackedJob(jobID); ok && tracked != nil {
@@ -281,7 +281,7 @@ func TestExecutionFailedWhenSendToSessionFails(t *testing.T) {
 		t.Fatal("worker-a is not registered")
 	}
 	const jobID = "job-send-failed"
-	if _, err := p.executeJobWithExecutor(context.Background(), executor, &plugin_pb.JobSpec{JobId: jobID, JobType: orphanTestJobType}, &plugin_pb.ClusterContext{}, 1); err == nil {
+	if _, err := p.executeJobWithExecutor(context.Background(), executor, &plugin_pb.JobSpec{JobId: jobID, JobType: orphanTestJobType}, RunTypeManual, &plugin_pb.ClusterContext{}, 1); err == nil {
 		t.Fatal("expected an error for a closed stream")
 	}
 	tracked, ok := p.GetTrackedJob(jobID)
@@ -313,7 +313,7 @@ func TestExecutionFailedWhenSendFailsAfterShutdownUnregisters(t *testing.T) {
 	const jobID = "job-send-after-shutdown"
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := p.executeJobWithExecutor(context.Background(), executor, &plugin_pb.JobSpec{JobId: jobID, JobType: orphanTestJobType}, &plugin_pb.ClusterContext{}, 1)
+		_, err := p.executeJobWithExecutor(context.Background(), executor, &plugin_pb.JobSpec{JobId: jobID, JobType: orphanTestJobType}, RunTypeManual, &plugin_pb.ClusterContext{}, 1)
 		errCh <- err
 	}()
 
@@ -830,7 +830,7 @@ func TestDispatchWithoutAttemptKeepsOwnRequest(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		p.executeJobWithExecutor(ctx, executor, &plugin_pb.JobSpec{JobId: jobID, JobType: orphanTestJobType}, &plugin_pb.ClusterContext{}, 0)
+		p.executeJobWithExecutor(ctx, executor, &plugin_pb.JobSpec{JobId: jobID, JobType: orphanTestJobType}, RunTypeManual, &plugin_pb.ClusterContext{}, 0)
 	}()
 	defer func() {
 		cancel()

@@ -481,6 +481,9 @@ func mergeTerminalDetailIntoTracked(tracked *TrackedJob, detail *TrackedJob) {
 			if detail.WorkerID != "" {
 				tracked.WorkerID = detail.WorkerID
 			}
+			if detail.RunType != "" {
+				tracked.RunType = detail.RunType
+			}
 			if detail.Attempt > 0 {
 				tracked.Attempt = detail.Attempt
 			}
@@ -501,6 +504,9 @@ func mergeTerminalDetailIntoTracked(tracked *TrackedJob, detail *TrackedJob) {
 		tracked.RequestID = detail.RequestID
 		if detail.WorkerID != "" {
 			tracked.WorkerID = detail.WorkerID
+		}
+		if detail.RunType != "" {
+			tracked.RunType = detail.RunType
 		}
 		if detail.Attempt > 0 {
 			tracked.Attempt = detail.Attempt
@@ -797,6 +803,9 @@ func mergeTrackedStatusIntoDetail(detail *TrackedJob, tracked *TrackedJob) {
 	if detail.JobType == "" {
 		detail.JobType = tracked.JobType
 	}
+	if detail.RunType == "" {
+		detail.RunType = tracked.RunType
+	}
 	if detail.RequestID == "" {
 		detail.RequestID = tracked.RequestID
 	}
@@ -925,7 +934,7 @@ func (r *Plugin) handleJobProgressUpdate(workerID string, update *plugin_pb.JobP
 	}
 }
 
-func (r *Plugin) trackExecutionStart(requestID, workerID string, job *plugin_pb.JobSpec, attempt int32) {
+func (r *Plugin) trackExecutionStart(requestID, workerID string, job *plugin_pb.JobSpec, runType RunType, attempt int32) {
 	if job == nil || strings.TrimSpace(job.JobId) == "" {
 		return
 	}
@@ -943,6 +952,7 @@ func (r *Plugin) trackExecutionStart(requestID, workerID string, job *plugin_pb.
 	}
 
 	tracked.JobType = job.JobType
+	tracked.RunType = runType
 	tracked.RequestID = requestID
 	tracked.WorkerID = workerID
 	tracked.DedupeKey = job.DedupeKey
@@ -964,6 +974,7 @@ func (r *Plugin) trackExecutionStart(requestID, workerID string, job *plugin_pb.
 	r.persistJobDetailSnapshot(job.JobId, func(detail *TrackedJob) bool {
 		detail.JobID = job.JobId
 		detail.JobType = job.JobType
+		detail.RunType = runType
 		detail.RequestID = requestID
 		detail.WorkerID = workerID
 		detail.DedupeKey = job.DedupeKey
@@ -1004,7 +1015,7 @@ func (r *Plugin) trackExecutionStart(requestID, workerID string, job *plugin_pb.
 	})
 }
 
-func (r *Plugin) trackExecutionQueued(job *plugin_pb.JobSpec) {
+func (r *Plugin) trackExecutionQueued(job *plugin_pb.JobSpec, runType RunType) {
 	if job == nil || strings.TrimSpace(job.JobId) == "" {
 		return
 	}
@@ -1022,6 +1033,7 @@ func (r *Plugin) trackExecutionQueued(job *plugin_pb.JobSpec) {
 	}
 
 	tracked.JobType = job.JobType
+	tracked.RunType = runType
 	tracked.DedupeKey = job.DedupeKey
 	tracked.VolumeID = pluginworker.ReadUint32Config(job.Parameters, "volume_id", 0)
 	tracked.Summary = job.Summary
@@ -1040,6 +1052,7 @@ func (r *Plugin) trackExecutionQueued(job *plugin_pb.JobSpec) {
 	r.persistJobDetailSnapshot(job.JobId, func(detail *TrackedJob) bool {
 		detail.JobID = job.JobId
 		detail.JobType = job.JobType
+		detail.RunType = runType
 		detail.DedupeKey = job.DedupeKey
 		detail.VolumeID = trackedSnapshot.VolumeID
 		detail.Summary = job.Summary
@@ -1256,6 +1269,7 @@ func (r *Plugin) trackExecutionCompletion(completed *plugin_pb.JobCompleted, acc
 		if otherAttempt {
 			// replacing an older attempt's detail: none of its fields describe this one
 			detail.WorkerID = clone.WorkerID
+			detail.RunType = clone.RunType
 			detail.Attempt = clone.Attempt
 			detail.CreatedAt = clone.CreatedAt
 			detail.UpdatedAt = clone.UpdatedAt
@@ -1420,6 +1434,7 @@ func trackedJobFromRunRecord(record *JobRunRecord) *TrackedJob {
 	job := &TrackedJob{
 		JobID:       record.JobID,
 		JobType:     record.JobType,
+		RunType:     record.RunType,
 		WorkerID:    record.WorkerID,
 		State:       StateSucceeded,
 		Message:     record.Message,

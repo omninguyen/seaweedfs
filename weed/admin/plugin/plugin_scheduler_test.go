@@ -241,8 +241,8 @@ func TestBuildScheduledJobSpecDoesNotReuseProposalID(t *testing.T) {
 		JobType:    "vacuum",
 	}
 
-	jobA := buildScheduledJobSpec("vacuum", proposal, 0)
-	jobB := buildScheduledJobSpec("vacuum", proposal, 1)
+	jobA := buildJobSpec("vacuum", RunTypeScheduled, proposal, 0)
+	jobB := buildJobSpec("vacuum", RunTypeScheduled, proposal, 1)
 
 	if jobA.JobId == proposal.ProposalId {
 		t.Fatalf("scheduled job id must not reuse proposal id: %s", jobA.JobId)
@@ -268,16 +268,16 @@ func TestFilterProposalsWithActiveJobs(t *testing.T) {
 		JobId:     "job-1",
 		JobType:   "vacuum",
 		DedupeKey: "vacuum:k1",
-	}, 1)
+	}, RunTypeScheduled, 1)
 	pluginSvc.trackExecutionStart("req-2", "worker-b", &plugin_pb.JobSpec{
 		JobId:   "job-2",
 		JobType: "vacuum",
-	}, 1)
+	}, RunTypeScheduled, 1)
 	pluginSvc.trackExecutionQueued(&plugin_pb.JobSpec{
 		JobId:     "job-3",
 		JobType:   "vacuum",
 		DedupeKey: "vacuum:k4",
-	})
+	}, RunTypeScheduled)
 
 	filtered, skipped := pluginSvc.filterProposalsWithActiveJobs("vacuum", []*plugin_pb.JobProposal{
 		{ProposalId: "proposal-1", JobType: "vacuum", DedupeKey: "vacuum:k1"},
@@ -405,7 +405,7 @@ func TestShouldSkipDetectionForWaitingJobs(t *testing.T) {
 			JobId:     fmt.Sprintf("job-waiting-%d", i),
 			JobType:   "vacuum",
 			DedupeKey: fmt.Sprintf("vacuum:%d", i),
-		})
+		}, RunTypeScheduled)
 	}
 
 	skip, waitingCount, waitingThreshold := pluginSvc.shouldSkipDetectionForWaitingJobs("vacuum", policy)
@@ -780,7 +780,7 @@ func TestDispatchScheduledProposalsLocksPerJob(t *testing.T) {
 			}
 
 			success, errors, canceled := pluginSvc.dispatchScheduledProposals(
-				context.Background(), tt.jobType, proposals, &plugin_pb.ClusterContext{}, policy)
+				context.Background(), tt.jobType, RunTypeScheduled, proposals, &plugin_pb.ClusterContext{}, policy)
 			if success != 0 || canceled != 0 || errors != 3 {
 				t.Fatalf("unexpected dispatch counts: success=%d errors=%d canceled=%d", success, errors, canceled)
 			}
@@ -896,7 +896,7 @@ func TestDispatchScheduledProposalsDrainsStartedJobOnWindowClose(t *testing.T) {
 	resultCh := make(chan [3]int, 1)
 	go func() {
 		success, errCount, canceled := pluginSvc.dispatchScheduledProposals(
-			windowCtx, jobType, proposals, &plugin_pb.ClusterContext{}, policy)
+			windowCtx, jobType, RunTypeScheduled, proposals, &plugin_pb.ClusterContext{}, policy)
 		resultCh <- [3]int{success, errCount, canceled}
 	}()
 
@@ -1302,7 +1302,7 @@ func TestDispatchGivesUpWhenCapacityIsHeldByForeignWork(t *testing.T) {
 	proposals := []*plugin_pb.JobProposal{{ProposalId: "p1", JobType: "admin_script", DedupeKey: "k1"}}
 
 	started := time.Now()
-	success, errCount, canceled := pluginSvc.dispatchScheduledProposals(window, "admin_script", proposals, &plugin_pb.ClusterContext{}, policy)
+	success, errCount, canceled := pluginSvc.dispatchScheduledProposals(window, "admin_script", RunTypeScheduled, proposals, &plugin_pb.ClusterContext{}, policy)
 	if elapsed := time.Since(started); elapsed > 5*time.Second {
 		t.Fatalf("dispatch held the lane for %v with no executor able to take the job", elapsed)
 	}
@@ -1366,7 +1366,7 @@ func TestDispatchWaitsForItsOwnLaneToReleaseCapacity(t *testing.T) {
 	resultCh := make(chan [3]int, 1)
 	go func() {
 		success, errCount, canceled := pluginSvc.dispatchScheduledProposals(
-			context.Background(), "admin_script", []*plugin_pb.JobProposal{{ProposalId: "p1", JobType: "admin_script", DedupeKey: "k1"}},
+			context.Background(), "admin_script", RunTypeScheduled, []*plugin_pb.JobProposal{{ProposalId: "p1", JobType: "admin_script", DedupeKey: "k1"}},
 			&plugin_pb.ClusterContext{}, policy)
 		resultCh <- [3]int{success, errCount, canceled}
 	}()
@@ -1413,6 +1413,7 @@ func TestDispatchGivesUpWhenNoExecutorReturnsWithinGrace(t *testing.T) {
 
 	started := time.Now()
 	_, _, canceled := pluginSvc.dispatchScheduledProposals(window, "admin_script",
+		RunTypeScheduled,
 		[]*plugin_pb.JobProposal{{ProposalId: "p1", JobType: "admin_script", DedupeKey: "k1"}}, &plugin_pb.ClusterContext{}, policy)
 	if elapsed := time.Since(started); elapsed < policy.OrphanRehomeGrace || elapsed > 5*time.Second {
 		t.Fatalf("dispatch took %v, want about the %v grace", elapsed, policy.OrphanRehomeGrace)
@@ -1468,7 +1469,7 @@ func TestDispatchWaitsForTheEchoOfItsOwnCompletedJob(t *testing.T) {
 			resultCh := make(chan [3]int, 1)
 			go func() {
 				success, errCount, canceled := pluginSvc.dispatchScheduledProposals(
-					context.Background(), "vacuum", proposals, &plugin_pb.ClusterContext{}, policy)
+					context.Background(), "vacuum", RunTypeScheduled, proposals, &plugin_pb.ClusterContext{}, policy)
 				resultCh <- [3]int{success, errCount, canceled}
 			}()
 
@@ -1599,7 +1600,7 @@ func TestDispatchGivesUpPinnedJobsWhoseHomeIsHeldByForeignWork(t *testing.T) {
 	}}
 
 	started := time.Now()
-	success, errCount, canceled := pluginSvc.dispatchScheduledProposals(window, "erasure_coding", proposals, &plugin_pb.ClusterContext{}, policy)
+	success, errCount, canceled := pluginSvc.dispatchScheduledProposals(window, "erasure_coding", RunTypeScheduled, proposals, &plugin_pb.ClusterContext{}, policy)
 	if elapsed := time.Since(started); elapsed < policy.OrphanRehomeGrace || elapsed > 4*time.Second {
 		t.Fatalf("dispatch took %v, want about the %v grace", elapsed, policy.OrphanRehomeGrace)
 	}
@@ -1842,7 +1843,7 @@ func TestCapacityGiveUpBringsNextDetectionForward(t *testing.T) {
 		OrphanRehomeGrace:      time.Second,
 	}
 	proposals := []*plugin_pb.JobProposal{{ProposalId: "p1", JobType: "admin_script", DedupeKey: "k1"}}
-	if _, _, canceled := pluginSvc.dispatchScheduledProposals(window, "admin_script", proposals, &plugin_pb.ClusterContext{}, policy); canceled != 1 {
+	if _, _, canceled := pluginSvc.dispatchScheduledProposals(window, "admin_script", RunTypeScheduled, proposals, &plugin_pb.ClusterContext{}, policy); canceled != 1 {
 		t.Fatalf("canceled = %d, want 1", canceled)
 	}
 

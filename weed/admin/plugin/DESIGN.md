@@ -118,6 +118,8 @@ Current layout under `<admin-data-dir>/plugin/`:
 
 `config.pb` should use `PersistedJobTypeConfig` from `plugin.proto`.
 
+Jobs and run records carry a `run_type`: `scheduled` when the schedule of the job type started them, `manual` when a request to the admin UI or API did. It is absent from jobs recorded before the field was added.
+
 ## Admin UI
 
 - Route: `/plugin`

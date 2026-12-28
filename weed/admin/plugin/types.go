@@ -20,10 +20,20 @@ const (
 	RunOutcomeError   RunOutcome = "error"
 )
 
+// RunType says what started the run a job belongs to. It is empty when that
+// is not known, as for the jobs recorded before this field was added.
+type RunType string
+
+const (
+	RunTypeScheduled RunType = "scheduled" // the schedule of its job type
+	RunTypeManual    RunType = "manual"    // a request to the admin UI or API
+)
+
 type JobRunRecord struct {
 	RunID       string     `json:"run_id"`
 	JobID       string     `json:"job_id"`
 	JobType     string     `json:"job_type"`
+	RunType     RunType    `json:"run_type,omitempty"`
 	WorkerID    string     `json:"worker_id"`
 	Outcome     RunOutcome `json:"outcome"`
 	Message     string     `json:"message,omitempty"`
@@ -41,6 +51,7 @@ type JobTypeRunHistory struct {
 type TrackedJob struct {
 	JobID              string                 `json:"job_id"`
 	JobType            string                 `json:"job_type"`
+	RunType            RunType                `json:"run_type,omitempty"`
 	RequestID          string                 `json:"request_id"`
 	WorkerID           string                 `json:"worker_id"`
 	DedupeKey          string                 `json:"dedupe_key,omitempty"`

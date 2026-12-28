@@ -324,7 +324,7 @@ func TestBindQueuedJobWorkerKeepsPendingState(t *testing.T) {
 	defer pluginSvc.Shutdown()
 
 	job := replicaJob("bind-1", "10.0.0.1:8080")
-	pluginSvc.trackExecutionQueued(job)
+	pluginSvc.trackExecutionQueued(job, RunTypeScheduled)
 	pluginSvc.bindQueuedJobWorker(job, "worker-local")
 
 	pluginSvc.jobsMu.Lock()

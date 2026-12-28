@@ -741,6 +741,7 @@ func (r *Plugin) RunDetection(
 }
 
 // ExecuteJob sends one job to a capable executor worker and waits for completion.
+// The job is recorded as a manual run.
 func (r *Plugin) ExecuteJob(
 	ctx context.Context,
 	job *plugin_pb.JobSpec,
@@ -762,7 +763,7 @@ func (r *Plugin) ExecuteJob(
 		return nil, err
 	}
 
-	return r.executeJobWithExecutor(ctx, executor, job, clusterContext, attempt)
+	return r.executeJobWithExecutor(ctx, executor, job, RunTypeManual, clusterContext, attempt)
 }
 
 func (r *Plugin) acquireDetectionExecutionGate(jobType string, execution bool) func() {
@@ -786,6 +787,7 @@ func (r *Plugin) executeJobWithExecutor(
 	ctx context.Context,
 	executor *WorkerSession,
 	job *plugin_pb.JobSpec,
+	runType RunType,
 	clusterContext *plugin_pb.ClusterContext,
 	attempt int32,
 ) (*plugin_pb.JobCompleted, error) {
@@ -836,7 +838,7 @@ func (r *Plugin) executeJobWithExecutor(
 		return nil, fmt.Errorf("worker %s is not connected", executor.WorkerID)
 	}
 
-	r.trackExecutionStart(requestID, executor.WorkerID, job, attempt)
+	r.trackExecutionStart(requestID, executor.WorkerID, job, runType, attempt)
 
 	completedCh := make(chan *plugin_pb.JobCompleted, 1)
 	pending := &pendingExecutionState{
@@ -1541,6 +1543,7 @@ func (r *Plugin) handleJobCompleted(completed *plugin_pb.JobCompleted, accept fu
 	}
 
 	if tracked != nil {
+		record.RunType = tracked.RunType
 		if workerID != "" {
 			record.WorkerID = workerID
 		}

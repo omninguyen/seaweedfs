@@ -468,7 +468,7 @@ func (r *Plugin) runJobTypeIteration(jobType string, policy schedulerPolicy) boo
 	// jobCtx bounds how long this run keeps STARTING jobs; started jobs
 	// drain past the window close (see scheduledAttemptContext), while
 	// still-queued jobs are canceled and re-proposed by a later detection.
-	successCount, errorCount, canceledCount := r.dispatchScheduledProposals(jobCtx, jobType, filtered, clusterContext, execPolicy)
+	successCount, errorCount, canceledCount := r.dispatchScheduledProposals(jobCtx, jobType, RunTypeScheduled, filtered, clusterContext, execPolicy)
 
 	status := "success"
 	if jobCtx.Err() != nil {
@@ -877,6 +877,7 @@ func (r *Plugin) loadSchedulerClusterContext(ctx context.Context) (*plugin_pb.Cl
 func (r *Plugin) dispatchScheduledProposals(
 	ctx context.Context,
 	jobType string,
+	runType RunType,
 	proposals []*plugin_pb.JobProposal,
 	clusterContext *plugin_pb.ClusterContext,
 	policy schedulerPolicy,
@@ -900,11 +901,11 @@ func (r *Plugin) dispatchScheduledProposals(
 			return 0, 0, len(jobs)
 		default:
 		}
-		job := buildScheduledJobSpec(jobType, proposal, index)
+		job := buildJobSpec(jobType, runType, proposal, index)
 		if !r.schedulerExt().admitJob(job) {
 			continue
 		}
-		r.trackExecutionQueued(job)
+		r.trackExecutionQueued(job, runType)
 		jobs = append(jobs, job)
 	}
 
@@ -1015,7 +1016,7 @@ func (r *Plugin) dispatchScheduledProposals(
 					}
 				}
 
-				err := r.executeScheduledJobWithExecutor(ctx, executor, item.job, clusterContext, policy)
+				err := r.executeScheduledJobWithExecutor(ctx, executor, item.job, runType, clusterContext, policy)
 				if releaseJobLock != nil {
 					releaseJobLock()
 				}
@@ -1559,6 +1560,7 @@ func (r *Plugin) executeScheduledJobWithExecutor(
 	ctx context.Context,
 	executor *WorkerSession,
 	job *plugin_pb.JobSpec,
+	runType RunType,
 	clusterContext *plugin_pb.ClusterContext,
 	policy schedulerPolicy,
 ) error {
@@ -1587,7 +1589,7 @@ func (r *Plugin) executeScheduledJobWithExecutor(
 			timeout = estimated
 		}
 		execCtx, cancel := scheduledAttemptContext(ctx, timeout, estimated)
-		_, err := r.executeJobWithExecutor(execCtx, executor, job, clusterContext, int32(attempt))
+		_, err := r.executeJobWithExecutor(execCtx, executor, job, runType, clusterContext, int32(attempt))
 		cancel()
 		if err == nil {
 			return nil
@@ -1764,10 +1766,10 @@ func isExecutorAtCapacityError(err error) bool {
 	return strings.Contains(strings.ToLower(err.Error()), "executor is at capacity")
 }
 
-func buildScheduledJobSpec(jobType string, proposal *plugin_pb.JobProposal, index int) *plugin_pb.JobSpec {
+func buildJobSpec(jobType string, runType RunType, proposal *plugin_pb.JobProposal, index int) *plugin_pb.JobSpec {
 	now := timestamppb.Now()
 
-	jobID := fmt.Sprintf("%s-scheduled-%d-%d", jobType, now.AsTime().UnixNano(), index)
+	jobID := fmt.Sprintf("%s-%s-%d-%d", jobType, runType, now.AsTime().UnixNano(), index)
 
 	job := &plugin_pb.JobSpec{
 		JobId:       jobID,
@@ -1975,7 +1977,7 @@ func (r *Plugin) DispatchProposals(
 		}
 	}
 
-	return r.dispatchScheduledProposals(ctx, jobType, proposals, clusterContext, policy)
+	return r.dispatchScheduledProposals(ctx, jobType, RunTypeManual, proposals, clusterContext, policy)
 }
 
 func (r *Plugin) filterScheduledProposals(proposals []*plugin_pb.JobProposal) []*plugin_pb.JobProposal {

@@ -108,7 +108,7 @@ func dispatchWithExtension(t *testing.T, ext schedulerExtension, lm LockManager,
 		{ProposalId: "p3", JobType: jobType, DedupeKey: "k3"},
 	}
 	success, errCount, canceled := pluginSvc.dispatchScheduledProposals(
-		context.Background(), jobType, proposals, &plugin_pb.ClusterContext{}, policy)
+		context.Background(), jobType, RunTypeScheduled, proposals, &plugin_pb.ClusterContext{}, policy)
 	return pluginSvc, [3]int{success, errCount, canceled}
 }
 

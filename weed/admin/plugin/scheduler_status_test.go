@@ -64,7 +64,7 @@ func TestGetSchedulerStatusIncludesInProcessJobs(t *testing.T) {
 	pluginSvc.trackExecutionStart("req-1", "worker-a", &plugin_pb.JobSpec{
 		JobId:   "job-1",
 		JobType: "vacuum",
-	}, 1)
+	}, RunTypeScheduled, 1)
 
 	status := pluginSvc.GetSchedulerStatus()
 	if len(status.InProcessJobs) != 1 {

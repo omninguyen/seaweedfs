@@ -79,7 +79,7 @@ func TestPluginPersistsMonitorStateAfterJobUpdates(t *testing.T) {
 		JobType: "vacuum",
 		Summary: "persist test",
 	}
-	pluginSvc.trackExecutionStart("req-persist", "worker-a", job, 1)
+	pluginSvc.trackExecutionStart("req-persist", "worker-a", job, RunTypeScheduled, 1)
 
 	pluginSvc.trackExecutionCompletion(&plugin_pb.JobCompleted{
 		RequestId:   "req-persist",
@@ -140,7 +140,7 @@ func TestTrackExecutionQueuedMarksPendingState(t *testing.T) {
 		JobType:   "vacuum",
 		DedupeKey: "vacuum:1",
 		Summary:   "pending queue item",
-	})
+	}, RunTypeScheduled)
 
 	jobs := pluginSvc.ListTrackedJobs("vacuum", "", 10)
 	if len(jobs) != 1 {
@@ -185,15 +185,15 @@ func TestTrackedJobsKeepVolumeID(t *testing.T) {
 		Parameters: map[string]*plugin_pb.ConfigValue{
 			"volume_id": {Kind: &plugin_pb.ConfigValue_Int64Value{Int64Value: 17}},
 		},
-	})
+	}, RunTypeScheduled)
 	pluginSvc.trackExecutionStart("req-1", "worker-a", &plugin_pb.JobSpec{
 		JobId:   "job-vacuum-23",
 		JobType: "vacuum",
 		Parameters: map[string]*plugin_pb.ConfigValue{
 			"volume_id": {Kind: &plugin_pb.ConfigValue_StringValue{StringValue: "23"}},
 		},
-	}, 1)
-	pluginSvc.trackExecutionQueued(&plugin_pb.JobSpec{JobId: "job-no-volume", JobType: "iceberg"})
+	}, RunTypeScheduled, 1)
+	pluginSvc.trackExecutionQueued(&plugin_pb.JobSpec{JobId: "job-no-volume", JobType: "iceberg"}, RunTypeScheduled)
 
 	want := map[string]uint32{"job-ec-17": 17, "job-vacuum-23": 23, "job-no-volume": 0}
 	jobs := pluginSvc.ListTrackedJobs("", "", 0)
@@ -228,7 +228,7 @@ func TestHandleJobProgressUpdateCarriesWorkerIDInActivities(t *testing.T) {
 		JobId:   "job-progress-worker",
 		JobType: "vacuum",
 	}
-	pluginSvc.trackExecutionStart("req-progress-worker", "worker-a", job, 1)
+	pluginSvc.trackExecutionStart("req-progress-worker", "worker-a", job, RunTypeScheduled, 1)
 
 	pluginSvc.handleJobProgressUpdate("worker-a", &plugin_pb.JobProgressUpdate{
 		RequestId:       "req-progress-worker",
@@ -430,7 +430,7 @@ func TestProgressWithoutStateKeepsJobRunningUntilCompleted(t *testing.T) {
 	defer pluginSvc.Shutdown()
 
 	job := &plugin_pb.JobSpec{JobId: "job-no-state", JobType: "lance_vector_index"}
-	pluginSvc.trackExecutionStart("req-no-state", "worker-a", job, 1)
+	pluginSvc.trackExecutionStart("req-no-state", "worker-a", job, RunTypeScheduled, 1)
 
 	pluginSvc.handleJobProgressUpdate("worker-a", &plugin_pb.JobProgressUpdate{
 		RequestId:       "req-no-state",
@@ -544,7 +544,7 @@ func TestHandleJobCompletedCarriesWorkerIDInActivitiesAndRunHistory(t *testing.T
 		JobId:   "job-complete-worker",
 		JobType: "vacuum",
 	}
-	pluginSvc.trackExecutionStart("req-complete-worker", "worker-b", job, 1)
+	pluginSvc.trackExecutionStart("req-complete-worker", "worker-b", job, RunTypeScheduled, 1)
 
 	pluginSvc.handleJobCompleted(&plugin_pb.JobCompleted{
 		RequestId: "req-complete-worker",
@@ -610,7 +610,7 @@ func TestTrackExecutionStartStoresJobPayloadDetails(t *testing.T) {
 		Labels: map[string]string{
 			"source": "detector",
 		},
-	}, 2)
+	}, RunTypeScheduled, 2)
 	pluginSvc.Shutdown()
 
 	job, found := pluginSvc.GetTrackedJob("job-payload")
@@ -708,7 +708,7 @@ func TestTrackExecutionStartStoresErasureCodingExecutionPlan(t *testing.T) {
 				Kind: &plugin_pb.ConfigValue_BytesValue{BytesValue: payload},
 			},
 		},
-	}, 1)
+	}, RunTypeScheduled, 1)
 	pluginSvc.Shutdown()
 
 	detail, found, err := pluginSvc.BuildJobDetail("job-ec-plan", 100, 0)
@@ -791,7 +791,7 @@ func TestBuildJobDetailIncludesActivitiesAndRunRecord(t *testing.T) {
 		JobId:   "job-detail",
 		JobType: "vacuum",
 		Summary: "detail summary",
-	}, 1)
+	}, RunTypeScheduled, 1)
 	pluginSvc.handleJobProgressUpdate("worker-z", &plugin_pb.JobProgressUpdate{
 		RequestId: "req-detail",
 		JobId:     "job-detail",
@@ -850,7 +850,7 @@ func TestBuildJobDetailFallsBackToRunRecordAfterPrune(t *testing.T) {
 	pluginSvc.trackExecutionStart("req-pruned", "worker-p", &plugin_pb.JobSpec{
 		JobId:   "job-pruned",
 		JobType: "vacuum",
-	}, 1)
+	}, RunTypeScheduled, 1)
 	pluginSvc.handleJobCompleted(&plugin_pb.JobCompleted{
 		RequestId:    "req-pruned",
 		JobId:        "job-pruned",
@@ -889,7 +889,7 @@ func TestBuildJobDetailFallsBackToRunRecordAfterPrune(t *testing.T) {
 	pluginSvc.trackExecutionStart("req-pruned-ok", "worker-p", &plugin_pb.JobSpec{
 		JobId:   "job-pruned-ok",
 		JobType: "vacuum",
-	}, 1)
+	}, RunTypeScheduled, 1)
 	pluginSvc.handleJobCompleted(&plugin_pb.JobCompleted{
 		RequestId:   "req-pruned-ok",
 		JobId:       "job-pruned-ok",
@@ -1008,7 +1008,7 @@ func TestBuildJobDetailKeepsFailedJobResult(t *testing.T) {
 	pluginSvc.trackExecutionStart("req-failed", "worker-f", &plugin_pb.JobSpec{
 		JobId:   "job-failed",
 		JobType: "s3_lifecycle",
-	}, 1)
+	}, RunTypeScheduled, 1)
 	pluginSvc.handleJobCompleted(&plugin_pb.JobCompleted{
 		RequestId:    "req-failed",
 		JobId:        "job-failed",
@@ -1053,7 +1053,7 @@ func TestRetryWithoutResultDropsFailedAttemptSummary(t *testing.T) {
 	defer pluginSvc.Shutdown()
 
 	job := &plugin_pb.JobSpec{JobId: "job-retry", JobType: "s3_lifecycle"}
-	pluginSvc.trackExecutionStart("req-retry", "worker-r", job, 1)
+	pluginSvc.trackExecutionStart("req-retry", "worker-r", job, RunTypeScheduled, 1)
 	pluginSvc.handleJobCompleted(&plugin_pb.JobCompleted{
 		RequestId:    "req-retry",
 		JobId:        "job-retry",
@@ -1063,7 +1063,7 @@ func TestRetryWithoutResultDropsFailedAttemptSummary(t *testing.T) {
 		Result:       &plugin_pb.JobResult{Summary: "pass failed"},
 		CompletedAt:  timestamppb.Now(),
 	}, nil)
-	pluginSvc.trackExecutionStart("req-retry", "worker-r", job, 2)
+	pluginSvc.trackExecutionStart("req-retry", "worker-r", job, RunTypeScheduled, 2)
 	pluginSvc.handleJobCompleted(&plugin_pb.JobCompleted{
 		RequestId:   "req-retry",
 		JobId:       "job-retry",
@@ -1099,7 +1099,7 @@ func TestBuildJobDetailLoadsFromDiskWhenMemoryCleared(t *testing.T) {
 		JobType: "vacuum",
 		Summary: "disk summary",
 		Detail:  "disk detail payload",
-	}, 1)
+	}, RunTypeScheduled, 1)
 	pluginSvc.Shutdown()
 
 	pluginSvc.jobsMu.Lock()
@@ -1149,7 +1149,7 @@ func TestExpireJobCancelsTheJobOnItsWorker(t *testing.T) {
 	const jobID = "job-operator-expired"
 	session := &streamSession{workerID: workerID, outgoing: make(chan *plugin_pb.AdminToWorkerMessage, 8), done: make(chan struct{})}
 	pluginSvc.putSession(session)
-	pluginSvc.trackExecutionStart("req-operator-expired", workerID, &plugin_pb.JobSpec{JobId: jobID, JobType: "s3_lifecycle"}, 1)
+	pluginSvc.trackExecutionStart("req-operator-expired", workerID, &plugin_pb.JobSpec{JobId: jobID, JobType: "s3_lifecycle"}, RunTypeScheduled, 1)
 
 	updated, expired, err := pluginSvc.ExpireJob(jobID, "")
 	if err != nil || !expired {
@@ -1179,7 +1179,7 @@ func TestExpireStaleJobsCancelsTheJobOnItsWorker(t *testing.T) {
 	pluginSvc.registry.UpdateHeartbeat(workerID, &plugin_pb.WorkerHeartbeat{WorkerId: workerID, ExecutionSlotsTotal: 4})
 	session := &streamSession{workerID: workerID, outgoing: make(chan *plugin_pb.AdminToWorkerMessage, 8), done: make(chan struct{})}
 	pluginSvc.putSession(session)
-	pluginSvc.trackExecutionStart("req-stale", workerID, &plugin_pb.JobSpec{JobId: jobID, JobType: "s3_lifecycle"}, 1)
+	pluginSvc.trackExecutionStart("req-stale", workerID, &plugin_pb.JobSpec{JobId: jobID, JobType: "s3_lifecycle"}, RunTypeScheduled, 1)
 
 	startedAt := time.Now().UTC()
 	if n := pluginSvc.expireStaleJobs(startedAt.Add(defaultStaleActiveJobTimeout - time.Minute)); n != 0 {
@@ -1212,8 +1212,8 @@ func TestExpireStaleJobsKeepsAJobThatReportsProgress(t *testing.T) {
 	pluginSvc.handleWorkerMessage(session, &plugin_pb.WorkerToAdminMessage{
 		Body: &plugin_pb.WorkerToAdminMessage_Hello{Hello: &plugin_pb.WorkerHello{WorkerId: workerID}},
 	})
-	pluginSvc.trackExecutionStart("req-working", workerID, &plugin_pb.JobSpec{JobId: "job-working", JobType: "s3_lifecycle"}, 1)
-	pluginSvc.trackExecutionStart("req-stalled", workerID, &plugin_pb.JobSpec{JobId: "job-stalled", JobType: "s3_lifecycle"}, 1)
+	pluginSvc.trackExecutionStart("req-working", workerID, &plugin_pb.JobSpec{JobId: "job-working", JobType: "s3_lifecycle"}, RunTypeScheduled, 1)
+	pluginSvc.trackExecutionStart("req-stalled", workerID, &plugin_pb.JobSpec{JobId: "job-stalled", JobType: "s3_lifecycle"}, RunTypeScheduled, 1)
 
 	startedAt := time.Now().UTC().Add(-defaultStaleActiveJobTimeout - time.Hour)
 	pluginSvc.jobsMu.Lock()
@@ -1288,7 +1288,7 @@ func TestExpireJobResendsAnUndeliveredCancelOnHeartbeat(t *testing.T) {
 
 	const workerID = "worker-1"
 	const jobID = "job-expired-while-away"
-	pluginSvc.trackExecutionStart("req-away", workerID, &plugin_pb.JobSpec{JobId: jobID, JobType: "s3_lifecycle"}, 1)
+	pluginSvc.trackExecutionStart("req-away", workerID, &plugin_pb.JobSpec{JobId: jobID, JobType: "s3_lifecycle"}, RunTypeScheduled, 1)
 	if _, expired, err := pluginSvc.ExpireJob(jobID, ""); err != nil || !expired {
 		t.Fatalf("ExpireJob: expired=%v err=%v", expired, err)
 	}
@@ -1320,15 +1320,15 @@ func TestUndeliveredCancelNamesTheExpiredAttempt(t *testing.T) {
 	const retriedJobID = "job-retried"
 	const revivedJobID = "job-revived"
 	const stoppedJobID = "job-stopped"
-	pluginSvc.trackExecutionStart("req-retried-1", workerID, &plugin_pb.JobSpec{JobId: retriedJobID, JobType: "s3_lifecycle"}, 1)
-	pluginSvc.trackExecutionStart("req-revived", workerID, &plugin_pb.JobSpec{JobId: revivedJobID, JobType: "s3_lifecycle"}, 1)
-	pluginSvc.trackExecutionStart("req-stopped", workerID, &plugin_pb.JobSpec{JobId: stoppedJobID, JobType: "s3_lifecycle"}, 1)
+	pluginSvc.trackExecutionStart("req-retried-1", workerID, &plugin_pb.JobSpec{JobId: retriedJobID, JobType: "s3_lifecycle"}, RunTypeScheduled, 1)
+	pluginSvc.trackExecutionStart("req-revived", workerID, &plugin_pb.JobSpec{JobId: revivedJobID, JobType: "s3_lifecycle"}, RunTypeScheduled, 1)
+	pluginSvc.trackExecutionStart("req-stopped", workerID, &plugin_pb.JobSpec{JobId: stoppedJobID, JobType: "s3_lifecycle"}, RunTypeScheduled, 1)
 	for _, jobID := range []string{retriedJobID, revivedJobID, stoppedJobID} {
 		if _, expired, err := pluginSvc.ExpireJob(jobID, ""); err != nil || !expired {
 			t.Fatalf("ExpireJob(%s): expired=%v err=%v", jobID, expired, err)
 		}
 	}
-	pluginSvc.trackExecutionStart("req-retried-2", workerID, &plugin_pb.JobSpec{JobId: retriedJobID, JobType: "s3_lifecycle"}, 2)
+	pluginSvc.trackExecutionStart("req-retried-2", workerID, &plugin_pb.JobSpec{JobId: retriedJobID, JobType: "s3_lifecycle"}, RunTypeScheduled, 2)
 	pluginSvc.handleJobProgressUpdate(workerID, &plugin_pb.JobProgressUpdate{
 		JobId:     revivedJobID,
 		JobType:   "s3_lifecycle",
@@ -1371,11 +1371,11 @@ func TestUndeliveredCancelByJobIDSkipsAnActiveJob(t *testing.T) {
 
 	const workerID = "worker-1"
 	const jobID = "job-without-request"
-	pluginSvc.trackExecutionStart("", workerID, &plugin_pb.JobSpec{JobId: jobID, JobType: "s3_lifecycle"}, 1)
+	pluginSvc.trackExecutionStart("", workerID, &plugin_pb.JobSpec{JobId: jobID, JobType: "s3_lifecycle"}, RunTypeScheduled, 1)
 	if _, expired, err := pluginSvc.ExpireJob(jobID, ""); err != nil || !expired {
 		t.Fatalf("ExpireJob: expired=%v err=%v", expired, err)
 	}
-	pluginSvc.trackExecutionStart("", workerID, &plugin_pb.JobSpec{JobId: jobID, JobType: "s3_lifecycle"}, 2)
+	pluginSvc.trackExecutionStart("", workerID, &plugin_pb.JobSpec{JobId: jobID, JobType: "s3_lifecycle"}, RunTypeScheduled, 2)
 
 	pluginSvc.registry.UpsertFromHello(&plugin_pb.WorkerHello{WorkerId: workerID})
 	session := &streamSession{workerID: workerID, outgoing: make(chan *plugin_pb.AdminToWorkerMessage, 8), done: make(chan struct{})}
@@ -1400,7 +1400,7 @@ func TestExpiredAttemptIgnoresItsLateReports(t *testing.T) {
 	const workerID = "worker-1"
 	const jobID = "job-late-reports"
 	const jobType = "s3_lifecycle"
-	pluginSvc.trackExecutionStart("req-late-1", workerID, &plugin_pb.JobSpec{JobId: jobID, JobType: jobType}, 1)
+	pluginSvc.trackExecutionStart("req-late-1", workerID, &plugin_pb.JobSpec{JobId: jobID, JobType: jobType}, RunTypeScheduled, 1)
 	if _, expired, err := pluginSvc.ExpireJob(jobID, "stuck"); err != nil || !expired {
 		t.Fatalf("ExpireJob: expired=%v err=%v", expired, err)
 	}
@@ -1431,7 +1431,7 @@ func TestExpiredAttemptIgnoresItsLateReports(t *testing.T) {
 		t.Fatalf("expected the expiry's run record only, got %+v", history)
 	}
 
-	pluginSvc.trackExecutionStart("req-late-2", workerID, &plugin_pb.JobSpec{JobId: jobID, JobType: jobType}, 2)
+	pluginSvc.trackExecutionStart("req-late-2", workerID, &plugin_pb.JobSpec{JobId: jobID, JobType: jobType}, RunTypeScheduled, 2)
 	pluginSvc.handleJobCompleted(&plugin_pb.JobCompleted{
 		JobId:     jobID,
 		JobType:   jobType,
