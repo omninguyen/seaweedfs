@@ -1082,6 +1082,7 @@ func toBucketLifecycleRule(rule *s3lifecycle.Rule) BucketLifecycleRule {
 		Prefix:                          rule.Prefix,
 		Tags:                            rule.FilterTags,
 		SizeGreaterThan:                 rule.FilterSizeGreaterThan,
+		SizeGreaterThanZero:             rule.FilterSizeGreaterThanZero,
 		SizeLessThan:                    rule.FilterSizeLessThan,
 		ExpirationDays:                  rule.ExpirationDays,
 		ExpiredObjectDeleteMarker:       rule.ExpiredObjectDeleteMarker,
@@ -1104,6 +1105,7 @@ func fromBucketLifecycleRule(rule BucketLifecycleRule) (*s3lifecycle.Rule, error
 		Prefix:                          rule.Prefix,
 		FilterTags:                      rule.Tags,
 		FilterSizeGreaterThan:           rule.SizeGreaterThan,
+		FilterSizeGreaterThanZero:       rule.SizeGreaterThanZero && rule.SizeGreaterThan == 0,
 		FilterSizeLessThan:              rule.SizeLessThan,
 		ExpirationDays:                  rule.ExpirationDays,
 		ExpiredObjectDeleteMarker:       rule.ExpiredObjectDeleteMarker,
@@ -1766,26 +1768,6 @@ func (s *AdminServer) LoadPluginJobTypeConfig(jobType string) (*plugin_pb.Persis
 		return nil, fmt.Errorf("plugin is not enabled")
 	}
 	return s.plugin.LoadJobTypeConfig(jobType)
-}
-
-// RunPluginDetection triggers one detection pass for a job type and returns proposed jobs.
-func (s *AdminServer) RunPluginDetection(
-	ctx context.Context,
-	jobType string,
-	clusterContext *plugin_pb.ClusterContext,
-	maxResults int32,
-) ([]*plugin_pb.JobProposal, error) {
-	if s.plugin == nil {
-		return nil, fmt.Errorf("plugin is not enabled")
-	}
-	releaseLock, err := s.acquirePluginLock(fmt.Sprintf("plugin detection %s", jobType))
-	if err != nil {
-		return nil, err
-	}
-	if releaseLock != nil {
-		defer releaseLock()
-	}
-	return s.plugin.RunDetection(ctx, jobType, clusterContext, maxResults)
 }
 
 // FilterPluginProposalsWithActiveJobs drops proposals already represented by assigned/running jobs.

@@ -585,11 +585,11 @@ func uploadFilerChunks(ctx context.Context, client filer_pb.SeaweedFilerClient, 
 		}, nil
 	}
 
-	digest, err := filer_pb.ReadFilerDigest(ctx, client)
+	conf, err := client.GetFilerConfiguration(ctx, &filer_pb.GetFilerConfigurationRequest{})
 	if err != nil {
-		return nil, fmt.Errorf("read filer digest: %w", err)
+		return nil, fmt.Errorf("read filer configuration: %w", err)
 	}
-	if err := util.CheckDigest(digest); err != nil {
+	if err := util.CheckDigest(conf.Digest); err != nil {
 		return nil, fmt.Errorf("filer digest: %w", err)
 	}
 
@@ -597,7 +597,8 @@ func uploadFilerChunks(ctx context.Context, client filer_pb.SeaweedFilerClient, 
 	result, err := operation.UploadReaderInChunks(ctx, util.NewBytesReader(content), &operation.ChunkedUploadOption{
 		ChunkSize:  filerFileChunkSize,
 		AssignFunc: assignFn,
-		Digest:     digest,
+		Digest:     conf.Digest,
+		Cipher:     conf.Cipher,
 	})
 	if err != nil {
 		// Chunks uploaded before the failure are orphaned: nothing references
@@ -641,14 +642,14 @@ func requireUnclaimedRecord(entry *filer_pb.Entry, except string) error {
 // refused, and so is one gaining it before the update lands. One that an
 // operation has claimed is a conflict too.
 func updateTableMetadataXattr(ctx context.Context, client filer_pb.SeaweedFilerClient, tableDir string, expectedVersion int, newFullMetadata []byte, newMetadataLocation, fence string) error {
-	return updateTableMetadataXattrWith(ctx, client, tableDir, expectedVersion, newFullMetadata, newMetadataLocation, commitOptions{fence: fence})
+	return updateTableMetadataXattrWith(ctx, client, tableDir, expectedVersion, "", newFullMetadata, newMetadataLocation, commitOptions{fence: fence})
 }
 
 // updateTableMetadataXattrWith is updateTableMetadataXattr fenced by
 // opts.fence, under the table lock opts.held, when set, also applying
 // opts.catalog to the entry in the same write. A held lock the filer no
 // longer honors fails it unretried.
-func updateTableMetadataXattrWith(ctx context.Context, client filer_pb.SeaweedFilerClient, tableDir string, expectedVersion int, newFullMetadata []byte, newMetadataLocation string, opts commitOptions) error {
+func updateTableMetadataXattrWith(ctx context.Context, client filer_pb.SeaweedFilerClient, tableDir string, expectedVersion int, expectedToken string, newFullMetadata []byte, newMetadataLocation string, opts commitOptions) error {
 	var mutateErr error
 	held := opts.held
 	fence := opts.fence
@@ -660,7 +661,7 @@ func updateTableMetadataXattrWith(ctx context.Context, client filer_pb.SeaweedFi
 		if err := requireUnclaimedRecord(entry, opts.pastClaim); err != nil {
 			return err
 		}
-		mutateErr = setTableMetadata(entry, expectedVersion, newFullMetadata, newMetadataLocation)
+		mutateErr = setTableMetadata(entry, expectedVersion, expectedToken, newFullMetadata, newMetadataLocation)
 		if mutateErr == nil && opts.catalog != nil {
 			mutateErr = opts.catalog(entry)
 		}
@@ -681,8 +682,10 @@ func updateTableMetadataXattrWith(ctx context.Context, client filer_pb.SeaweedFi
 	return fmt.Errorf("update table entry: %w: %w", errCommitOutcomeUnknown, err)
 }
 
-// setTableMetadata is updateTableMetadataXattr's change to the entry.
-func setTableMetadata(entry *filer_pb.Entry, expectedVersion int, newFullMetadata []byte, newMetadataLocation string) error {
+// setTableMetadata is updateTableMetadataXattr's change to the entry. An
+// expectedToken, when set, must still be the record's version token: an
+// update can change the metadata without changing the version.
+func setTableMetadata(entry *filer_pb.Entry, expectedVersion int, expectedToken string, newFullMetadata []byte, newMetadataLocation string) error {
 	existingXattr, ok := entry.Extended[s3tables.ExtendedKeyMetadata]
 	if !ok {
 		return fmt.Errorf("no metadata xattr on table entry")
@@ -704,6 +707,15 @@ func setTableMetadata(entry *filer_pb.Entry, expectedVersion int, newFullMetadat
 	}
 	if storedVersion != expectedVersion {
 		return fmt.Errorf("%w: expected version %d, found %d", errMetadataVersionConflict, expectedVersion, storedVersion)
+	}
+	if expectedToken != "" {
+		var storedToken string
+		if raw, ok := internalMeta["versionToken"]; ok {
+			_ = json.Unmarshal(raw, &storedToken)
+		}
+		if storedToken != expectedToken {
+			return fmt.Errorf("%w: version token changed at version %d", errMetadataVersionConflict, storedVersion)
+		}
 	}
 
 	// Update the metadata.fullMetadata field

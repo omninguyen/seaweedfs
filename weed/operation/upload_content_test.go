@@ -1,6 +1,7 @@
 package operation
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/md5"
@@ -128,6 +129,45 @@ func TestUploadWithRetryDataReassignsOnProvenConflict(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// An id that another needle has is refused however often it is tried, so the
+// upload goes on with another id after one try.
+func TestUploadWithRetryDataReassignsATakenFileId(t *testing.T) {
+	for name, refusal := range map[string]string{
+		"go":      `{"error":"failed to write to local disk: mismatching cookie 2b"}`,
+		"rust":    `{"error":"cookie mismatch: 0x2b"}`,
+		"replica": `{"error":"failed to write to replicas for volume 1: [volume-c:8080]: failed to write to local disk: mismatching cookie 2b"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			httpClient := &scriptedHTTPClient{responses: map[string][]scriptedHTTPResponse{
+				"http://volume-a/1,first":  {{status: http.StatusInternalServerError, body: refusal}},
+				"http://volume-b/2,second": {{status: http.StatusCreated, body: `{"name":"test.bin","size":3}`}},
+			}}
+			assignments := 0
+			fid, _, err := newUploader(httpClient).uploadWithRetryData(func() (string, string, security.EncodedJwt, bool, error) {
+				assignments++
+				if assignments == 1 {
+					return "1,first", "volume-a", "", false, nil
+				}
+				return "2,second", "volume-b", "", false, nil
+			}, &UploadOption{Filename: "test.bin"}, []byte("abc"))
+			if err != nil || fid != "2,second" || assignments != 2 || len(httpClient.calls) != 2 {
+				t.Fatalf("fid=%s, assignments=%d, uploads=%v, error=%v", fid, assignments, httpClient.calls, err)
+			}
+		})
+	}
+}
+
+// Only the volume server's answer tells that another needle has the id, not
+// a file name that reads like one.
+func TestIsFileIdTakenReadsOnlyTheVolumeAnswer(t *testing.T) {
+	_, err := newUploader(&scriptedHTTPClient{}).upload_content(context.Background(), []byte("abc"), &UploadOption{
+		UploadUrl: "http://volume-a/1,first", Filename: "cookie mismatch.bin",
+	})
+	if err == nil || !strings.Contains(err.Error(), "cookie mismatch.bin") || IsFileIdTaken(err) {
+		t.Fatalf("error %v: file id taken %v", err, IsFileIdTaken(err))
 	}
 }
 
@@ -804,23 +844,84 @@ func TestUploadRewindsBodyOnConnectionReset(t *testing.T) {
 // A write is forwarded to a replica in one attempt, so nothing after the
 // resend stands between a conn the replica has closed and a failed write.
 func TestSingleAttemptUploadResendsOnAStaleConnection(t *testing.T) {
-	client := &bodyCapturingHTTPClient{
-		failFirst:   "write tcp 10.0.0.1:36942->10.0.0.2:8080: write: broken pipe",
-		successJSON: `{"name":"test.bin","size":42}`,
-	}
-	uploader := newUploader(client)
+	for _, failure := range []string{
+		"write tcp 10.0.0.1:36942->10.0.0.2:8080: write: broken pipe",
+		`Post "http://volume/1,abc?type=replicate": http: server closed idle connection`,
+	} {
+		client := &bodyCapturingHTTPClient{
+			failFirst:   failure,
+			successJSON: `{"name":"test.bin","size":42}`,
+		}
+		uploader := newUploader(client)
 
-	_, err := uploader.UploadData(context.Background(), bytes.Repeat([]byte("payload-"), 256), &UploadOption{
-		UploadUrl:     "http://volume/1,abc?type=replicate",
-		Filename:      "test.bin",
-		IsReplication: true,
-		MaxAttempts:   1,
-	})
-	if err != nil {
-		t.Fatalf("the forward failed on a conn the replica had closed: %v", err)
+		_, err := uploader.UploadData(context.Background(), bytes.Repeat([]byte("payload-"), 256), &UploadOption{
+			UploadUrl:     "http://volume/1,abc?type=replicate",
+			Filename:      "test.bin",
+			IsReplication: true,
+			MaxAttempts:   1,
+		})
+		if err != nil {
+			t.Fatalf("%s: the forward failed on a conn the replica had closed: %v", failure, err)
+		}
+		if len(client.bodies) != 2 || !bytes.Equal(client.bodies[0], client.bodies[1]) {
+			t.Fatalf("%s: %d requests sent, want the same one twice", failure, len(client.bodies))
+		}
 	}
-	if len(client.bodies) != 2 || !bytes.Equal(client.bodies[0], client.bodies[1]) {
-		t.Fatalf("%d requests sent, want the same one twice", len(client.bodies))
+}
+
+// A server closes a conn that was idle for its timeout. When the next request
+// is on its way by then, the transport reports a plain EOF, and it does not
+// resend a POST by itself.
+func TestSingleAttemptUploadResendsOnAConnClosedAsItIsUsed(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	var conns atomic.Int32
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			first := conns.Add(1) == 1
+			go func() {
+				defer conn.Close()
+				reader := bufio.NewReader(conn)
+				for served := 0; ; served++ {
+					req, err := http.ReadRequest(reader)
+					if err != nil {
+						return
+					}
+					// Read to its end: closing with bytes unread resets the conn,
+					// which is another error on the sending side.
+					_, _ = io.Copy(io.Discard, req.Body)
+					if first && served == 1 {
+						return
+					}
+					_, _ = io.WriteString(conn, "HTTP/1.1 201 Created\r\nContent-Length: 10\r\n\r\n{\"size\":1}")
+				}
+			}()
+		}
+	}()
+
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	uploader := newUploader(&http.Client{Transport: transport})
+	for i := range 2 {
+		_, err := uploader.UploadData(context.Background(), bytes.Repeat([]byte("payload-"), 256), &UploadOption{
+			UploadUrl:     "http://" + listener.Addr().String() + "/1,abc?type=replicate",
+			Filename:      "test.bin",
+			IsReplication: true,
+			MaxAttempts:   1,
+		})
+		if err != nil {
+			t.Fatalf("upload %d: %v", i+1, err)
+		}
+	}
+	if got := conns.Load(); got != 2 {
+		t.Fatalf("%d conns, want the second upload sent again on a second one", got)
 	}
 }
 

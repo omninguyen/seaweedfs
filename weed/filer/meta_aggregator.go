@@ -91,7 +91,8 @@ type MetaAggregator struct {
 	// such as restarted pods' IPs, do not accumulate.
 	peerResumeTsNs map[pb.ServerAddress]int64
 	// newPeerStartTsNs is the newest start of a peer subscription that had no
-	// resume point: the ring holds nothing that peer logged at or before it.
+	// resume point, or started past it: the ring holds nothing that peer
+	// logged at or before it.
 	newPeerStartTsNs int64
 	// waitingEvents holds the received events that are not in MetaLogBuffer
 	// yet, because a peer may still deliver an earlier one; see addPeerEvent.
@@ -476,6 +477,11 @@ func (ma *MetaAggregator) readPeerLogDir(ctx context.Context, peer pb.ServerAddr
 func (ma *MetaAggregator) initPeerWatermark(peer pb.ServerAddress) {
 	ma.peerWatermarksLock.Lock()
 	defer ma.peerWatermarksLock.Unlock()
+	for former := range ma.peerRemovedAtNs {
+		if former != peer && former.ToGrpcAddress() == peer.ToGrpcAddress() {
+			ma.movePeerWatermarkLocked(former, peer)
+		}
+	}
 	if _, found := ma.peerWatermarks[peer]; !found {
 		ma.peerWatermarks[peer] = 0
 	}
@@ -486,12 +492,37 @@ func (ma *MetaAggregator) initPeerWatermark(peer pb.ServerAddress) {
 	ma.noteLowWatermarksLocked()
 }
 
+// movePeerWatermarkLocked has a filer resume under one form of its address
+// where its subscription under the other one ended: filers before 4.12 register
+// as host:port, later ones as host:port.grpcPort. As a removed peer of its own,
+// the former address would hold every aggregated subscriber until the grace
+// ends. What the former address delivered and flushed is not carried over: the
+// filer there may run on another store, so the new address claims only what
+// its own stream does once its store is checked.
+// Caller must hold peerWatermarksLock.
+func (ma *MetaAggregator) movePeerWatermarkLocked(former, peer pb.ServerAddress) {
+	delete(ma.peerWatermarks, former)
+	delete(ma.peerFlushWatermarks, former)
+	if tsNs, found := ma.peerResumeTsNs[former]; found {
+		ma.peerResumeTsNs[peer] = max(ma.peerResumeTsNs[peer], tsNs)
+		delete(ma.peerResumeTsNs, former)
+	}
+	delete(ma.peerRemovedAtNs, former)
+}
+
 // markPeerWatermarkRemoved reports whether it set a new mark.
 func (ma *MetaAggregator) markPeerWatermarkRemoved(peer pb.ServerAddress) bool {
 	ma.peerWatermarksLock.Lock()
 	defer ma.peerWatermarksLock.Unlock()
 	if _, found := ma.peerWatermarks[peer]; !found {
 		return false
+	}
+	for other := range ma.peerWatermarks {
+		if _, removed := ma.peerRemovedAtNs[other]; !removed && other != peer && other.ToGrpcAddress() == peer.ToGrpcAddress() {
+			ma.movePeerWatermarkLocked(peer, other)
+			ma.noteLowWatermarksLocked()
+			return false
+		}
 	}
 	// First removal time wins: duplicate removals must not refresh the grace.
 	if _, marked := ma.peerRemovedAtNs[peer]; marked {
@@ -565,7 +596,14 @@ func (ma *MetaAggregator) advancePeerWatermark(peer pb.ServerAddress, tsNs int64
 func (ma *MetaAggregator) peerResumeStartFrom(peer pb.ServerAddress, startFrom time.Time) time.Time {
 	ma.peerWatermarksLock.Lock()
 	defer ma.peerWatermarksLock.Unlock()
-	if prev := ma.peerResumeTsNs[peer]; prev > 0 && prev < startFrom.UnixNano() {
+	var prev int64
+	for known, tsNs := range ma.peerResumeTsNs {
+		// also where it is still followed under the other form of its address
+		if known.ToGrpcAddress() == peer.ToGrpcAddress() {
+			prev = max(prev, tsNs)
+		}
+	}
+	if prev > 0 && prev < startFrom.UnixNano() {
 		return time.Unix(0, prev)
 	}
 	if startTsNs := startFrom.UnixNano(); startTsNs > ma.newPeerStartTsNs {
@@ -581,6 +619,14 @@ func (ma *MetaAggregator) NewPeerStartTsNs() int64 {
 	ma.peerWatermarksLock.Lock()
 	defer ma.peerWatermarksLock.Unlock()
 	return ma.newPeerStartTsNs
+}
+
+// noteNewPeerStart records a subscription that starts past the resume point it
+// was given, so the ring lacks what its peer logged in between.
+func (ma *MetaAggregator) noteNewPeerStart(startTsNs int64) {
+	ma.peerWatermarksLock.Lock()
+	defer ma.peerWatermarksLock.Unlock()
+	ma.newPeerStartTsNs = max(ma.newPeerStartTsNs, startTsNs)
 }
 
 // advancePeerFlushWatermark records the peer's reported flush watermark.
@@ -712,7 +758,7 @@ func (ma *MetaAggregator) PeersCaughtUpTo(peers []pb.ServerAddress, tsNs int64) 
 	ma.peerWatermarksLock.Lock()
 	defer ma.peerWatermarksLock.Unlock()
 	for _, peer := range peers {
-		if ts, found := ma.peerWatermarks[peer]; found && ts < tsNs {
+		if ts, found := ma.peerWatermarkLocked(peer); found && ts < tsNs {
 			return false
 		}
 	}
@@ -724,8 +770,23 @@ func (ma *MetaAggregator) PeersCaughtUpTo(peers []pb.ServerAddress, tsNs int64) 
 func (ma *MetaAggregator) PeerDeliveredThrough(peer pb.ServerAddress, tsNs int64) bool {
 	ma.peerWatermarksLock.Lock()
 	defer ma.peerWatermarksLock.Unlock()
-	ts, found := ma.peerWatermarks[peer]
+	ts, found := ma.peerWatermarkLocked(peer)
 	return found && ts >= tsNs
+}
+
+// peerWatermarkLocked finds the watermark of a peer also where the caller still
+// has the former address of it (see movePeerWatermarkLocked). Caller must hold
+// peerWatermarksLock.
+func (ma *MetaAggregator) peerWatermarkLocked(peer pb.ServerAddress) (tsNs int64, found bool) {
+	if tsNs, found = ma.peerWatermarks[peer]; found {
+		return tsNs, true
+	}
+	for known, tsNs := range ma.peerWatermarks {
+		if known.ToGrpcAddress() == peer.ToGrpcAddress() {
+			return tsNs, true
+		}
+	}
+	return 0, false
 }
 
 func (ma *MetaAggregator) HasRemotePeers() bool {
@@ -882,6 +943,7 @@ func (ma *MetaAggregator) doSubscribeToOneFiler(f *Filer, self pb.ServerAddress,
 	*/
 
 	var maybeReplicateMetadataChange func(*filer_pb.SubscribeMetadataResponse, int64) error
+	var saveIdleOffset func()
 	lastPersistTime := time.Now()
 	lastTsNs := startFrom
 	// replayFloorTsNs is the earliest event this session gave up replaying.
@@ -952,16 +1014,35 @@ func (ma *MetaAggregator) doSubscribeToOneFiler(f *Filer, self pb.ServerAddress,
 		} else {
 			return lastTsNs, fmt.Errorf("read offset for peer %s: %w", peer, err)
 		}
-		defer func(prevTsNs int64) {
+		// past the start it was given, the ring lacks what the peer logged before
+		if lastTsNs > startFrom {
+			ma.noteNewPeerStart(lastTsNs)
+		}
+		savedTsNs := lastTsNs
+		defer func() {
 			saveTsNs := persistableTsNs(lastTsNs)
-			if saveTsNs != prevTsNs && lastTsNs != lastPersistTime.UnixNano() {
+			if saveTsNs != savedTsNs && lastTsNs != lastPersistTime.UnixNano() {
 				if err := ma.updateOffset(f, peer, peerSignature, saveTsNs); err == nil {
 					glog.V(0).Infof("last sync time with %s at %v (%d)", peer, time.Unix(0, saveTsNs), saveTsNs)
 				} else {
 					glog.Errorf("failed to save last sync time with %s at %v (%d)", peer, time.Unix(0, saveTsNs), saveTsNs)
 				}
 			}
-		}(lastTsNs)
+		}()
+		var idleSaveFailedAt time.Time
+		saveIdleOffset = func() {
+			saveTsNs := persistableTsNs(lastTsNs)
+			if saveTsNs == savedTsNs || time.Since(idleSaveFailedAt) < time.Second {
+				return
+			}
+			if err := ma.updateOffset(f, peer, peerSignature, saveTsNs); err != nil {
+				idleSaveFailedAt = time.Now()
+				glog.V(0).Infof("failed to update offset for %v: %v", peer, err)
+				return
+			}
+			savedTsNs = saveTsNs
+			lastPersistTime = time.Now()
+		}
 
 		glog.V(0).Infof("follow peer: %v, last %v (%d)", peer, time.Unix(0, lastTsNs), lastTsNs)
 		var counter int64
@@ -983,6 +1064,7 @@ func (ma *MetaAggregator) doSubscribeToOneFiler(f *Filer, self pb.ServerAddress,
 			counter++
 			if lastPersistTime.Add(time.Minute).Before(time.Now()) {
 				if err := ma.updateOffset(f, peer, peerSignature, persistableTsNs(peerTsNs)); err == nil {
+					savedTsNs = persistableTsNs(peerTsNs)
 					if peerTsNs < time.Now().Add(-2*time.Minute).UnixNano() {
 						glog.V(0).Infof("sync with %s progressed to: %v %0.2f/sec", peer, time.Unix(0, peerTsNs), float64(counter)/60.0)
 					} else if !synced {
@@ -1045,10 +1127,11 @@ func (ma *MetaAggregator) doSubscribeToOneFiler(f *Filer, self pb.ServerAddress,
 			return NewChunkStreamReaderFromLookup(ctx, lookupFn, chunks), nil
 		}
 
+		sinceNs := lastTsNs
 		stream, err := client.SubscribeLocalMetadata(ma.filer.peerSubscriptionContext(ctx), &filer_pb.SubscribeMetadataRequest{
 			ClientName:                   "filer:" + string(self),
 			PathPrefix:                   "/",
-			SinceNs:                      lastTsNs,
+			SinceNs:                      sinceNs,
 			ClientId:                     ma.filer.UniqueFilerId,
 			ClientEpoch:                  int64(atomic.LoadInt32(&ma.filer.UniqueFilerEpoch)),
 			ClientSupportsBatching:       true,
@@ -1072,6 +1155,11 @@ func (ma *MetaAggregator) doSubscribeToOneFiler(f *Filer, self pb.ServerAddress,
 			default:
 			}
 			peerTsNs := event.TsNs
+			// A read from the peer's memory starts with the event at sinceNs,
+			// which was applied before sinceNs was saved.
+			if peerTsNs <= sinceNs {
+				return nil
+			}
 			if err := processEventFn(event); err != nil {
 				glog.V(0).Infof("SubscribeLocalMetadata process %s -> %s ts_ns=%d: %v", filer_pb.MetadataEventSourceFullPath(event), filer_pb.MetadataEventTargetFullPath(event), event.TsNs, err)
 				return fmt.Errorf("process %s -> %s ts_ns=%d: %w", filer_pb.MetadataEventSourceFullPath(event), filer_pb.MetadataEventTargetFullPath(event), event.TsNs, err)
@@ -1147,10 +1235,13 @@ func (ma *MetaAggregator) doSubscribeToOneFiler(f *Filer, self pb.ServerAddress,
 			// Idle heartbeat: a delivery claim. It advances the watermark and
 			// the re-add resume point (see peerResumeStartFrom) but not
 			// lastTsNs, so this loop's own reconnect still resumes from the
-			// last real event.
+			// last real event, whose position is saved now.
 			if resp.EventNotification == nil && len(resp.Events) == 0 && resp.TsNs > 0 {
 				ma.advancePeerWatermark(peer, resp.TsNs)
 				clock.claim(resp.TsNs, time.Now())
+				if saveIdleOffset != nil {
+					saveIdleOffset()
+				}
 			}
 			if resp.FlushedTsNs > 0 {
 				ma.advancePeerFlushWatermark(peer, resp.FlushedTsNs)
