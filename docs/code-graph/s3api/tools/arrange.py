@@ -19,7 +19,10 @@ IAM_FILE_DIRS = ('weed/iam/', 'weed/iam/integration/', 'weed/iam/sts/', 'weed/ia
 # The worker coordination layer (lane 23), and the two files of its command.
 COORDINATION_FILE_DIRS = ('weed/admin/plugin/', 'weed/plugin/worker/', 'weed/plugin/worker/handlers/')
 COORDINATION_FILES = {'weed/command/worker.go', 'weed/command/worker_runtime.go'}
-FILER_SERVER_PREFIXES = ('weed/server/filer_grpc_',)
+# The filer's gRPC server (lane 13), and the buckets that one filer owns (lane 24)
+# with the client side of them.
+FILER_SERVER_PREFIXES = ('weed/server/filer_grpc_', 'weed/server/filer_bucket_')
+BUCKET_OWNER_FILES = {'weed/pb/bucket_owner.go'}
 # Code generated from a .proto file: one node per file, named after its source.
 GENERATED = {'weed/pb/filer_pb/filer.pb.go': 'weed/pb/filer.proto',
              'weed/pb/filer_pb/filer_grpc.pb.go': 'weed/pb/filer.proto',
@@ -30,7 +33,7 @@ GENERATED_NODES = set(GENERATED.values())
 def node_key(sf):
     if not sf: return None
     if sf in GENERATED: return GENERATED[sf]
-    if sf in COORDINATION_FILES: return sf
+    if sf in COORDINATION_FILES or sf in BUCKET_OWNER_FILES: return sf
     for d in FILER_FILE_DIRS + CLUSTER_FILE_DIRS + IAM_FILE_DIRS + COORDINATION_FILE_DIRS:
         if sf.startswith(d) and '/' not in sf[len(d):]: return sf
     if sf.startswith(FILER_SERVER_PREFIXES) and '/' not in sf[len('weed/server/'):]: return sf
@@ -241,6 +244,48 @@ NAME_COLLISIONS = {
      'weed/s3api/s3notification/match.go', '.matches()'),
     ('weed/s3api/s3api_object_handlers_list_prefetch.go', '.read()',
      'weed/s3api/s3api_object_versioning.go', '.descends()'),
+    # func-typed parameters and local closures named update, apply, check, start,
+    # stop or serve, not the methods of the bucket shard files (found at
+    # 35ccd279 against go/types)
+    ('weed/admin/plugin/plugin.go', '.updateRegistryFromSession()',
+     'weed/server/filer_bucket_shards.go', '.update()'),
+    ('weed/filer/filer_conf.go', 'UpdateFilerConf()',
+     'weed/server/filer_bucket_shards.go', '.update()'),
+    ('weed/iam/integration/iam_manager.go', '.UpdateRole()',
+     'weed/server/filer_bucket_shards.go', '.update()'),
+    ('weed/iam/integration/oidc_provider_store.go', '.UpdateProvider()',
+     'weed/server/filer_bucket_shards.go', '.update()'),
+    ('weed/iam/integration/role_store.go', '.UpdateRole()',
+     'weed/server/filer_bucket_shards.go', '.update()'),
+    ('weed/s3api/s3api_bucket_config.go', '.UpdateBucketMetadata()',
+     'weed/server/filer_bucket_shards.go', '.update()'),
+    ('weed/admin/plugin/plugin_monitor.go', '.persistJobDetailSnapshot()',
+     'weed/server/filer_bucket_follow.go', '.apply()'),
+    ('weed/server/filer_grpc_server_lock_write.go', '.underNamedLock()',
+     'weed/server/filer_bucket_follow.go', '.apply()'),
+    ('weed/server/filer_grpc_server_sub_meta.go', '.subscriptionContext()',
+     'weed/server/filer_bucket_follow.go', '.stop()'),
+    ('weed/server/filer_grpc_server_traverse_meta.go', 'traverseFromSnapshot()',
+     'weed/server/filer_bucket_follow.go', '.start()'),
+    ('weed/s3api/filer_util_tags.go', '.updateTags()',
+     'weed/pb/bucket_owner.go', '.check()'),
+    ('weed/s3api/s3api_object_retention.go', '.setObjectRetention()',
+     'weed/pb/bucket_owner.go', '.check()'),
+    ('weed/s3api/s3api_object_retention.go', '.setObjectLegalHold()',
+     'weed/pb/bucket_owner.go', '.check()'),
+    ('weed/s3api/s3notification/forwarder.go', '.lead()',
+     'weed/pb/bucket_owner.go', '.check()'),
+    ('weed/server/filer_grpc_server_rename.go', '.atomicRenameEntry()',
+     'weed/pb/bucket_owner.go', '.check()'),
+    ('weed/worker/tasks/iceberg/table_append_writer.go', '.commit()',
+     'weed/pb/bucket_owner.go', '.check()'),
+    ('weed/server/filer_bucket_forward.go', '.proxyToBucketOwner()',
+     'weed/server/filer_bucket_handover.go', '.serve()'),
+    # the method Filer.BucketLogStore of the same file, not the type
+    ('weed/filer/filer_buckets.go', '.bucketLogHas()',
+     'weed/filer/filerstore.go', 'BucketLogStore'),
+    ('weed/filer/filer_buckets.go', '.followsBucketLog()',
+     'weed/filer/filerstore.go', 'BucketLogStore'),
 }
 # Types defined outside the graphed files. graphify pins such a type to the
 # first input file that mentions it, so a reference to it would point at a file
@@ -269,8 +314,8 @@ for e in raw['edges']:
     if e['source'] in MERGED_BY_CASE or e['target'] in MERGED_BY_CASE:
         dropped['merged_by_case'] += 1; continue
     src, dst = nodes[e['source']], nodes[e['target']]
-    if e.get('confidence') == 'INFERRED' and (src.get('source_file'), src.get('label'),
-                                              dst.get('source_file'), dst.get('label')) in NAME_COLLISIONS:
+    if e['relation'] != 'references' and (src.get('source_file'), src.get('label'),
+                                         dst.get('source_file'), dst.get('label')) in NAME_COLLISIONS:
         dropped['name_collision'] += 1; continue
     r = e['relation']
     # graphify resolves a Go package import to every file of that package. Into a

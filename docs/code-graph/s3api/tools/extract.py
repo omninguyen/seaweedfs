@@ -51,7 +51,12 @@ IAM_COLLAPSED = [REPO / 'weed/iam/providers', REPO / 'weed/iam/oidc', REPO / 'we
 COORDINATION_FILE_DIRS = [REPO / 'weed/admin/plugin', REPO / 'weed/plugin/worker',
                           REPO / 'weed/plugin/worker/handlers', REPO / 'weed/pb/plugin_pb']
 COORDINATION_FILES = [REPO / 'weed/command/worker.go', REPO / 'weed/command/worker_runtime.go']
-FILER_SERVER_GLOBS = [(REPO / 'weed/server', 'filer_grpc_*.go')]
+FILER_SERVER_GLOBS = [(REPO / 'weed/server', 'filer_grpc_*.go'),
+                      # buckets that one filer owns (lane 24, #14592 and later): what the
+                      # gRPC handlers forward to, the copies and who takes over
+                      (REPO / 'weed/server', 'filer_bucket_*.go')]
+# the client side of the same: which filer a request goes to (#14593)
+BUCKET_OWNER_FILES = [REPO / 'weed/pb/bucket_owner.go']
 EXCLUDE = {'weed/s3api/kms_azure.go', 'weed/s3api/policy_engine/examples.go',
            # test-support hooks other packages' tests call; not production paths
            'weed/filer/filer_notify_read_testing.go', 'weed/filer/meta_aggregator_testing.go',
@@ -74,7 +79,7 @@ for d in FILER_COLLAPSED + IAM_COLLAPSED:
     neigh += sorted(p for p in d.glob('*.go') if ok(p))
 for d in WORKER_FILE_DIRS + FILER_FILE_DIRS + CLUSTER_FILE_DIRS + IAM_FILE_DIRS + COORDINATION_FILE_DIRS:
     seeds += sorted(p for p in d.glob('*.go') if ok(p))
-seeds += [p for p in COORDINATION_FILES if ok(p)]
+seeds += [p for p in COORDINATION_FILES + BUCKET_OWNER_FILES if ok(p)]
 for d, pattern in FILER_SERVER_GLOBS:
     seeds += sorted(p for p in d.glob(pattern) if ok(p))
 print('seed files', len(seeds), 'neighbor files', len(neigh), file=sys.stderr)
