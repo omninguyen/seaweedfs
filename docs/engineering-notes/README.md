@@ -25,9 +25,9 @@ Knowledge graph trả lời "file này làm gì". Ghi chú này trả lời "s�
 
 | File | Phạm vi | Số mục |
 | --- | --- | --- |
-| [modules/iceberg-worker.md](modules/iceberg-worker.md) | `weed/worker/tasks/iceberg` | 33 |
-| [modules/iceberg-catalog.md](modules/iceberg-catalog.md) | `weed/s3api/iceberg` | 21 |
-| [modules/s3tables.md](modules/s3tables.md) | `weed/s3api/s3tables`, gồm row ingestion | 28 |
+| [modules/iceberg-worker.md](modules/iceberg-worker.md) | `weed/worker/tasks/iceberg` | 34 |
+| [modules/iceberg-catalog.md](modules/iceberg-catalog.md) | `weed/s3api/iceberg` | 23 |
+| [modules/s3tables.md](modules/s3tables.md) | `weed/s3api/s3tables`, gồm row ingestion | 30 |
 | [modules/s3-versioned-read.md](modules/s3-versioned-read.md) | đọc object trong bucket có versioning, một phần của `weed/s3api` | 18 |
 
 ## Đã đọc tới đâu
@@ -41,6 +41,7 @@ Knowledge graph trả lời "file này làm gì". Ghi chú này trả lời "s�
 - **Chưa phủ kỹ:** phần cài đặt của row ingestion (mới có thiết kế), bảng lưu topic MQ, và catalog Lance.
 - Code được đối chiếu ở `f77631dce9` (master của fork). Ba thư mục trên giống hệt upstream ở commit đã đọc.
 - Lần cập nhật graph tới `2918769d7d`: ba thư mục trên không có commit mới. Bốn mục CAT-21, PAT-16, REG-15 và REG-16 được đối chiếu ở commit này.
+- Lần cập nhật graph tới `35ccd279af`: ba thư mục trên có thêm 8 commit, đọc đủ cả 8. Thêm ICE-34, CAT-22, CAT-23, S3T-29, S3T-30, REG-19, REG-20 và sửa CAT-04, CAT-15, VER-18. Mọi test được dẫn vẫn còn ở commit này.
 - Tài liệu thiết kế đã đọc: `weed/s3api/s3tables/docs/row-ingestion.md` và phần an toàn commit của `design-lance-catalog.md`.
 - **Chưa đọc trọn được:** trao đổi review trên PR của upstream. Phiên làm việc này chỉ có quyền tìm kiếm trên upstream, nên đọc được mô tả PR và **đoạn trích** bình luận khớp từ khoá. Nguồn chính vẫn là commit, code, chú thích trong code và tài liệu thiết kế. Cũng không có người thứ hai kiểm lại các mục này.
 

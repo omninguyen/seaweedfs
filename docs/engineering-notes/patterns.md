@@ -62,7 +62,7 @@ Dẫn: [ICE-06](modules/iceberg-worker.md), [CAT-03, CAT-04](modules/iceberg-cat
 
 Chỉ "chắc chắn không có" mới được xử lý như không có. Không đọc được thì báo lỗi.
 
-Dẫn: [CAT-07](modules/iceberg-catalog.md), [ICE-21](modules/iceberg-worker.md), [S3T-18](modules/s3tables.md).
+Dẫn: [CAT-07](modules/iceberg-catalog.md), [CAT-23](modules/iceberg-catalog.md), [ICE-21](modules/iceberg-worker.md), [S3T-18](modules/s3tables.md), [REG-20](fix-regressions.md).
 
 ### PAT-10: Nghiêng về phía giữ dữ liệu và từ chối quyền
 

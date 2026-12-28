@@ -2,7 +2,7 @@
 
 Phạm vi: `weed/worker/tasks/iceberg`. Đây là code ghi lại và **xoá** file dữ liệu của người dùng, nên lỗi ở đây thường là mất dữ liệu, không chỉ là job hỏng.
 
-- Code đã đối chiếu ở commit `f77631dce9`.
+- Code đã đối chiếu ở commit `f77631dce9`. Tám commit sau đó của ba module Iceberg đã đọc tới `35ccd279af`, và test của ba module chạy lại ở commit này.
 - Vai trò từng file: xem knowledge graph, nhánh `claude/brave-carson-13bjg1`, thư mục `docs/code-graph/s3api/`.
 - Nghĩa của "Mức tin cậy": xem [README](../README.md#mức-tin-cậy).
 
@@ -80,6 +80,14 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 - **Lý do:** có commit vào nhánh, có snapshot staged hoặc vừa rollback thì main không phải commit mới nhất. Ghi lại main lúc này vừa bị từ chối sau khi đã làm hết việc, vừa khiến người dùng không fast-forward được nhánh của họ. Bảng v1 không có sequence number, và client Java từ chối snapshot v1 có số.
 - **Nguồn:** `15f27945d1` (#14535).
 - **Test canh giữ:** `TestMaintenanceWaitsWithMainBehindTheTable`, `TestMaintenanceLeavesV1SnapshotsUnnumbered`, `TestRowsCommitWithABranchAheadOfMain`.
+- **Mức tin cậy:** đã chạy test.
+
+### ICE-34: Snapshot mang giờ lúc commit, không mang giờ lúc bắt đầu job
+
+- **Quy tắc:** `TimestampMs` của snapshot lấy từ `commitTimestamp`, tính bên trong bước commit, và không sớm hơn `last-updated-ms` của bảng.
+- **Lý do:** iceberg-go từ chối snapshot cũ hơn `last-updated-ms` quá một phút. Job chạy hơn một phút mà trong lúc đó chỉ metadata của bảng đổi (expire snapshot, đổi property) thì kế hoạch vẫn đúng, nhưng commit thất bại và mọi việc đã làm bị bỏ. Lấy số lớn hơn còn che cả trường hợp đồng hồ của worker chạy chậm.
+- **Nguồn:** Javier de la Torre, `335cb5a4ed` (#14631). Rewrite manifest vốn đã lấy giờ lúc commit, hai đường kia thì chưa: thêm một ví dụ của câu 2 trong checklist.
+- **Test canh giữ:** `TestMaintenanceCommitsAfterMain`, trường hợp "metadata changed two minutes into the run". Đã thử bỏ phần so với `last-updated-ms`: test fail ở cả ba operation.
 - **Mức tin cậy:** đã chạy test.
 
 ## Xoá file

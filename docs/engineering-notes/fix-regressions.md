@@ -13,6 +13,7 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 | Siết kiểm tra làm hỏng cụm thật | REG-08 | 6. Production |
 | Đổi hành vi mà bên khác đang dựa vào | REG-09 đến REG-12 | 3. Bên phụ thuộc |
 | Lùi cả bản sửa đúng cùng với bản sửa sai | REG-14 | 6. Production |
+| Thiếu trường hợp, bắt được trước khi merge | REG-19, REG-20 | 5. Đầu vào biên |
 
 "Chỗ tương tự" là kiểu gặp nhiều nhất trong ba module Iceberg.
 
@@ -142,6 +143,26 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 - **Lần đầu:** `9554e259dd` (#9109) trả thêm địa chỉ S3 cho client.
 - **Sinh ra:** DuckDB xin credential, nhận được mỗi địa chỉ, bỏ credential của mình và gặp 403. Vá ở `d448e9db7b` (#10570).
 - **Bài học:** thêm trường vào câu trả lời cũng là đổi hành vi.
+
+## Thiếu trường hợp, bắt được trước khi merge
+
+Hai PR này không để bug lọt ra ngoài. Giữ lại vì cho thấy bản sửa đầu thường thiếu gì, và lần rà lại tìm ra bằng cách nào. Nội dung lấy từ các commit con ghi trong mô tả của commit đã merge.
+
+### REG-19: Danh sách rỗng thành 404, rồi bộ lọc xuống filer
+
+- **Bản đầu** của `1f2f2ab8cc` (#14656) hỏi namespace có tồn tại không khi danh sách ra rỗng.
+- **Sót trang sau:** có page token thì bỏ qua bước hỏi, nên namespace cha không có vẫn ra 200.
+- **Sửa thêm lại sinh lỗi mới:** để list nhanh hơn, prefix được chuyển xuống filer. Store MongoDB từ chối prefix chứa ký tự NUL, nên request như vậy từ danh sách rỗng thành 500. Cuối cùng chỉ prefix gồm ký tự hợp lệ của tên namespace mới được chuyển xuống.
+- **Còn hở:** không thấy test nào cho prefix chứa NUL.
+- **Bài học:** đẩy một điều kiện xuống tầng dưới thì phải hỏi tầng đó từ chối những giá trị nào, ở **mọi** store chứ không chỉ leveldb. Listing có phân trang thì thử cả trang cuối.
+
+### REG-20: Kiểm tra UUID của file metadata, ba lỗ liên tiếp
+
+- **Bản đầu** của `58b012fc8e` (#14662) so UUID trong file với UUID của bảng.
+- **Thiếu UUID:** format v1 cho phép không có `table-uuid`. Lần đầu ghi UUID rỗng, và mọi commit sau có UUID thật đều bị từ chối.
+- **Không đọc được thành yêu cầu sai:** filer quá hạn từng trả 400, tức bảo client là request của họ sai. Nay chỉ file không tồn tại mới là 400.
+- **Bảng chưa có file nhưng đã có bản sao trong record:** được coi như bảng mới và nhận UUID bất kỳ, nên client đang giữ bảng thấy nó đổi danh tính.
+- **Bài học:** với mỗi phép so, liệt kê đủ ba trạng thái của **cả hai** vế: có, thiếu, không đọc được. Xem [PAT-09](patterns.md).
 
 ## Lùi lại
 

@@ -2,7 +2,7 @@
 
 Phạm vi: `weed/s3api/s3tables`, gồm cả row ingestion (`rowchannel`, `rowingest`). Đây là nơi giữ record của bucket, namespace, bảng và view, và là lớp quyết định quyền. Iceberg REST, Lance, S3 Vectors và worker đều đi qua đây.
 
-- Code đã đối chiếu ở commit `f77631dce9`.
+- Code đã đối chiếu ở commit `f77631dce9`. Tám commit sau đó của ba module Iceberg đã đọc tới `35ccd279af`, và test của ba module chạy lại ở commit này.
 - Nghĩa của "Mức tin cậy": xem [README](../README.md#mức-tin-cậy).
 
 ## Mô hình dữ liệu
@@ -112,6 +112,15 @@ Phạm vi: `weed/s3api/s3tables`, gồm cả row ingestion (`rowchannel`, `rowin
 - **Test canh giữ:** `TestEmptyFolderCleaner_executeCleanup_skipsCatalogEntry`, `TestEmptyFolderCleaner_OnCreateEvent_cancelsCleanupForRecreatedDirectory`.
 - **Mức tin cậy:** đã chạy test.
 
+### S3T-30: Client đưa file metadata của nó thì phải chứng minh file thuộc bảng này
+
+- **Quy tắc:** `UpdateTableMetadataLocation` chỉ nhận file nằm ngay trong thư mục `metadata/` của bảng, đọc được, là metadata Iceberg, có đúng vị trí và đúng UUID của bảng. Phải kèm `versionToken` hiện tại. Bản sao metadata trong record bị bỏ, để lần load sau đọc file mới.
+- **Lý do:** thao tác này đổi con trỏ sang file do client tự ghi. Nhận nhầm file là bảng đổi danh tính hoặc trỏ sang dữ liệu của bảng khác.
+- **Quyền riêng:** hỏi `s3tables:UpdateTableMetadataLocation`, không dùng chung `s3tables:UpdateTable`. Policy chỉ ghi `s3tables:UpdateTable` thì không có quyền này; `s3tables:*` thì có.
+- **Nguồn:** Yip Leo và Chris Lu, `58b012fc8e` (#14662). Ba lỗ tìm ra trong lúc làm: xem [REG-20](../fix-regressions.md).
+- **Test canh giữ:** `TestUpdateTableMetadataLocation`, `TestUpdateTableMetadataLocationPermission`, `TestRouting_UpdateTableMetadataLocationRESTReachesS3Tables`.
+- **Mức tin cậy:** đã chạy test.
+
 ## Quyền
 
 ### S3T-13: Hỏi quyền trước khi ghi, và trước khi để lộ có hay không
@@ -206,6 +215,14 @@ Phạm vi: `weed/s3api/s3tables`, gồm cả row ingestion (`rowchannel`, `rowin
 - **Lý do:** client thử lại commit làm đầy log ERROR và che mất lỗi thật.
 - **Nguồn:** Javier de la Torre, `97f8ca13ff` (#11896).
 - **Test canh giữ:** `TestRequestRefusedWith4xxIsNotLoggedAsError`, `TestLogManagerErrorRefusalsAreNotErrors`.
+- **Mức tin cậy:** đã chạy test.
+
+### S3T-29: Lỗi phải mang tên exception mà AWS SDK biết
+
+- **Quy tắc:** mọi câu trả lời lỗi đi qua `writeError` hoặc `writeS3TablesError`, để có header `X-Amzn-ErrorType` theo bảng `modelErrors`. Thêm mã lỗi mới thì thêm vào bảng đó. Body giữ nguyên mã cũ.
+- **Lý do:** SDK đọc header này trước. Trước đó SDK không nhận ra `NoSuchTable`, nên catalog của AWS cho Iceberg ném lỗi khi bảng không có, thay vì trả lời là không có.
+- **Nguồn:** Yip Leo, `392b039984` (#14644).
+- **Test canh giữ:** `TestErrorAnswersNameTheModelException`, `TestHandleRestOperationReturnsBadRequestForInvalidNamespaceQuery`. Không test nào fail khi một mã mới bị quên trong bảng.
 - **Mức tin cậy:** đã chạy test.
 
 ## Row ingestion

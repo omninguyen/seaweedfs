@@ -2,7 +2,7 @@
 
 Phạm vi: `weed/s3api/iceberg`. Đây là lớp HTTP theo chuẩn Iceberg REST, đứng trước S3 Tables. Nó dựng metadata, ghi file metadata, rồi nhờ S3 Tables đổi con trỏ.
 
-- Code đã đối chiếu ở commit `f77631dce9`.
+- Code đã đối chiếu ở commit `f77631dce9`. Tám commit sau đó của ba module Iceberg đã đọc tới `35ccd279af`, và test của ba module chạy lại ở commit này.
 - Phần lưu record, quyền và khoá: xem [s3tables.md](s3tables.md).
 - Nghĩa của "Mức tin cậy": xem [README](../README.md#mức-tin-cậy).
 
@@ -48,9 +48,10 @@ Phạm vi: `weed/s3api/iceberg`. Đây là lớp HTTP theo chuẩn Iceberg REST,
 ### CAT-04: Mã lỗi quyết định client làm gì tiếp
 
 - **Quy tắc:** lỗi từ manager đi qua `writeManagerError`. Không trả 500 cho một từ chối bình thường. Không trả 200 kèm nội dung rỗng khi thất bại.
+- **Lời của lỗi** viết như catalog mẫu của Iceberg, có đủ namespace: `fullName`, `requirementFailedMessage` (`b6b39e8564`, #14657).
 - **Lý do:** client coi 500 của commit là "không biết kết quả" (PyIceberg ném `CommitStateUnknownException`), 403 là bị từ chối, 409 là thử lại. Metadata `null` kèm 200 thì không client nào đọc được.
 - **Nguồn:** Chris Lu, `9a365549c3` (#11650), `ac6f3c92ef` (#10473), `c191b2fe01` (#10549).
-- **Test canh giữ:** `TestDeniedWritesReportForbiddenToReaders`, `TestBuildLoadTableResultNeverReturnsNilMetadata`.
+- **Test canh giữ:** `TestDeniedWritesReportForbiddenToReaders`, `TestBuildLoadTableResultNeverReturnsNilMetadata`, `TestErrorMessagesNameWhatTheyRefuse`.
 - **Mức tin cậy:** đã chạy test.
 
 ### CAT-05: So loại lỗi bằng errors.As và errors.Is
@@ -139,10 +140,27 @@ Phạm vi: `weed/s3api/iceberg`. Đây là lớp HTTP theo chuẩn Iceberg REST,
 
 ### CAT-15: OAuth hết hạn phải trả 401, và vẫn chưa đủ
 
-- **Quy tắc:** request có Bearer token hỏng thì trả 401, không rơi xuống bộ xác thực S3. Endpoint token phải hỗ trợ token exchange.
+- **Quy tắc:** request có Bearer token hỏng thì trả 401, không rơi xuống bộ xác thực S3. Ngoại lệ duy nhất là cụm chưa có identity nào, xem CAT-22. Endpoint token phải hỗ trợ token exchange.
 - **Lý do:** trả 501 thì client dùng token chết mãi. Sửa thành 401 rồi, client Java vẫn không lấy lại token, vì nó làm mới bằng token exchange. Phải đọc code của client mới thấy.
 - **Nguồn:** `c968084b34` (#11242), qua ba lần sửa trong cùng PR.
 - **Test canh giữ:** `TestTokenExchangeLiveSubject`, `TestTokenExchangeExpiredWithinGrace`.
+- **Mức tin cậy:** đã chạy test.
+
+### CAT-22: Cụm chưa có identity thì Bearer token không có nghĩa
+
+- **Quy tắc:** khi server S3 không kiểm tra credential (`AuthEnabled` là false), catalog bỏ qua header Bearer và để bộ xác thực S3 quyết định. Có identity rồi thì token hỏng vẫn là 401.
+- **Lý do:** PyIceberg gửi `Authorization: Bearer None` khi người dùng không cấu hình xác thực. Cổng S3 nhận request đó, còn catalog từng trả 401, nên PyIceberg không dùng được cụm mới dựng nếu không cấu hình thêm.
+- **Nguồn:** Yip Leo, `6c8ff03071` (#14646). Lance namespace đã làm vậy từ trước.
+- **Test canh giữ:** `TestIcebergAuthIgnoresBearerOnlyWhileS3AuthIsOff`, thử cả hai trạng thái.
+- **Mức tin cậy:** đã chạy test.
+
+### CAT-23: Danh sách rỗng khác với namespace không tồn tại
+
+- **Quy tắc:** list bảng, view hoặc namespace con mà ra rỗng thì hỏi thêm `refuseMissingNamespace`, và trả 404 `NoSuchNamespaceException` nếu namespace không có.
+- **Lý do:** gõ sai tên từng nhận 200 kèm danh sách rỗng, trông như namespace trống. S3 Tables API vẫn giữ cách trả lời cũ, chỉ Iceberg REST đổi.
+- **Hai trường hợp dễ sót:** namespace cha chưa từng được tạo nhưng có con thì vẫn list được, và trang sau của một danh sách có thể rỗng dù trang trước có dữ liệu.
+- **Nguồn:** Yip Leo và Chris Lu, `1f2f2ab8cc` (#14656). Xem thêm [REG-19](../fix-regressions.md).
+- **Test canh giữ:** `TestListingUnderAMissingNamespaceIs404`.
 - **Mức tin cậy:** đã chạy test.
 
 ## Credential cấp cho client

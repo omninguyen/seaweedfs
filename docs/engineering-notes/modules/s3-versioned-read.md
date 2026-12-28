@@ -153,7 +153,7 @@ Ba mục dưới đây là phát hiện riêng, chưa có PR và chưa có ai x�
 
 - **Quy tắc:** nguồn của copy phải là đúng bản mà GET trả về.
 - **Lý do:** `resolveSuspendedCopySourceEntry` lấy object ở đường dẫn thường trước, không xem con trỏ. Bucket có object từ trước versioning, bật versioning, ghi đè, rồi suspended: GET trả bản mới, CopyObject chép bản cũ và báo thành công.
-- **Nguồn:** chạy trên server thật với code `2918769d7d` và nhánh PR 93, cả hai cùng kết quả. Chưa có PR.
+- **Nguồn:** chạy trên server thật với code `2918769d7d` và nhánh PR 93, cả hai cùng kết quả. Đọc lại ở `35ccd279af`: `1ba941f1f5` (#14773) chỉ đổi bước ghi ở đích, phần chọn nguồn giữ nguyên từng chữ. Chưa có PR.
 - **Test canh giữ:** chưa có.
 - **Mức tin cậy:** đã chạy trên server thật.
 
