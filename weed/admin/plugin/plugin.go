@@ -337,6 +337,8 @@ func (r *Plugin) WorkerStream(stream plugin_pb.PluginControlService_WorkerStream
 	}
 	r.registerSession(session, hello)
 	defer r.cleanupSession(session)
+	// The lanes sleep while no worker can run their job types.
+	r.wakeScheduler()
 
 	glog.V(0).Infof("Plugin worker connected: %s (%s)", workerID, hello.Address)
 

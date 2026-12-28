@@ -2,18 +2,23 @@ package plugin
 
 import (
 	"context"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/peer"
 
 	"github.com/seaweedfs/seaweedfs/weed/pb/plugin_pb"
 )
 
 const idleTestJobType = "s3_lifecycle"
 
-// newIdleLaneTestPlugin runs the real lane loops with one worker for the lifecycle lane,
-// whose next detection is at nextDetection.
+// newIdleLaneTestPlugin runs the real lane loops, without a worker yet. The next detection
+// of the lifecycle lane is at nextDetection.
 func newIdleLaneTestPlugin(t *testing.T, dataDir string, nextDetection time.Time) *Plugin {
 	t.Helper()
 	pluginSvc, err := New(Options{
@@ -29,7 +34,7 @@ func newIdleLaneTestPlugin(t *testing.T, dataDir string, nextDetection time.Time
 	pluginSvc.schedulerMu.Lock()
 	pluginSvc.nextDetectionAt[idleTestJobType] = nextDetection
 	pluginSvc.schedulerMu.Unlock()
-	connectIdleTestWorker(pluginSvc)
+	// Before the worker, as a pass that finds a job type without a config drops its time.
 	if err := pluginSvc.SaveJobTypeConfig(&plugin_pb.PersistedJobTypeConfig{
 		JobType:      idleTestJobType,
 		AdminRuntime: &plugin_pb.AdminRuntimeConfig{Enabled: true, DetectionIntervalMinutes: 60},
@@ -39,24 +44,36 @@ func newIdleLaneTestPlugin(t *testing.T, dataDir string, nextDetection time.Time
 	return pluginSvc
 }
 
-func connectIdleTestWorker(pluginSvc *Plugin) {
-	pluginSvc.registry.UpsertFromHello(&plugin_pb.WorkerHello{
+func idleTestHello() *plugin_pb.WorkerHello {
+	return &plugin_pb.WorkerHello{
 		WorkerId:     "worker-a",
 		Capabilities: []*plugin_pb.JobTypeCapability{{JobType: idleTestJobType, CanDetect: true}},
-	})
+	}
+}
+
+// lastLanePass is when the lane loop completed its last pass.
+func lastLanePass(pluginSvc *Plugin, lane SchedulerLane) time.Time {
+	ls := pluginSvc.lanes[lane]
+	ls.loopMu.Lock()
+	defer ls.loopMu.Unlock()
+	return ls.loop.lastIterationCompleted
+}
+
+// waitForLanePass waits until the lane loop has completed a pass after the given time.
+func waitForLanePass(t *testing.T, pluginSvc *Plugin, lane SchedulerLane, after time.Time) {
+	t.Helper()
+	for deadline := after.Add(10 * time.Second); lastLanePass(pluginSvc, lane).Before(after); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the lane made no pass once the detection time had passed")
+		}
+	}
 }
 
 // countLanePasses counts the passes a lane loop completes within the duration, up to 50.
 func countLanePasses(pluginSvc *Plugin, lane SchedulerLane, duration time.Duration) int {
-	ls := pluginSvc.lanes[lane]
-	lastPass := func() time.Time {
-		ls.loopMu.Lock()
-		defer ls.loopMu.Unlock()
-		return ls.loop.lastIterationCompleted
-	}
-	passes, last := 0, lastPass()
+	passes, last := 0, lastLanePass(pluginSvc, lane)
 	for deadline := time.Now().Add(duration); time.Now().Before(deadline) && passes < 50; time.Sleep(time.Millisecond) {
-		if current := lastPass(); current != last {
+		if current := lastLanePass(pluginSvc, lane); current != last {
 			passes, last = passes+1, current
 		}
 	}
@@ -79,10 +96,12 @@ func TestLaneLoopSleepsWhenAPastDueJobTypeCannotRun(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			pluginSvc := newIdleLaneTestPlugin(t, t.TempDir(), time.Now().UTC().Add(300*time.Millisecond))
+			nextDetection := time.Now().UTC().Add(300 * time.Millisecond)
+			pluginSvc := newIdleLaneTestPlugin(t, t.TempDir(), nextDetection)
+			pluginSvc.registry.UpsertFromHello(idleTestHello())
 			block(t, pluginSvc)
 
-			time.Sleep(400 * time.Millisecond) // the detection time passes
+			waitForLanePass(t, pluginSvc, LaneLifecycle, nextDetection)
 			if passes := countLanePasses(pluginSvc, LaneLifecycle, 500*time.Millisecond); passes > 3 {
 				t.Fatalf("the lane made %d passes in half a second with nothing to run", passes)
 			}
@@ -118,7 +137,7 @@ func TestReturningWorkerKeepsTheDetectionSchedule(t *testing.T) {
 			ls := pluginSvc.lanes[LaneLifecycle]
 
 			pluginSvc.runLaneSchedulerIteration(ls)
-			connectIdleTestWorker(pluginSvc)
+			pluginSvc.registry.UpsertFromHello(idleTestHello())
 			_, due := pluginSvc.collectDueJobTypes(ls, []string{idleTestJobType})
 			if got := len(due) == 1; got != test.wantDue {
 				t.Fatalf("due after the worker returned = %v, want %v", got, test.wantDue)
@@ -127,5 +146,59 @@ func TestReturningWorkerKeepsTheDetectionSchedule(t *testing.T) {
 				t.Fatalf("next detection moved from %v to %v", test.nextDetection, next)
 			}
 		})
+	}
+}
+
+// idleTestStream is the admin side of a worker's stream that only says hello.
+type idleTestStream struct {
+	grpc.ServerStream
+	ctx       context.Context
+	hello     chan *plugin_pb.WorkerHello
+	detection chan struct{}
+}
+
+func (s *idleTestStream) Context() context.Context { return s.ctx }
+
+func (s *idleTestStream) Recv() (*plugin_pb.WorkerToAdminMessage, error) {
+	select {
+	case hello := <-s.hello:
+		return &plugin_pb.WorkerToAdminMessage{Body: &plugin_pb.WorkerToAdminMessage_Hello{Hello: hello}}, nil
+	case <-s.ctx.Done():
+		return nil, io.EOF
+	}
+}
+
+func (s *idleTestStream) Send(message *plugin_pb.AdminToWorkerMessage) error {
+	if message.GetRunDetectionRequest() != nil {
+		s.detection <- struct{}{}
+	}
+	return nil
+}
+
+// A worker that connects while its lane sleeps gets the detection it missed at once, not
+// after the idle time of the lane.
+func TestReturningWorkerWakesTheSleepingLane(t *testing.T) {
+	missed := time.Now().UTC().Add(100 * time.Millisecond)
+	pluginSvc := newIdleLaneTestPlugin(t, t.TempDir(), missed)
+	pluginSvc.recordSchedulerRunStart(idleTestJobType) // it ran before the worker left
+	waitForLanePass(t, pluginSvc, LaneLifecycle, missed)
+
+	ctx, cancel := context.WithCancel(peer.NewContext(context.Background(), &peer.Peer{Addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}}))
+	stream := &idleTestStream{ctx: ctx, hello: make(chan *plugin_pb.WorkerHello, 1), detection: make(chan struct{}, 1)}
+	stream.hello <- idleTestHello()
+	streamDone := make(chan error, 1)
+	go func() { streamDone <- pluginSvc.WorkerStream(stream) }()
+	defer func() {
+		cancel()
+		<-streamDone
+	}()
+
+	select {
+	case <-stream.detection:
+	case err := <-streamDone:
+		streamDone <- err
+		t.Fatalf("the stream ended: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the missed detection did not run when the worker returned")
 	}
 }
