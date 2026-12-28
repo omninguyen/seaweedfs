@@ -335,12 +335,13 @@ templ Plugin(page string, initialJob string, lane string) {
                                                 <tr>
                                                     <th>Time</th>
                                                     <th>Job ID</th>
+                                                    <th>Run Type</th>
                                                     <th>Worker</th>
                                                     <th>Duration</th>
                                                 </tr>
                                             </thead>
                                             <tbody id="plugin-runs-success-body">
-                                                <tr><td colspan="4" class="text-muted">No data</td></tr>
+                                                <tr><td colspan="5" class="text-muted">No data</td></tr>
                                             </tbody>
                                         </table>
                                     </div>
@@ -353,12 +354,13 @@ templ Plugin(page string, initialJob string, lane string) {
                                                 <tr>
                                                     <th>Time</th>
                                                     <th>Job ID</th>
+                                                    <th>Run Type</th>
                                                     <th>Worker</th>
                                                     <th>Error</th>
                                                 </tr>
                                             </thead>
                                             <tbody id="plugin-runs-error-body">
-                                                <tr><td colspan="4" class="text-muted">No data</td></tr>
+                                                <tr><td colspan="5" class="text-muted">No data</td></tr>
                                             </tbody>
                                         </table>
                                     </div>
@@ -399,6 +401,7 @@ templ Plugin(page string, initialJob string, lane string) {
                                         <tr>
                                             <th>Job ID</th>
                                             <th>Type</th>
+                                            <th>Run Type</th>
                                             <th>State</th>
                                             <th>Progress</th>
                                             <th>Worker</th>
@@ -407,7 +410,7 @@ templ Plugin(page string, initialJob string, lane string) {
                                         </tr>
                                     </thead>
                                     <tbody id="plugin-queue-jobs-table-body">
-                                        <tr><td colspan="7" class="text-muted text-center py-3">Loading...</td></tr>
+                                        <tr><td colspan="8" class="text-muted text-center py-3">Loading...</td></tr>
                                     </tbody>
                                 </table>
                             </div>
@@ -475,6 +478,7 @@ templ Plugin(page string, initialJob string, lane string) {
                                         <tr>
                                             <th>Job ID</th>
                                             <th>Type</th>
+                                            <th>Run Type</th>
                                             <th>State</th>
                                             <th>Progress</th>
                                             <th>Worker</th>
@@ -483,7 +487,7 @@ templ Plugin(page string, initialJob string, lane string) {
                                         </tr>
                                     </thead>
                                     <tbody id="plugin-execution-jobs-table-body">
-                                        <tr><td colspan="7" class="text-muted text-center py-3">Loading...</td></tr>
+                                        <tr><td colspan="8" class="text-muted text-center py-3">Loading...</td></tr>
                                     </tbody>
                                 </table>
                             </div>
@@ -1348,6 +1352,7 @@ templ Plugin(page string, initialJob string, lane string) {
                         '<div class="col-lg-8">' +
                         '<div><strong>Job ID:</strong> ' + escapeHtml(textOrDash(job.job_id || normalizedJobID)) + '</div>' +
                         '<div><strong>Type:</strong> ' + escapeHtml(textOrDash(job.job_type)) + '</div>' +
+                        '<div><strong>Run Type:</strong> ' + escapeHtml(textOrDash(job.run_type)) + '</div>' +
                         '<div><strong>State:</strong> ' + escapeHtml(textOrDash(job.state)) + '</div>' +
                         '<div><strong>Worker:</strong> ' + escapeHtml(textOrDash(job.worker_id)) + '</div>' +
                         '<div><strong>Updated:</strong> ' + escapeHtml(parseTime(job.updated_at) || '-') + '</div>' +
@@ -1798,7 +1803,7 @@ templ Plugin(page string, initialJob string, lane string) {
                 }
 
                 if (!filteredJobs.length) {
-                    tbody.innerHTML = '<tr><td colspan="7" class="text-muted text-center py-3">No execution jobs tracked yet</td></tr>';
+                    tbody.innerHTML = '<tr><td colspan="8" class="text-muted text-center py-3">No execution jobs tracked yet</td></tr>';
                     return;
                 }
 
@@ -1832,6 +1837,7 @@ templ Plugin(page string, initialJob string, lane string) {
                     rows += '<tr>' +
                         '<td>' + renderJobLink(executionJob.job_id) + '</td>' +
                         '<td>' + jobTypeCell + '</td>' +
+                        '<td>' + escapeHtml(textOrDash(executionJob.run_type)) + '</td>' +
                         '<td><span class="badge bg-light text-dark">' + escapeHtml(textOrDash(executionJob.state)) + '</span></td>' +
                         '<td class="plugin-job-progress"><div class="progress" style="height: 14px;"><div class="progress-bar ' + barClass + '" role="progressbar" style="width:' + progress + '%">' + Math.round(progress) + '%</div></div></td>' +
                         '<td><small>' + escapeHtml(textOrDash(executionJob.worker_id)) + '</small></td>' +
@@ -1865,7 +1871,7 @@ templ Plugin(page string, initialJob string, lane string) {
                 }
 
                 if (!filteredJobs.length) {
-                    tbody.innerHTML = '<tr><td colspan="7" class="text-muted text-center py-3">No queued/active jobs</td></tr>';
+                    tbody.innerHTML = '<tr><td colspan="8" class="text-muted text-center py-3">No queued/active jobs</td></tr>';
                     return;
                 }
 
@@ -1889,6 +1895,7 @@ templ Plugin(page string, initialJob string, lane string) {
                     rows += '<tr>' +
                         '<td>' + renderJobLink(queueItem.job_id) + '</td>' +
                         '<td>' + escapeHtml(textOrDash(queueItem.job_type)) + '</td>' +
+                        '<td>' + escapeHtml(textOrDash(queueItem.run_type)) + '</td>' +
                         '<td><span class="badge bg-light text-dark">' + escapeHtml(textOrDash(queueItem.state)) + '</span></td>' +
                         '<td class="plugin-job-progress"><div class="progress" style="height: 14px;"><div class="progress-bar ' + barClass + '" role="progressbar" style="width:' + progress + '%">' + Math.round(progress) + '%</div></div></td>' +
                         '<td><small>' + escapeHtml(textOrDash(queueItem.worker_id)) + '</small></td>' +
@@ -2738,7 +2745,7 @@ templ Plugin(page string, initialJob string, lane string) {
                 var errorRuns = (history && Array.isArray(history.error_runs)) ? history.error_runs : [];
 
                 if (!successRuns.length) {
-                    successBody.innerHTML = '<tr><td colspan="4" class="text-muted">No successful runs</td></tr>';
+                    successBody.innerHTML = '<tr><td colspan="5" class="text-muted">No successful runs</td></tr>';
                 } else {
                     var successRows = '';
                     for (var i = 0; i < successRuns.length; i++) {
@@ -2746,6 +2753,7 @@ templ Plugin(page string, initialJob string, lane string) {
                         successRows += '<tr>' +
                             '<td><small>' + escapeHtml(parseTime(run.completed_at) || '-') + '</small></td>' +
                             '<td>' + renderJobLink(run.job_id) + '</td>' +
+                            '<td><small>' + escapeHtml(textOrDash(run.run_type)) + '</small></td>' +
                             '<td><small>' + escapeHtml(textOrDash(run.worker_id)) + '</small></td>' +
                             '<td><small>' + escapeHtml(formatDurationMs(run.duration_ms)) + '</small></td>' +
                             '</tr>';
@@ -2754,7 +2762,7 @@ templ Plugin(page string, initialJob string, lane string) {
                 }
 
                 if (!errorRuns.length) {
-                    errorBody.innerHTML = '<tr><td colspan="4" class="text-muted">No error runs</td></tr>';
+                    errorBody.innerHTML = '<tr><td colspan="5" class="text-muted">No error runs</td></tr>';
                 } else {
                     var errorRows = '';
                     for (var j = 0; j < errorRuns.length; j++) {
@@ -2762,6 +2770,7 @@ templ Plugin(page string, initialJob string, lane string) {
                         errorRows += '<tr>' +
                             '<td><small>' + escapeHtml(parseTime(errorRun.completed_at) || '-') + '</small></td>' +
                             '<td>' + renderJobLink(errorRun.job_id) + '</td>' +
+                            '<td><small>' + escapeHtml(textOrDash(errorRun.run_type)) + '</small></td>' +
                             '<td><small>' + escapeHtml(textOrDash(errorRun.worker_id)) + '</small></td>' +
                             '<td><small class="text-danger">' + escapeHtml(textOrDash(errorRun.message)) + '</small></td>' +
                             '</tr>';
