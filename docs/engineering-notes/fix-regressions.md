@@ -211,7 +211,7 @@ PR 85 ở fork, trên upstream là seaweedfs/seaweedfs#14918. Chưa merge: ngày
 
 ### REG-25: Đếm số job đang chạy, nhưng bỏ sót job đã vượt quá thời gian cho phép
 
-PR 97 ở fork, chưa mở trên upstream. Trên master, `global_execution_concurrency` chỉ là số goroutine của mỗi lần gọi `dispatchScheduledProposals`, nên hai lần gọi chồng nhau có thể chạy gấp đôi giới hạn. PR 97 cho admin đếm tất cả job có cùng `job_type` trên mọi worker. Để đếm, admin dựa vào hai nguồn: những job mà admin đã giao, và danh sách job mà worker gửi trong heartbeat.
+PR 97 ở fork, chưa mở trên upstream. Các commit nêu trong mục này đã được gộp thành một commit là `1d10582ef3`. Trên master, `global_execution_concurrency` chỉ là số goroutine của mỗi lần gọi `dispatchScheduledProposals`, nên hai lần gọi chồng nhau có thể chạy gấp đôi giới hạn. PR 97 cho admin đếm tất cả job có cùng `job_type` trên mọi worker. Để đếm, admin dựa vào hai nguồn: những job mà admin đã giao, và danh sách job mà worker gửi trong heartbeat.
 
 - **Lần sửa đầu tiên** coi một job là đã xong ngay khi admin ngừng chờ nó. Khi một job vượt quá thời gian cho phép, admin ngừng chờ, nhưng worker vẫn có thể đang chạy job đó. Vì vậy job không được đếm cho tới heartbeat tiếp theo, và một job khác có thể được giao trong khoảng thời gian này.
 - **Hai lần chạy của cùng một job** có chung mã job. Lần sửa đầu tiên gộp chúng theo mã job, nên khi lần thứ nhất chưa dừng mà lần thứ hai đã bắt đầu, admin chỉ đếm là một.
