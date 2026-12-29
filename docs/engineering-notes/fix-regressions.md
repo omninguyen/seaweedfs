@@ -209,15 +209,16 @@ PR 85 ở fork, trên upstream là seaweedfs/seaweedfs#14918. Chưa merge: ngày
 - **Còn hở:** job đầu xoá volume gốc đúng giữa lúc job sau kiểm tra và dọn, khoảng 33 ms. Greptile cũng nêu, và đã dựng lại được: mất cả volume. Muốn đóng thì cần khoá cho từng volume giữ suốt job, hoặc lệnh xoá có điều kiện ở volume server.
 - **Test canh giữ (trên nhánh của PR 85):** `TestRunBeforeScheduledRunKeepsEcVolumes`, `TestTwoEncodesOfOneVolumeKeepItsData`, `TestFullJobTableKeepsTheJobsARunHolds`, `TestScheduledRunClearsWaitingJobsNothingWillRun`, `TestTwoRunsTakeTheSameWorkOnce`, `TestEnsureCleanEcStartKeepsEcCopy`.
 
-### REG-25: Đếm job đang chạy, bỏ sót job đã quá hạn
+### REG-25: Đếm số job đang chạy, nhưng bỏ sót job đã vượt quá thời gian cho phép
 
-PR 97 ở fork, chưa mở trên upstream. `global_execution_concurrency` được đếm chung cho mọi lượt chạy, dựa vào chỗ admin đã giữ và danh sách job trong heartbeat của worker.
+PR 97 ở fork, chưa mở trên upstream. Trên master, `global_execution_concurrency` chỉ là số goroutine của mỗi lần gọi `dispatchScheduledProposals`, nên hai lần gọi chồng nhau có thể chạy gấp đôi giới hạn. PR 97 cho admin đếm tất cả job có cùng `job_type` trên mọi worker. Để đếm, admin dựa vào hai nguồn: những job mà admin đã giao, và danh sách job mà worker gửi trong heartbeat.
 
-- **Bản đầu** coi việc admin buông chỗ là job đã xong. Job quá hạn thì admin buông ngay, còn worker vẫn chạy, nên từ lúc đó tới heartbeat kế tiếp job không được đếm và job khác chạy chen vào.
-- **Gộp theo mã job:** lần thử lại dùng chung mã với lần đầu. Khi lần đầu chưa dừng, hai lần đang chạy chỉ đếm là một.
-- **Vì sao lọt:** mô tả PR đã viết đúng quy tắc, nhưng test tự gọi `release()` thay cho một job quá hạn, nên không đi qua đường quá hạn thật. CodeRabbit tìm ra cả hai.
-- **Vẫn còn, có sẵn trên master:** lần thử lại không chờ giới hạn. Giới hạn 1 mà lần đầu chưa dừng thì vẫn có hai lần chạy cùng lúc.
-- **Bài học:** "bên này thôi chờ" và "bên kia đã dừng" là hai việc khác nhau, chỉ bên đang chạy mới xác nhận được việc thứ hai. Đếm lần chạy thì khoá phải là lần chạy, không phải tên của việc. Mỗi câu quy tắc trong mô tả PR cần một test đi đúng đường đó.
+- **Lần sửa đầu tiên** coi một job là đã xong ngay khi admin ngừng chờ nó. Khi một job vượt quá thời gian cho phép, admin ngừng chờ, nhưng worker vẫn có thể đang chạy job đó. Vì vậy job không được đếm cho tới heartbeat tiếp theo, và một job khác có thể được giao trong khoảng thời gian này.
+- **Hai lần chạy của cùng một job** có chung mã job. Lần sửa đầu tiên gộp chúng theo mã job, nên khi lần thứ nhất chưa dừng mà lần thứ hai đã bắt đầu, admin chỉ đếm là một.
+- **Lần sửa thứ hai** (`422eda443c`) vẫn còn sót một trường hợp. Khi admin giao lại job cho đúng worker cũ và lần chạy thứ hai kết thúc, code ngừng đếm cả hai lần chạy, dù lần thứ nhất vẫn đang chạy. Commit `35b3432e9a` chỉ bỏ đi đúng một lần chạy vừa kết thúc.
+- **Vì sao những lỗi này lọt qua test:** mô tả của PR đã nêu đúng quy tắc, nhưng test tự gọi `release()` để giả làm một job vượt quá thời gian, nên không đi qua đoạn code xử lý thật. CodeRabbit đã tìm ra cả ba trường hợp.
+- **Điều vẫn chưa được sửa, và đã có sẵn trên master:** khi admin chạy lại một job đã vượt quá thời gian, lần chạy lại không chờ giới hạn. Nếu giới hạn là 1 và lần thứ nhất chưa dừng, vẫn có hai lần chạy cùng lúc.
+- **Bài học:** việc admin ngừng chờ một job và việc worker đã dừng job đó là hai sự kiện khác nhau. Chỉ worker mới xác nhận được sự kiện thứ hai. Khi đếm số lần chạy, không được dùng mã job làm khoá duy nhất, vì một job có thể chạy nhiều lần cùng lúc. Mỗi quy tắc viết trong mô tả PR cần có một test đi qua đúng đoạn code thật.
 - **Test canh giữ (trên nhánh của PR 97):** `TestGlobalConcurrencyCountsATimedOutJobUntilItStops`, `TestGlobalConcurrencyCountsEveryAttemptOfAJob`.
 
 ## Lùi lại
