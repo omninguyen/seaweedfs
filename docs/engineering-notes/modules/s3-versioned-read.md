@@ -178,19 +178,22 @@ Ba mục dưới đây là phát hiện riêng, chưa có PR và chưa có ai x�
 - **Test canh giữ:** chưa có.
 - **Mức tin cậy:** đã chạy trên server thật.
 
-## Đã biết, quyết định chưa sửa
-
 ### VER-15: GET có điều kiện trả 200 khi key được tạo lại giữa hai lần đọc
 
 - **Quy tắc:** điều kiện phải được kiểm tra trên đúng object sẽ trả về.
-- **Lý do:** key đang vắng mặt thì `If-None-Match` và `If-Modified-Since` cho qua, rồi handler đọc lại lần nữa. Một PUT đúng nội dung cũ chen vào giữa thì client nhận 200 thay vì 304. `If-Match` và `If-Unmodified-Since` không dính, vì trả 404 ngay. Bucket không versioning cũng vậy.
-- **Mức ảnh hưởng:** rất thấp. Nội dung trả về vẫn là bản hiện hành, chỉ tốn thêm một lần tải.
-- **Đo trên server thật (code `2918769d7d`, 3 luồng GET liên tục):** xoá rồi ghi lại mỗi 100 ms thì dính 0,39% số GET (không versioning) và 0,88% (có versioning). Ghi đè không xoá trước thì 0 trên 33.085 lần.
+- **Lý do:** GET và HEAD đọc key hai lần, một lần để xét điều kiện, một lần để trả. Key vắng mặt ở lần đầu, một PUT xong ở giữa, thì object mới được trả mà không xét lại điều kiện:
+  - `If-None-Match`, `If-Modified-Since`: client nhận 200 thay vì 304, chỉ tốn thêm một lần tải.
+  - `versionId=null` với `If-Match`, `If-Unmodified-Since`: client nhận 200 kèm nội dung không khớp, thay vì 412. Không có `versionId` thì hai điều kiện này trả 404 ngay nên không dính.
+- **Đo trên server thật (code `e3b82733e0`, 2 luồng đọc):** xoá rồi ghi lại mỗi 100 ms thì sai 0,19% đến 0,43% số lần đọc, xoá rồi ghi lại liên tục thì 4,5% đến 8,2%. Có bản sửa thì 0. Ghi đè không xoá trước thì 0 trên 33.085 lần (đo ở `2918769d7d`).
 - **Cách né:** ghi đè thay vì xoá rồi ghi lại.
-- **Vì sao chưa sửa:** phải kiểm tra lại điều kiện ở cả GET và HEAD, rủi ro lớn hơn lợi ích.
-- **Nguồn:** CodeRabbit nêu khi review PR 93 ở fork.
-- **Test canh giữ:** chưa có.
-- **Mức tin cậy:** đã chạy trên server thật.
+- **Cách sửa (PR 99 ở fork, chưa merge):** lần đầu không thấy key mà lần sau thấy thì xét điều kiện trên object sắp trả. Không thêm lần đọc nào.
+- **Khi sửa, chú ý:** xét lại **sau** bước kiểm tra quyền, vì 304 và 412 làm lộ ETag và kết quả của điều kiện. Trả 404 ngay từ lần đầu thì ngắn hơn, nhưng đổi câu trả lời 200 đúng thành 404 và vẫn sót `versionId=null`.
+- **Bài học:** lần đầu chỉ xét `If-None-Match` nên kết luận là vô hại. Phải thử đủ bốn điều kiện với từng loại bucket và cả `versionId` thì mới thấy nhánh `If-Match`.
+- **Nguồn:** CodeRabbit nêu khi review PR 93 ở fork. Nhánh `versionId=null` tìm ra khi viết test cho PR 99.
+- **Test canh giữ:** `TestConditionalReadOfAKeyThatAppears` và `TestConditionalReadOfAKeyThatAppearsIsAuthorized`, mới có trên nhánh của PR 99.
+- **Mức tin cậy:** đã chạy test, và đã chạy trên server thật.
+
+## Đã biết, quyết định chưa sửa
 
 ### VER-16: Key kết thúc bằng `/` bỏ qua mọi điều kiện đọc
 
