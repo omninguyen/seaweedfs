@@ -14,7 +14,7 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 | Đổi hành vi mà bên khác đang dựa vào | REG-09 đến REG-12, REG-22, REG-24 | 3. Bên phụ thuộc |
 | Tối ưu cho một kiểu tải làm chậm kiểu khác | REG-23 | 6. Production |
 | Lùi cả bản sửa đúng cùng với bản sửa sai | REG-14 | 6. Production |
-| Thiếu trường hợp, bắt được trước khi merge | REG-19, REG-20, REG-21 | 5. Đầu vào biên |
+| Thiếu trường hợp, bắt được trước khi merge | REG-19, REG-20, REG-21, REG-25 | 5. Đầu vào biên |
 
 "Chỗ tương tự" là kiểu gặp nhiều nhất trong ba module Iceberg.
 
@@ -187,9 +187,9 @@ Các PR này không để bug lọt ra ngoài. Giữ lại vì cho thấy bản 
 - **Bảng chưa có file nhưng đã có bản sao trong record:** được coi như bảng mới và nhận UUID bất kỳ, nên client đang giữ bảng thấy nó đổi danh tính.
 - **Bài học:** với mỗi phép so, liệt kê đủ ba trạng thái của **cả hai** vế: có, thiếu, không đọc được. Xem [PAT-09](patterns.md).
 
-### REG-21: Hai job cùng encode một volume, bản sửa phải bổ sung tám lần
+### REG-21: Hai job cùng encode một volume, bản sửa phải bổ sung mười lần
 
-PR 85 ở fork, trên upstream là seaweedfs/seaweedfs#14918, chưa merge. Bấm Run lúc lượt theo lịch bắt đầu thì một volume có hai job EC, và hai job xoá shard của nhau.
+PR 85 ở fork, trên upstream là seaweedfs/seaweedfs#14918. Chưa merge: ngày 29/12/2026 tác giả quyết định đóng PR upstream để làm lại kế hoạch hoàn thiện hơn. Bấm Run lúc lượt theo lịch bắt đầu thì một volume có hai job EC, và hai job xoá shard của nhau.
 
 - **Bản đầu** chỉ sửa admin: lượt theo lịch không huỷ job mà lượt bấm tay còn giữ.
 - **Thiếu lúc buông job:** dấu "đang giữ" chỉ gỡ khi cả lượt xong, nên job đã bỏ giữa chừng vẫn chặn việc mới của volume đó. CodeRabbit tìm ra.
@@ -202,10 +202,23 @@ PR 85 ở fork, trên upstream là seaweedfs/seaweedfs#14918, chưa merge. Bấm
 - **Một ngoại lệ dựa trên suy đoán:** bước dọn vẫn bỏ qua lỗi "không đọc được index" nếu detection đã thấy các shard đó, với lý do một lần truyền dở để lại đúng tình trạng này. Thử trên server thật thì không phải: thiếu file index thì server không mount và trả "not found", file rỗng hoặc bị cắt dở thì server vẫn trả đủ danh sách shard. Nay mọi lỗi khác "not found" đều làm bước dọn dừng, kể cả khi không server nào trả lời được.
 - **Chỉ thử với server Go:** server Rust trả `ec volume N not found` viết thường, code chỉ nhận bản viết hoa của server Go. Trên cụm Rust, đồ sót của một job đã chết không bao giờ được dọn, và rollback không trả lại quyền ghi cho volume gốc. Tìm ra khi đọc lại code của cả hai server cho nhận xét trên.
 - **Plan không nói được shard là của ai:** detection chạy đúng lúc job đầu đã kiểm tra xong 10 trên 14 shard và sắp xoá volume gốc, thì shard của job **đang chạy** cũng vào plan của job sau và bị dọn như đồ sót: mất 8/8 file. Reviewer trên upstream nêu. Nay bộ shard đủ dựng lại volume không bao giờ bị job dọn. Đồ sót từ 10 đến 13 shard của một job đã chết cần người vận hành chạy `ec.encode -volumeId=<id>` trong shell (đã thử trên cụm thật), và thông báo lỗi ghi sẵn lệnh này.
+- **Mỗi lần encode có tỉ lệ riêng:** bước dọn lấy một tỉ lệ chung cho mọi shard tìm thấy, nên shard của hai lần encode khác tỉ lệ bị đánh giá sai. Rồi một server có hai ổ đĩa lại có thể giữ shard của nhiều lần encode, mà chỉ báo tỉ lệ của một ổ. Reviewer nêu ở hai lượt liên tiếp. Nay mỗi lần encode được xét theo tỉ lệ của nó, và server có shard lẫn lộn thì không dọn.
 - **Test tích hợp đầu tiên không chứng minh được gì:** nó chỉ xem volume còn đọc được không, nên vẫn pass khi hai lượt không hề chồng nhau. Nay nó đòi lượt theo lịch bắt đầu trong lúc có job đang chờ, mỗi volume có một job thành công, và không volume nào được worker chạy hai lần.
+- **Mười lượt vá ở nơi lộ lỗi:** kiểm tra rồi mới xoá luôn còn một khe, dù kiểm tra kỹ tới đâu. Gốc là một volume có hai job. Với một job cho mỗi volume, cách dọn của master không sai.
 - **Bài học:** sửa một lỗi đồng thời thì liệt kê ba thứ: mọi nơi **xoá** khỏi trạng thái dùng chung, mọi nơi **buông** nó ra, và điều gì xảy ra khi một bên **không trả lời**. Nếu một bên có ngưỡng để làm việc không lùi lại được, bên bảo vệ phải dùng đúng ngưỡng đó. Thử cả cách sửa mà review đề xuất với trường hợp đang chạy đúng, trước khi làm theo. Đo một khe thì đo với số lượng lớn nhất mà cấu hình mặc định cho phép, không chỉ với một phần tử. Lý do của một ngoại lệ phải được thử trên server thật trước khi viết vào code. Giữa mất dữ liệu và một việc phải làm tay, chọn việc làm tay, nhưng phải thử lối thoát đó và ghi nó vào thông báo lỗi. Code so nội dung câu lỗi thì phải thử với cả server Go và Rust (`VOLUME_SERVER_IMPL=rust`).
 - **Còn hở:** job đầu xoá volume gốc đúng giữa lúc job sau kiểm tra và dọn, khoảng 33 ms. Greptile cũng nêu, và đã dựng lại được: mất cả volume. Muốn đóng thì cần khoá cho từng volume giữ suốt job, hoặc lệnh xoá có điều kiện ở volume server.
 - **Test canh giữ (trên nhánh của PR 85):** `TestRunBeforeScheduledRunKeepsEcVolumes`, `TestTwoEncodesOfOneVolumeKeepItsData`, `TestFullJobTableKeepsTheJobsARunHolds`, `TestScheduledRunClearsWaitingJobsNothingWillRun`, `TestTwoRunsTakeTheSameWorkOnce`, `TestEnsureCleanEcStartKeepsEcCopy`.
+
+### REG-25: Đếm job đang chạy, bỏ sót job đã quá hạn
+
+PR 97 ở fork, chưa mở trên upstream. `global_execution_concurrency` được đếm chung cho mọi lượt chạy, dựa vào chỗ admin đã giữ và danh sách job trong heartbeat của worker.
+
+- **Bản đầu** coi việc admin buông chỗ là job đã xong. Job quá hạn thì admin buông ngay, còn worker vẫn chạy, nên từ lúc đó tới heartbeat kế tiếp job không được đếm và job khác chạy chen vào.
+- **Gộp theo mã job:** lần thử lại dùng chung mã với lần đầu. Khi lần đầu chưa dừng, hai lần đang chạy chỉ đếm là một.
+- **Vì sao lọt:** mô tả PR đã viết đúng quy tắc, nhưng test tự gọi `release()` thay cho một job quá hạn, nên không đi qua đường quá hạn thật. CodeRabbit tìm ra cả hai.
+- **Vẫn còn, có sẵn trên master:** lần thử lại không chờ giới hạn. Giới hạn 1 mà lần đầu chưa dừng thì vẫn có hai lần chạy cùng lúc.
+- **Bài học:** "bên này thôi chờ" và "bên kia đã dừng" là hai việc khác nhau, chỉ bên đang chạy mới xác nhận được việc thứ hai. Đếm lần chạy thì khoá phải là lần chạy, không phải tên của việc. Mỗi câu quy tắc trong mô tả PR cần một test đi đúng đường đó.
+- **Test canh giữ (trên nhánh của PR 97):** `TestGlobalConcurrencyCountsATimedOutJobUntilItStops`, `TestGlobalConcurrencyCountsEveryAttemptOfAJob`.
 
 ## Lùi lại
 
