@@ -53,6 +53,7 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 | `e0fc0818da` (#14560) | Mã hoá file do worker Iceberg ghi | Batch và page của row channel cũng không mã hoá |
 | `ab6b9bbaee` (#14562) | Một bảng hỏng không chặn job của bảng khác | `DeletedChannels` cũng dừng ở channel hỏng. Lượt chạy thành công một phần xoá mất lỗi đang báo. Nút Run không báo phần bị bỏ qua |
 | `205850c9d0` (#14321) | Worker không động vào bảng bị claim | `PutRows` vẫn nhận row mà worker không còn công bố nữa |
+| PR 101 ở fork (#14943, chưa merge) | Job còn nằm trong hàng đợi không bị đánh dấu canceled rồi tạo lại | `7ba237fb77`: job bị worker trả lại vì hết chỗ, hoặc thất bại và sắp chạy lại, có trạng thái "failed" nhưng vẫn sẽ chạy, nên việc của nó cũng không được tạo lại |
 
 - **Vì sao lọt:** bản sửa dừng ở nơi báo cáo lỗi chỉ tới. Hàng 2 và 3 còn là **hệ quả của chính bản sửa**: khi A đổi hành vi, B đang dựa vào A thành sai.
 
