@@ -151,7 +151,7 @@ Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, v�
 
 ## Còn hở trên master
 
-Ba mục dưới đây là phát hiện riêng, chưa có PR và chưa có ai xác nhận.
+VER-13, VER-14 và VER-18 là phát hiện riêng, chưa có PR và chưa có ai xác nhận. VER-15 đã có PR ở fork, chưa merge.
 
 ### VER-13: Cờ null tới trước object null
 
