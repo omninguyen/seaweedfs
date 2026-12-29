@@ -882,6 +882,25 @@ func (s3a *S3ApiServer) hasConditionalHeaders(r *http.Request) bool {
 		r.Header.Get(s3_constants.IfUnmodifiedSince) != ""
 }
 
+// recheckConditionalHeaders checks the conditions against the entry about to be
+// served if the key was absent when they were checked (checked is nil) and has
+// been written since. Call it once the read is authorized on entry. It reports
+// whether it has answered the request.
+func (s3a *S3ApiServer) recheckConditionalHeaders(w http.ResponseWriter, r *http.Request, bucket, object, handlerName string, checked, entry *filer_pb.Entry) bool {
+	if checked != nil || !s3a.hasConditionalHeaders(r) {
+		return false
+	}
+	result := s3a.validateConditionalHeadersForReads(r, parseConditionalHeadersForReads(r), entry, bucket, object)
+	if result.ErrorCode == s3err.ErrNone {
+		return false
+	}
+	if result.ErrorCode == s3err.ErrNotModified && result.ETag != "" {
+		w.Header().Set("ETag", result.ETag)
+	}
+	s3a.writeConditionalCheckError(w, r, bucket, object, handlerName, result)
+	return true
+}
+
 // processConditionalHeaders checks conditional headers and writes an error response if a condition fails.
 // It returns the result of the check and a boolean indicating if the request has been handled.
 func (s3a *S3ApiServer) processConditionalHeaders(w http.ResponseWriter, r *http.Request, bucket, object, handlerName string) (ConditionalHeaderResult, bool) {
@@ -1175,6 +1194,9 @@ func (s3a *S3ApiServer) GetObjectHandler(w http.ResponseWriter, r *http.Request)
 	// Re-check bucket policy with object entry for tag-based conditions (e.g., s3:ExistingObjectTag)
 	if errCode := s3a.recheckPolicyWithObjectEntry(r, bucket, object, string(s3_constants.ACTION_READ), objectEntryForSSE.Extended, "GetObjectHandler"); errCode != s3err.ErrNone {
 		s3err.WriteErrorResponse(w, r, errCode)
+		return
+	}
+	if s3a.recheckConditionalHeaders(w, r, bucket, object, "GetObjectHandler", result.Entry, objectEntryForSSE) {
 		return
 	}
 
@@ -2894,6 +2916,9 @@ func (s3a *S3ApiServer) HeadObjectHandler(w http.ResponseWriter, r *http.Request
 	// Re-check bucket policy with object entry for tag-based conditions (e.g., s3:ExistingObjectTag)
 	if errCode := s3a.recheckPolicyWithObjectEntry(r, bucket, object, string(s3_constants.ACTION_READ), objectEntryForSSE.Extended, "HeadObjectHandler"); errCode != s3err.ErrNone {
 		s3err.WriteErrorResponse(w, r, errCode)
+		return
+	}
+	if s3a.recheckConditionalHeaders(w, r, bucket, object, "HeadObjectHandler", result.Entry, objectEntryForSSE) {
 		return
 	}
 
