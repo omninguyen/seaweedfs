@@ -211,13 +211,14 @@ PR 85 ở fork, trên upstream là seaweedfs/seaweedfs#14918. Chưa merge: ngày
 
 ### REG-25: Đếm số job đang chạy, rồi mở rộng bản sửa quá mức cần thiết
 
-PR 97 ở fork, commit `1484b7a035`, chưa mở trên upstream. Trên master, `global_execution_concurrency` chỉ là số goroutine của mỗi lần gọi `dispatchScheduledProposals`, nên hai lần gọi chồng nhau có thể chạy gấp đôi giới hạn. PR 97 cho admin đếm những job có cùng `job_type` mà chính admin đã giao và chưa kết thúc.
+PR 97 ở fork, #14942 trên upstream, commit `1484b7a035` và `aca7a9741a`. Trên master, `global_execution_concurrency` chỉ là số goroutine của mỗi lần gọi `dispatchScheduledProposals`, nên hai lần gọi chồng nhau có thể chạy gấp đôi giới hạn. PR 97 cho admin đếm những job có cùng `job_type` mà chính admin đã giao và chưa kết thúc.
 
 - **Các bản trước đó** còn đếm cả những job mà worker liệt kê trong heartbeat, để tính job đã vượt quá thời gian cho phép nhưng chưa dừng. Mỗi lần CodeRabbit tìm ra một chuỗi sự kiện còn sót, bản sửa lại dài thêm: hai lần chạy của cùng một job có chung mã job, heartbeat cũ chưa liệt kê lần chạy mới, và lần chạy cũ bị ngừng đếm cùng với lần chạy mới. Phần code chính đã lên tới 146 dòng.
 - **Quyết định của người mở PR:** chưa có người dùng nào báo gặp những trường hợp này, nên phần đếm theo heartbeat được bỏ. Bản hiện tại thêm 33 dòng code chính và vẫn sửa được lỗi gốc.
 - **Điều được chấp nhận, giống như trên master:** số job có thể tạm thời vượt giới hạn khi một job đã bị huỷ nhưng chưa dừng, khi job còn chạy từ trước lúc admin khởi động lại, và khi job được gửi qua `/jobs/execute`. PR 100 làm cho job mã hoá dừng gần như ngay khi bị huỷ, nên trường hợp đầu tiên càng hiếm.
 - **Bài học:** trước khi sửa theo một góp ý của người review, hãy hỏi trường hợp đó có xảy ra trong thực tế không, và code thêm vào có đáng với chi phí bảo trì không. Khi góp ý thứ hai cho cùng một phần code xuất hiện, hãy xem lại phần đó có thật sự cần cho lỗi gốc hay không, trước khi sửa tiếp. Nếu sau này cần đếm theo heartbeat: việc admin ngừng chờ một job và việc worker đã dừng job đó là hai sự kiện khác nhau, và một mã job có thể có nhiều lần chạy cùng lúc.
-- **Test canh giữ (trên nhánh của PR 97):** `TestGlobalConcurrencyIsSharedByOverlappingDispatches`.
+- **Lỗi do chính bản sửa gây ra:** thời gian chờ giới hạn chung bị tính vào `OrphanRehomeGrace`, là 30 giây mà admin chờ worker phù hợp với job. Khi giới hạn vừa có chỗ, admin huỷ ngay các job trong hàng đợi. CodeRabbit tìm ra khi review #14942, và commit `aca7a9741a` sửa bằng cách kiểm tra giới hạn trước khi lấy job. Bài học: khi thêm một lý do chờ mới vào vòng lặp có sẵn, hãy kiểm tra mọi đồng hồ đang đo thời gian chờ trong vòng lặp đó.
+- **Test canh giữ (trên nhánh của PR 97):** `TestGlobalConcurrencyIsSharedByOverlappingDispatches`, `TestGlobalConcurrencyWaitDoesNotUseUpTheOrphanGrace`.
 
 ## Lùi lại
 
