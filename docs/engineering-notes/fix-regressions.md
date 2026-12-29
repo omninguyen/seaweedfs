@@ -11,9 +11,10 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 | Vá một chỗ, sót chỗ làm cùng việc | REG-01 đến REG-05, REG-16 | 2. Chỗ tương tự |
 | Vá nơi lộ lỗi, chưa tới gốc | REG-06, REG-07, REG-13, REG-15 | 1. Gốc |
 | Siết kiểm tra làm hỏng cụm thật | REG-08 | 6. Production |
-| Đổi hành vi mà bên khác đang dựa vào | REG-09 đến REG-12 | 3. Bên phụ thuộc |
+| Đổi hành vi mà bên khác đang dựa vào | REG-09 đến REG-12, REG-22, REG-24 | 3. Bên phụ thuộc |
+| Tối ưu cho một kiểu tải làm chậm kiểu khác | REG-23 | 6. Production |
 | Lùi cả bản sửa đúng cùng với bản sửa sai | REG-14 | 6. Production |
-| Thiếu trường hợp, bắt được trước khi merge | REG-19, REG-20 | 5. Đầu vào biên |
+| Thiếu trường hợp, bắt được trước khi merge | REG-19, REG-20, REG-21 | 5. Đầu vào biên |
 
 "Chỗ tương tự" là kiểu gặp nhiều nhất trong ba module Iceberg.
 
@@ -63,11 +64,11 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 - **Cách tìm lần sau:** liệt kê mọi nơi tạo danh sách chunk mới từ một entry có sẵn, rồi hỏi hai câu: thứ tự chồng nhau có giữ không, manifest đã mở chưa.
 - **Test canh giữ:** `TestCopyObjectPreservesSourcePrecedence`, `TestRenameKeyHoldingNestedKeysCopiesTheObject`.
 
-### REG-17: "Không đọc được" thành "không có", sửa năm lần
+### REG-17: "Không đọc được" thành "không có", sửa sáu lần
 
-- **Chuyện gì:** cùng một lỗi trên đường tìm version hiện hành được sửa ở từng chỗ một: hàm đọc chung `c27d7fe5a4` (#12083), đường xoá `10ea662522` (#12482), cập nhật object lock `249f04e63a` (#12592), rồi GET, HEAD và attributes `4cb096e32f` (#13289). PR 93 ở fork là lần thứ năm, cho nhánh bản null.
+- **Chuyện gì:** cùng một lỗi trên đường tìm version hiện hành được sửa ở từng chỗ một: hàm đọc chung `c27d7fe5a4` (#12083), đường xoá `10ea662522` (#12482), cập nhật object lock `249f04e63a` (#12592), rồi GET, HEAD và attributes `4cb096e32f` (#13289), rồi nhánh bản null của ba handler đó `26ae1fb5de` (#14772). PR 93 ở fork (chưa merge) là lần thứ sáu: tag, ACL, đọc theo `versionId`, và chỗ đọc tự lưu con trỏ sai.
 - **Vì sao lọt:** #12083 tự ghi trong mô tả rằng hàm bên cạnh "has the same collapse pattern" và để lại. #13289 sửa nhánh có con trỏ, không sửa nhánh bản null nằm ngay bên dưới. Ba handler chép cùng một đoạn, nên phải sửa đủ ba nơi.
-- **PR 93 cũng sót ở commit đầu:** `versionMissCode` vẫn trả 404 khi lần tìm delete marker của bản null thất bại, và GET có điều kiện hoặc có tên version trả 500 ở chỗ GET thường trả 503. CodeRabbit tìm ra, không phải checklist. Commit `65fb4fd710` sửa cả ba và bỏ ba bản chép.
+- **PR 93 cũng sót ở commit đầu:** `versionMissCode` vẫn trả 404 khi lần tìm delete marker của bản null thất bại, và GET có điều kiện hoặc có tên version trả 500 ở chỗ GET thường trả 503. CodeRabbit tìm ra, không phải checklist. PR 93 đã sửa cả ba. Ba bản chép thì #14772 bỏ trên upstream.
 - **Và sót lần nữa:** nhánh đọc lại `.versions` nằm ngay trong hàm đang sửa vẫn panic, xem VER-17. Khi sửa một hàm thì đọc hết mọi lần gọi filer trong hàm đó, kể cả trong vòng thử lại.
 - **Còn lại:** ghi có điều kiện (`checkConditionalHeaders`) vẫn trả 500 khi lần đọc thất bại. Không sai dữ liệu, nên PR 93 không đụng tới.
 - **Bài học:** với một lớp lỗi, tìm theo **mẫu code** (mọi nơi kiểm tra `err == nil` hoặc `err != nil` sau một lần đọc filer), không tìm theo triệu chứng. Bỏ được bản chép thì bỏ.
@@ -144,9 +145,31 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 - **Sinh ra:** DuckDB xin credential, nhận được mỗi địa chỉ, bỏ credential của mình và gặp 403. Vá ở `d448e9db7b` (#10570).
 - **Bài học:** thêm trường vào câu trả lời cũng là đổi hành vi.
 
+### REG-22: Danh sách quyền được lưu cho có bỗng thành giới hạn
+
+- **Lần đầu:** `d6d5e99f9b` (#13325) sửa một lỗi bảo mật: key của service account từng có đủ quyền của user cha. Từ đó danh sách quyền lưu trong service account là **giới hạn** của key.
+- **Sinh ra:** API tạo service account vẫn chép quyền của user cha tại lúc tạo, việc trước đó vô hại. Nay key không dùng được quyền mà user cha được cấp sau này, hoặc có qua policy. Vá ở `4d66fad6c5` (#14605), gần bốn tuần sau.
+- **Vì sao lọt (suy đoán):** soát mọi nơi **đọc** danh sách này, không soát nơi **ghi** nó.
+- **Test canh giữ:** `TestCreateServiceAccountFollowsItsParent`.
+
+### REG-24: Nâng thư viện test làm hỏng test thừa kế từ dự án khác
+
+- **Lần đầu:** `3c3f28781c` (#14804), Dependabot nâng `assertj` từ 3.12.2 lên 3.27.7 cho client HDFS.
+- **Sinh ra:** test hợp đồng của Hadoop được biên dịch sẵn với bản cũ, gọi một hàm không còn nữa và hỏng với `NoSuchMethodError`. Các PR chạy job này sau đó đều đỏ, như PR 88 và PR 93 ở fork. Vá ở `85724ac40f` (#14904), kèm quy tắc để Dependabot không nâng lại.
+- **Bài học:** thư viện mà code **biên dịch sẵn** của người khác đang gọi thì phiên bản do họ quyết định. PR đỏ vì lý do không liên quan thì kiểm job đó trên master trước khi tìm lỗi trong PR.
+
+## Tối ưu cho một kiểu tải làm chậm kiểu khác
+
+### REG-23: Đọc trước tám thư mục
+
+- **Lần đầu:** `7b3983f154` (#12438) đọc trước tám thư mục cho listing đệ quy. Bucket có nhiều thư mục nhỏ nhanh hẳn lên.
+- **Sinh ra:** trang kết thúc bên trong một thư mục lớn không dùng tới thư mục nào trong số đó, và trang sau lại đọc cả tám. Thư mục 1.000 file thì một trang 1.000 key tốn khoảng 12 lần listing thay vì 3. Vá ở `938e5767f5` (#14820): bắt đầu bằng một, chỉ tăng khi thấy có ích.
+- **Bài học:** đọc trước thì bắt đầu nhỏ rồi mới tăng. Đo cả kiểu tải ngược với kiểu đang tối ưu.
+- **Test canh giữ:** `TestRecursiveListingReadsLittleAheadOfALargeFolder`.
+
 ## Thiếu trường hợp, bắt được trước khi merge
 
-Hai PR này không để bug lọt ra ngoài. Giữ lại vì cho thấy bản sửa đầu thường thiếu gì, và lần rà lại tìm ra bằng cách nào. Nội dung lấy từ các commit con ghi trong mô tả của commit đã merge.
+Các PR này không để bug lọt ra ngoài. Giữ lại vì cho thấy bản sửa đầu thường thiếu gì, và lần rà lại tìm ra bằng cách nào. Nội dung của REG-19 và REG-20 lấy từ các commit con ghi trong mô tả của commit đã merge.
 
 ### REG-19: Danh sách rỗng thành 404, rồi bộ lọc xuống filer
 
@@ -163,6 +186,20 @@ Hai PR này không để bug lọt ra ngoài. Giữ lại vì cho thấy bản s
 - **Không đọc được thành yêu cầu sai:** filer quá hạn từng trả 400, tức bảo client là request của họ sai. Nay chỉ file không tồn tại mới là 400.
 - **Bảng chưa có file nhưng đã có bản sao trong record:** được coi như bảng mới và nhận UUID bất kỳ, nên client đang giữ bảng thấy nó đổi danh tính.
 - **Bài học:** với mỗi phép so, liệt kê đủ ba trạng thái của **cả hai** vế: có, thiếu, không đọc được. Xem [PAT-09](patterns.md).
+
+### REG-21: Hai job cùng encode một volume, bản sửa phải bổ sung bốn lần
+
+PR 85 ở fork, chưa merge. Bấm Run lúc lượt theo lịch bắt đầu thì một volume có hai job EC, và hai job xoá shard của nhau.
+
+- **Bản đầu** chỉ sửa admin: lượt theo lịch không huỷ job mà lượt bấm tay còn giữ.
+- **Thiếu lúc buông job:** dấu "đang giữ" chỉ gỡ khi cả lượt xong, nên job đã bỏ giữa chừng vẫn chặn việc mới của volume đó. CodeRabbit tìm ra.
+- **Thiếu cả một tầng:** job EC tự nó tin rằng chỉ có mình. Chạy trên cụm thật mới thấy hậu quả là **mất volume** (12 trên 16 lần chạy trên master), không chỉ là chạy thừa. Nên thêm phần worker: chỉ lùi lại shard do chính nó ghi, không dọn bản EC đủ, mỗi job một thư mục làm việc riêng.
+- **Thiếu trường hợp không trả lời:** bước dọn coi server không trả lời như server không có shard, nên có thể dọn mất bản EC đang đủ. Gemini Neon tìm ra.
+- **Thiếu hai chỗ nữa:** bảng job quá 1.000 mục thì bước dọn bảng xoá cả bản ghi còn được giữ, và số shard "đủ" được tính từ tỉ lệ trong yêu cầu, không phải từ shard đang có trên server. CodeRabbit tìm ra.
+- **Test tích hợp đầu tiên không chứng minh được gì:** nó chỉ xem volume còn đọc được không, nên vẫn pass khi hai lượt không hề chồng nhau. Nay nó đòi lượt theo lịch bắt đầu trong lúc có job đang chờ, mỗi volume có một job thành công, và không volume nào được worker chạy hai lần.
+- **Bài học:** sửa một lỗi đồng thời thì liệt kê ba thứ: mọi nơi **xoá** khỏi trạng thái dùng chung, mọi nơi **buông** nó ra, và điều gì xảy ra khi một bên **không trả lời**.
+- **Còn hở:** job đầu xoá volume gốc đúng giữa lúc job sau kiểm tra và dọn, khoảng 33 ms. Muốn đóng hẳn thì cần khoá hoặc số thứ tự ở phía server.
+- **Test canh giữ (trên nhánh của PR 85):** `TestRunBeforeScheduledRunKeepsEcVolumes`, `TestTwoEncodesOfOneVolumeKeepItsData`, `TestFullJobTableKeepsTheJobsARunHolds`, `TestScheduledRunClearsWaitingJobsNothingWillRun`.
 
 ## Lùi lại
 

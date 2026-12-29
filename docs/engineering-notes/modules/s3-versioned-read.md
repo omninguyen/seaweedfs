@@ -2,7 +2,7 @@
 
 Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, và những gì đường đọc được phép ghi lại. Code chính: `weed/s3api/s3api_object_versioning.go`, `s3api_object_handlers.go`, `s3api_object_versioned_finalize.go`.
 
-- Code và test đã đối chiếu ở commit `2918769d7d`.
+- Code và test đã đối chiếu ở commit `2918769d7d`. Đọc lại ở `85724ac40f`: sửa VER-05, VER-06, VER-07, VER-12 và VER-17, thêm VER-19 và VER-20. Các mục còn lại không đổi, kể cả các lỗi còn hở. Mọi test được dẫn trên master đã chạy lại và pass ở commit này.
 - Đã đọc 26 commit và 18 mô tả PR (9 cái chỉ đọc phần đầu). Trao đổi review chỉ đọc được **đoạn trích** qua tìm kiếm của GitHub, chưa đọc trọn.
 - Phần còn lại của S3 gateway chưa có ghi chú.
 - Nghĩa của "Mức tin cậy": xem [README](../README.md#mức-tin-cậy).
@@ -50,10 +50,11 @@ Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, v�
 
 ### VER-05: Điều kiện đọc xét trên đúng version được hỏi, và thiếu object là 404
 
-- **Quy tắc:** `If-Match` trên object không tồn tại trả 404, không phải 412. Có `versionId` thì xét trên version đó.
-- **Lý do:** client không phân biệt được "đã mất" với "đã đổi".
-- **Nguồn:** Chris Lu, `d8a189f07f` (#10985).
-- **Test canh giữ:** `TestValidateConditionalHeadersForReadsMissingObject`.
+- **Quy tắc:** `If-Match` trên object không tồn tại trả 404, không phải 412. Có `versionId` thì xét trên version đó. Trả về đúng entry đã dùng để xét, không đọc lại.
+- **Lý do:** client không phân biệt được "đã mất" với "đã đổi". Đọc lại thì một PUT xen giữa làm GET trả nội dung mà điều kiện chưa xét.
+- **Nguồn:** Chris Lu, `d8a189f07f` (#10985). Yip Leo, `26ae1fb5de` (#14772), phần không đọc lại.
+- **Còn hở:** key đang vắng mặt lúc xét thì vẫn đọc lại, xem [VER-15](#ver-15-get-có-điều-kiện-trả-200-khi-key-được-tạo-lại-giữa-hai-lần-đọc).
+- **Test canh giữ:** `TestValidateConditionalHeadersForReadsMissingObject`, `TestVersionedReadLooksUpThePointerOnce`.
 - **Mức tin cậy:** đã chạy test.
 
 ## Khi tra cứu thất bại
@@ -62,7 +63,8 @@ Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, v�
 
 - **Quy tắc:** chỉ `isObjectEntryMiss` mới thành 404. Lỗi tạm thời thành 503, lỗi khác thành 500. Trên đường xoá, chỉ `ErrNotFound` mới được coi là đã xoá xong.
 - **Lý do:** client tưởng object đã mất. Lifecycle bỏ qua object mãi mãi. Lệnh xoá báo xong mà chưa xoá.
-- **Nguồn:** `c27d7fe5a4` (#12083), `10ea662522` (#12482), `249f04e63a` (#12592), `4cb096e32f` (#13289). Cùng một lỗi phải sửa nhiều lần: xem [REG-17](../fix-regressions.md).
+- **Nguồn:** `c27d7fe5a4` (#12083), `10ea662522` (#12482), `249f04e63a` (#12592), `4cb096e32f` (#13289), `26ae1fb5de` (#14772). Cùng một lỗi phải sửa nhiều lần: xem [REG-17](../fix-regressions.md).
+- **Còn hở trên master:** `versionMissCode` (đọc tag, ACL, và attributes theo `versionId`) trả 404 cho mọi lần đọc thất bại. `recoverLatestVersionWithoutPointer` coi bản null đọc lỗi là không có, rồi đưa version cũ lên và **lưu lại**. PR 93 ở fork (chưa merge) sửa cả hai.
 - **Test canh giữ:** `TestVersionedReadLookupFailureIsNotNoSuchKey`, `TestGetObjectEntryPreservesTransientErrors`, `TestDeleteSpecificObjectVersionLookupErrors`.
 - **Mức tin cậy:** đã chạy test.
 
@@ -71,10 +73,10 @@ Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, v�
 - **Quy tắc:** chỉ thử lại khi `isRetryableFilerErr`. Đọc `.versions` mà gặp "không có" thì đi tiếp ngay.
 - **Lý do:** thử lại cả "không có" làm mỗi lệnh hỏi retention của key chưa tồn tại chờ 12,7 giây (Veeam gặp liên tục).
 - **Nguồn:** Chris Lu, `4c9cbf72bc` (#11067).
-- **Hệ quả:** đoạn "quick check" riêng trong GET, HEAD và attributes sinh ra để né 12,7 giây đó. Từ PR này `getLatestObjectVersion` tự làm được việc ấy, nên ba bản chép không còn lý do tồn tại, và mỗi bản lại phải sửa riêng. PR 93 ở fork bỏ cả ba (`65fb4fd710`, chưa merge).
-- **Khi bỏ bản chép, chú ý:** bản chép vô tình cho GET, HEAD và attributes thêm một lần đọc `.versions` sau lỗi hết hạn chờ (`DeadlineExceeded`). Hàm chung coi lỗi đó là kết thúc, nên bỏ bản chép thì trả 503 ngay. Lỗi mất kết nối (`Unavailable`) vẫn được thử lại.
+- **Hệ quả:** đoạn "quick check" riêng trong GET, HEAD và attributes sinh ra để né 12,7 giây đó. Từ PR này `getLatestObjectVersion` tự làm được việc ấy, nên ba bản chép không còn lý do tồn tại, và mỗi bản lại phải sửa riêng. `26ae1fb5de` (#14772) đã bỏ cả ba.
+- **Khi bỏ bản chép, chú ý:** bản chép vô tình cho GET, HEAD và attributes thêm một lần đọc `.versions` sau lỗi hết hạn chờ (`DeadlineExceeded`). Hàm chung coi lỗi đó là kết thúc, nên từ khi bỏ bản chép thì trả 503 ngay. Lỗi mất kết nối (`Unavailable`) vẫn được thử lại.
 - **Test canh giữ:** `TestLookupVersionsEntryTerminalErrorsSkipTheLadder`, `TestLookupVersionsEntryTransientErrorsStillRetry`.
-- **Mức tin cậy:** đã chạy test. Phần bỏ bản chép: đã chạy 2.048 test của `weed/s3api` trên nhánh của PR 93, và so với master trên server thật với một lần đọc bị làm hỏng.
+- **Mức tin cậy:** đã chạy test. Phần bỏ bản chép: đã so trên server thật với một lần đọc bị làm hỏng, bằng bản đầu của PR 93 ở fork (làm cùng việc này trước khi #14772 được merge).
 
 ### VER-08: Xoá hỏng thì kiểm tra lại đúng một lần
 
@@ -89,7 +91,7 @@ Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, v�
 - **Quy tắc:** trong vòng thử lại, gán kết quả vào biến riêng rồi mới thay biến cũ. Lần đọc lại thất bại thì trả lỗi, không thấy thì dùng nhánh "không có".
 - **Lý do:** `.versions` chưa có metadata thì `doGetLatestObjectVersion` đọc lại tối đa 3 lần. Lần đọc lại hỏng làm biến thành `nil`, rồi dòng sau dùng tiếp nên panic. HTTP chỉ mất kết nối, còn lifecycle đi qua gRPC nên cả gateway dừng.
 - **Khi nào gặp:** filer lỗi đúng lúc đó, hoặc không cần lỗi nào: có người đọc khi version cuối vừa bị xoá. Trên server thật là 11 panic trong 250 lần xoá.
-- **Nguồn:** có từ `e00c6ca949` (#7231). Gemini Neon tìm ra khi review PR 93 ở fork, commit thứ ba của PR 93 (chưa merge) sửa.
+- **Nguồn:** có từ `e00c6ca949` (#7231). Gemini Neon tìm ra khi review PR 93 ở fork, và PR 93 (chưa merge) sửa. Đọc lại ở `85724ac40f`: master vẫn còn.
 - **Test canh giữ:** `TestVersionsDirectoryWithoutMetadataIsReadAgain`, mới có trên nhánh của PR 93.
 - **Mức tin cậy:** đã chạy trên server thật. Riêng phần lifecycle làm dừng tiến trình: đã chạy test với gRPC server.
 
@@ -122,10 +124,29 @@ Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, v�
 
 ### VER-12: Trên bucket suspended, dấu mới ghi trước, bản cũ xoá sau
 
-- **Quy tắc:** expiration ghi delete marker trước rồi mới xoá bản null. PUT ghi bản null, xoá con trỏ và xoá marker trong **một** transaction ở filer chủ.
+- **Quy tắc:** expiration ghi delete marker trước rồi mới xoá bản null. PUT ghi bản null, xoá con trỏ và xoá marker trong **một** transaction ở filer chủ. DELETE cũng vậy: xoá bản null, ghi marker và trỏ tới marker trong một transaction.
 - **Lý do:** hỏng giữa hai bước thì key phải đọc ra trạng thái mới, không được lộ version cũ.
-- **Nguồn:** Chris Lu, `5f7fefadae` (#12664), `276f516d1e` (#14026).
-- **Test canh giữ:** `TestLifecycleDelete_SuspendedMarkerFailureLeavesNullForRetry`, `TestSuspendedPutRetiresPointerBeforeConditionalDelete`.
+- **Nguồn:** Chris Lu, `5f7fefadae` (#12664), `276f516d1e` (#14026). Yip Leo, `f5bb8f4657` (#14779), phần DELETE: trước đó marker được ghi ở filer mặc định của gateway, nên đọc ngay sau khi xoá có thể ra version cũ. Khi transaction hỏng thì xem [PAT-17](../patterns.md).
+- **Test canh giữ:** `TestLifecycleDelete_SuspendedMarkerFailureLeavesNullForRetry`, `TestSuspendedPutRetiresPointerBeforeConditionalDelete`, `TestSuspendedDeleteCommitsOnTheWriteOwner`.
+- **Mức tin cậy:** đã chạy test.
+
+### VER-19: Ghi có điều kiện xét trên version mà GET trả về
+
+- **Quy tắc:** `If-Match` và `If-None-Match` của lệnh ghi phải xét trên version hiện hành, cả trong bucket suspended. Có con trỏ thì theo con trỏ. Không có con trỏ mà có bản null thì bản null là hiện hành.
+- **Lý do:** object có từ trước versioning vẫn nằm ở đường dẫn của key, dù đã có version mới hơn. Xét trên nó thì `CompleteMultipartUpload` gửi đúng ETag hiện hành vẫn bị từ chối 412.
+- **Nguồn:** Yip Leo, `8bedce9679` (#14780). Điều kiện được xét ở filer chủ, nên cả filer cũng phải biết quy tắc này (`condition_prefer_alt`).
+- **Chỗ tương tự còn sót:** nguồn của copy, xem [VER-18](#ver-18-copy-từ-bucket-suspended-lấy-nhầm-bản-null-cũ).
+- **Test canh giữ:** `TestSuspendedConditionalWriteIsCheckedOnTheCurrentVersion`, `TestObjectTransactionConditionPreferAltWithoutAPointer`.
+- **Mức tin cậy:** đã chạy test.
+
+### VER-20: Sửa metadata của một version cũng phải có điều kiện
+
+- **Quy tắc:** tag, ACL, retention và legal hold đọc entry, sửa, rồi ghi kèm `IF_ENTRY_EQUAL` ở filer chủ. Thua thì đọc lại và làm lại.
+- **Lý do:** hai lần sửa cùng lúc, lần sau ghi đè lần trước, cả hai đều báo thành công. Legal hold cũng mất theo cách này.
+- **Chú ý:** retention còn đặt `worm_enforced_at_ts_ns` nằm **ngoài** map attribute. Bản sửa đầu chỉ gửi map, nên thiếu dấu này. Khi đổi cách ghi từ "cả entry" sang "phần thay đổi", liệt kê mọi trường mà bên gọi từng sửa.
+- **Nguồn:** Yip Leo, `f073415dee` (#14793).
+- **Còn hở:** gateway chưa biết filer chủ thì vẫn ghi không điều kiện, và có test giữ hành vi này: `TestObjectMetadataUpdateOfAVersionFileWithoutAnOwnerStaysUnconditioned`.
+- **Test canh giữ:** `TestMetadataUpdatesOfAVersionKeepEachOther`.
 - **Mức tin cậy:** đã chạy test.
 
 ## Còn hở trên master
@@ -153,7 +174,7 @@ Ba mục dưới đây là phát hiện riêng, chưa có PR và chưa có ai x�
 
 - **Quy tắc:** nguồn của copy phải là đúng bản mà GET trả về.
 - **Lý do:** `resolveSuspendedCopySourceEntry` lấy object ở đường dẫn thường trước, không xem con trỏ. Bucket có object từ trước versioning, bật versioning, ghi đè, rồi suspended: GET trả bản mới, CopyObject chép bản cũ và báo thành công.
-- **Nguồn:** chạy trên server thật với code `2918769d7d` và nhánh PR 93, cả hai cùng kết quả. Đọc lại ở `35ccd279af`: `1ba941f1f5` (#14773) chỉ đổi bước ghi ở đích, phần chọn nguồn giữ nguyên từng chữ. Chưa có PR.
+- **Nguồn:** chạy trên server thật với code `2918769d7d` và nhánh PR 93, cả hai cùng kết quả. Đọc lại ở `35ccd279af`: `1ba941f1f5` (#14773) chỉ đổi bước ghi ở đích, phần chọn nguồn giữ nguyên từng chữ. Ở `85724ac40f` cũng không đổi. Chưa có PR.
 - **Test canh giữ:** chưa có.
 - **Mức tin cậy:** đã chạy trên server thật.
 

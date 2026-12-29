@@ -22,6 +22,7 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - Lần ngược từ triệu chứng tới nơi **đầu tiên** giá trị sai xuất hiện.
 - Nếu bản sửa làm một phép suy đoán đoán giỏi hơn, hỏi tiếp: vì sao phải đoán, có nguồn nào nói thẳng giá trị đó không?
 - Ví dụ: worker suy ra version từ tên file metadata. Vá phép phân tích tên chỉ chữa một kiểu tên. Đọc version từ record thì hết cả lớp lỗi ([ICE-02](modules/iceberg-worker.md)).
+- Gốc có thể nằm ở hai tầng: bên giao việc giao trùng, và bên làm việc tin rằng chỉ có mình nó. Sửa cả hai, vì bên làm việc còn có thể bị gọi trùng từ nguồn khác ([REG-21](fix-regressions.md)).
 
 ## 2. Chỗ tương tự
 
@@ -30,6 +31,7 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - Tìm theo tên hàm được gọi, theo khoá attribute, theo cặp thao tác (kiểm tra rồi ghi, đọc rồi ghi lại cả map).
 - Soát các cặp hay bị quên: bảng và view; commit và transaction; create, stage-create và create-on-commit; REST và S3 Tables; bảng và bucket; worker và gateway.
 - Với S3 gateway: GET, HEAD, attributes, copy và listing; có điều kiện và không điều kiện; có filer chủ và không có; đường đọc và đường ghi của cùng dữ liệu.
+- Với bảng hoặc hàng đợi dùng chung: liệt kê **mọi** nơi xoá khỏi nó, gồm huỷ, hoàn tất, dọn khi đầy và dọn theo tuổi ([REG-21](fix-regressions.md)).
 - Phải thêm cùng một nhánh `if` vào từ ba chỗ trở lên thì dừng lại: gộp các bản chép thường là bản sửa đúng hơn ([REG-17](fix-regressions.md)).
 - Đây là thiếu sót hay gặp nhất trong lịch sử của ba module Iceberg: xem [REG-01 đến REG-05](fix-regressions.md).
 
@@ -39,6 +41,7 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 
 - Trạng thái và dashboard, log cảnh báo, mã HTTP mà client dùng để quyết định thử lại, code gọi hàm này ở module khác.
 - Bản sửa làm một thất bại thành thành công thì lỗi cũ có còn được báo ở đâu không? ([ICE-32](modules/iceberg-worker.md))
+- Đổi **nghĩa** của một trường đã lưu thì soát mọi nơi **ghi** nó, không chỉ nơi đọc ([REG-22](fix-regressions.md)).
 
 ## 4. Đồng thời
 
@@ -47,6 +50,9 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - Với mỗi cặp đọc rồi ghi, thử bốn trường hợp: bị sửa, bị xoá, bị xoá rồi tạo lại cùng tên, bị đổi tên.
 - Lần ghi có điều kiện theo đúng thứ đã đọc không? Điều kiện có đủ mạnh không (cùng tên, cùng version, cùng UUID đều có thể trùng)?
 - Mất câu trả lời thì có dọn nhầm thứ đã ghi thành công không?
+- Cùng một việc tới hai lần **cùng lúc** thì sao: client hết kiên nhẫn gửi lại, người bấm hai lần, lượt bấm tay gặp lượt theo lịch? Đi qua từng bước và hỏi lần thứ hai thấy gì ở đó ([PAT-19](patterns.md)).
+- Hỏng giữa chừng rồi làm lại: lần làm lại có xoá thứ người khác vừa ghi không? ([PAT-17](patterns.md))
+- Bước dọn và bước lùi lại chỉ được xoá thứ do chính lần chạy đó tạo ra ([PAT-04](patterns.md)).
 - Đường **đọc** có ghi gì không? Tự sửa trong lúc đọc phải có điều kiện, và phải chắc chắn dữ liệu sai thật chứ không phải chưa tới ([VER-09, VER-10](modules/s3-versioned-read.md)).
 
 ## 5. Đầu vào biên
@@ -56,6 +62,8 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - "Thiếu" khác "bằng 0". "Không đọc được" khác "không có".
 - Dữ liệu ghi bởi bản SeaweedFS trước đó, DuckDB, Spark, Trino, PyIceberg.
 - Không quyết định được thì dừng và giữ nguyên dữ liệu, không đoán.
+- Hỏi nhiều máy thì viết ra từng trường hợp: có, không có, **không trả lời**. Máy không trả lời không được tính là "không có" ([REG-21](fix-regressions.md)).
+- Thời gian: UTC hay giờ máy? Ngày đổi giờ mùa dài 23 hoặc 25 giờ (`3a25d5feb0`, #14781). Thời hạn đếm từ lúc tạo hay từ lần ghi này (`70d11ffd74`, #14758)?
 
 ## 6. Production
 
@@ -67,6 +75,7 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - **Hạ cấp:** bản cũ đọc được dữ liệu bản mới ghi không?
 - **Cấu hình mặc định:** người không đổi gì có thấy hành vi khác không? Cài đặt mới phải mặc định giữ hành vi cũ.
 - **Chi phí:** số lần gọi filer, RAM, thời gian giữ khoá trên bucket lớn.
+- **Đĩa đầy, một máy tắt:** hàng đợi đầy thì ai phải chờ? Có chặn luôn việc xoá để lấy lại chỗ không? ([PAT-20](patterns.md))
 - Mọi thay đổi vận hành phải được ghi trong mô tả PR.
 
 ## 7. Test
@@ -78,6 +87,9 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - Test so **kết quả cuối** (dòng dữ liệu, record, mã trả về), không chỉ so "có chạy".
 - Phá luật vừa sửa rồi chạy lại: test phải fail. Không fail thì test chưa canh được gì.
 - Filer giả phải trả đúng lỗi như filer thật ([ICE-10](modules/iceberg-worker.md)).
+- Test đồng thời phải **tự chứng minh hai việc đã chồng lên nhau**, và cả hai có kết quả rõ. Không thì nó pass vì chẳng có gì xảy ra. Dữ liệu phải đủ lớn để việc này còn chạy khi việc kia tới ([REG-21](fix-regressions.md)).
+- Bản sửa có nhiều phần thì chạy với **từng phần một**. Phần nào bỏ ra mà test vẫn pass thì phần đó chưa có test canh.
+- Lỗi mất dữ liệu thì chạy lại trên cụm thật, nhiều lần, và ghi số lần chạy.
 
 ## Trước đó: có đúng là bug không?
 
@@ -86,6 +98,15 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 3. Có ý định nào được ghi trong chú thích, tài liệu thiết kế, PR hay danh sách "biết là fail" không?
 4. Code tương tự ở chỗ khác làm thế nào?
 5. Là lỗi vận hành thì báo cài đặt cần đổi và dừng. Là bug thì sửa với ít thay đổi vận hành nhất.
+
+## Khi viết mô tả PR
+
+1. Mở đầu bằng hậu quả mà người vận hành gặp, có số đo nếu có. Cơ chế và gốc để sau.
+2. Có nhiều gốc thì mỗi gốc một commit, và nói rõ commit nào chữa gốc nào.
+3. Ghi thay đổi hành vi, và phần biết là chưa phủ.
+4. Ngắn. Chi tiết của test để trong test.
+
+Nguồn: góp ý khi viết mô tả PR 85 ở fork.
 
 ## Mẫu ghi khi báo cáo một bản sửa
 

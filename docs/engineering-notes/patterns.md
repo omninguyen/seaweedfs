@@ -8,9 +8,9 @@ Những cách làm lặp lại ở nhiều module. Dùng lại chúng trước k
 
 ### PAT-01: Đọc, sửa, ghi có điều kiện, thua thì đọc lại
 
-Ghi kèm điều kiện "entry vẫn như lúc tôi đọc". Thua thì **đọc lại từ đầu**, không áp lại thay đổi lên bản cũ. Hàm sửa phải chạy lại được nhiều lần. Áp **thay đổi**, không ghi lại cả map đã đọc.
+Ghi kèm điều kiện "entry vẫn như lúc tôi đọc". Thua thì **đọc lại từ đầu**, không áp lại thay đổi lên bản cũ. Hàm sửa phải chạy lại được nhiều lần. Áp **thay đổi**, không ghi lại cả map đã đọc. Sửa mỗi metadata cũng vậy: hai lần sửa cùng lúc trên một version từng làm mất legal hold.
 
-Dẫn: [S3T-01, S3T-02](modules/s3tables.md), [CAT-06](modules/iceberg-catalog.md).
+Dẫn: [S3T-01, S3T-02](modules/s3tables.md), [CAT-06](modules/iceberg-catalog.md), [VER-20](modules/s3-versioned-read.md).
 
 ### PAT-02: Ghi file trước, đổi con trỏ sau, dọn cuối cùng
 
@@ -28,7 +28,9 @@ Dẫn: [S3T-05](modules/s3tables.md).
 
 Xoá theo tên là không đủ, vì tên có thể đã được dùng lại. Dùng token riêng của request, thời điểm tạo, hoặc so cả entry.
 
-Dẫn: [CAT-02](modules/iceberg-catalog.md), [S3T-08](modules/s3tables.md), [ICE-05](modules/iceberg-worker.md).
+Kiểm tra xong rồi mới xoá là hai bước, nên vẫn có khe hở. Gửi điều kiện kèm lệnh xoá (`IF_ENTRY_EQUAL`), hoặc kiểm lại khi đã giữ khoá. Lifecycle từng xoá nhầm object vừa được ghi vì thiếu bước này: `4941dc6508` (#14713), test `TestLifecycleDelete_NoncurrentNullRewrittenBeforeDeleteSurvives` (đã chạy test).
+
+Dẫn: [CAT-02](modules/iceberg-catalog.md), [S3T-08](modules/s3tables.md), [ICE-05](modules/iceberg-worker.md), [REG-21](fix-regressions.md).
 
 ### PAT-05: Hai đường dẫn, không có khoá chung: ghi dấu trước, đọc sau
 
@@ -113,3 +115,31 @@ Filer giả trong test phải trả đúng thứ filer thật trả. Filer giả
 Ví dụ còn trên master: `isNotFoundPolicyStoreError` của kho policy IAM, nên policy còn ở tên file cũ không đọc được. Đang sửa ở omninguyen/seaweedfs#82, chưa merge.
 
 Nguồn: `1939a6fa82` (#14107) thêm hàm này; đối chiếu `LookupDirectoryEntry` của filer và một filer thật. Mức tin cậy: đã đọc code, không có test riêng cho hàm này.
+
+### PAT-17: Nhiều bước thì gộp vào một transaction, hỏng nửa chừng thì trả lỗi
+
+Gộp các bước vào một transaction ở filer chủ của key, để không ai đọc thấy trạng thái ở giữa. Transaction này **không tự lùi lại** khi hỏng, nên phải xem hỏng ở bước nào. Chưa xoá gì thì được đi đường dự phòng. Bước xoá đã xong mà bước sau hỏng thì **trả lỗi**, không chạy lại từ đầu: lần xoá thứ hai có thể xoá object mà người khác vừa ghi vào. Mất câu trả lời của transaction cũng vậy, không gửi lại riêng bước xoá tới filer đó.
+
+Nguồn: Yip Leo, `f5bb8f4657` (#14779), xoá object trong bucket suspended. Hai commit sau của PR này sửa đúng hai trường hợp trên. Test: `TestSuspendedDeleteCommitsOnTheWriteOwner`, `TestSuspendedDeleteIsNotRepeatedOnTheWriteOwner`, `TestSuspendedDeleteFailsOnceTheNullVersionIsGone`. Mức tin cậy: đã chạy test.
+
+### PAT-18: Đọc một lần, rồi mang điều đã đọc làm điều kiện ghi
+
+Bớt một lần hỏi filer là an toàn khi thứ đã đọc được gửi kèm lần ghi làm điều kiện. Có người chen vào thì lần ghi bị từ chối, và lúc đó mới phải đọc lại. Đọc hai lần không an toàn hơn: khe hở vẫn còn, chỉ hẹp đi.
+
+Với đường đọc: trả về đúng entry đã dùng để xét điều kiện, không đọc lại ([VER-05](modules/s3-versioned-read.md)).
+
+Nguồn: Yip Leo, `3edf379871` (#14777), PUT có versioning; `e346cdf8d9` (#14776), xin khoá ghi một lần thay vì xin rồi gia hạn. Test: `TestVersionedRoutedPutLooksUpTheVersionsOnce`, `TestNewShortLivedLockAsksOnceForItsDuration`. Mức tin cậy: đã chạy test.
+
+### PAT-19: Cùng một request tới hai lần cùng lúc thì cả hai phải có câu trả lời đúng
+
+Client hết kiên nhẫn sẽ gửi lại trong khi request đầu còn chạy. Request thứ hai hỏi A (chưa có), rồi hỏi B (vừa bị dọn), và kết luận sai là "không tồn tại". Hỏi hai nơi mà cả hai đều không có, trong khi bên kia ghi A rồi mới dọn B, thì phải **hỏi lại A một lần nữa**.
+
+Nguồn: Yip Leo, `5f845d31a8` (#14803), `CompleteMultipartUpload` gửi hai lần từng trả `NoSuchUpload` cho một upload đã xong. Test: `TestCompleteMultipartUploadSentTwiceAtOnce`. Mức tin cậy: đã chạy test.
+
+### PAT-20: Hàng đợi chặn theo byte, và biết ai phải chờ khi nó đầy
+
+Đếm theo số mục thì các mục nhỏ làm đầy hàng đợi từ rất sớm. Log metadata của filer đóng một cửa sổ mỗi phút và hàng đợi chỉ chứa 16 cửa sổ. Cụm hết chỗ ghi khoảng 15 phút thì mọi thao tác create, rename, delete đều phải chờ, nên không xoá được file để lấy lại chỗ.
+
+Khi đặt giới hạn, hỏi: thứ thật sự tốn là gì (RAM, số request), và lúc đầy thì việc nào vẫn phải chạy được.
+
+Nguồn: Yip Leo, `9c96bd9d24` (#14809). Test: `TestStalledFlushKeepsTakingSmallWindows`. Mức tin cậy: đã chạy test.
