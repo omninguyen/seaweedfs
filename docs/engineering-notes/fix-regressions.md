@@ -187,18 +187,19 @@ Các PR này không để bug lọt ra ngoài. Giữ lại vì cho thấy bản 
 - **Bảng chưa có file nhưng đã có bản sao trong record:** được coi như bảng mới và nhận UUID bất kỳ, nên client đang giữ bảng thấy nó đổi danh tính.
 - **Bài học:** với mỗi phép so, liệt kê đủ ba trạng thái của **cả hai** vế: có, thiếu, không đọc được. Xem [PAT-09](patterns.md).
 
-### REG-21: Hai job cùng encode một volume, bản sửa phải bổ sung bốn lần
+### REG-21: Hai job cùng encode một volume, bản sửa phải bổ sung năm lần
 
-PR 85 ở fork, chưa merge. Bấm Run lúc lượt theo lịch bắt đầu thì một volume có hai job EC, và hai job xoá shard của nhau.
+PR 85 ở fork, trên upstream là seaweedfs/seaweedfs#14918, chưa merge. Bấm Run lúc lượt theo lịch bắt đầu thì một volume có hai job EC, và hai job xoá shard của nhau.
 
 - **Bản đầu** chỉ sửa admin: lượt theo lịch không huỷ job mà lượt bấm tay còn giữ.
 - **Thiếu lúc buông job:** dấu "đang giữ" chỉ gỡ khi cả lượt xong, nên job đã bỏ giữa chừng vẫn chặn việc mới của volume đó. CodeRabbit tìm ra.
 - **Thiếu cả một tầng:** job EC tự nó tin rằng chỉ có mình. Chạy trên cụm thật mới thấy hậu quả là **mất volume** (12 trên 16 lần chạy trên master), không chỉ là chạy thừa. Nên thêm phần worker: chỉ lùi lại shard do chính nó ghi, không dọn bản EC đủ, mỗi job một thư mục làm việc riêng.
 - **Thiếu trường hợp không trả lời:** bước dọn coi server không trả lời như server không có shard, nên có thể dọn mất bản EC đang đủ. Gemini Neon tìm ra.
 - **Thiếu hai chỗ nữa:** bảng job quá 1.000 mục thì bước dọn bảng xoá cả bản ghi còn được giữ, và số shard "đủ" được tính từ tỉ lệ trong yêu cầu, không phải từ shard đang có trên server. CodeRabbit tìm ra.
+- **Hai bên dùng hai ngưỡng khác nhau:** job được xoá volume gốc khi có từ 10 trên 14 shard, vì thế là đủ dựng lại, còn bước dọn chỉ giữ bộ đủ 14. Bộ 10 đến 13 shard bị coi là đồ sót và bị xoá, mất volume. Greptile tìm ra khi review trên upstream. Cách sửa họ đề xuất, giữ mọi bộ từ 10 shard, lại chặn mãi volume có đồ sót của một job đã chết. Bản sửa phân biệt bằng plan: detection ghi vào plan những shard nó đã thấy, shard không có trong plan là mới có, nên không dọn.
 - **Test tích hợp đầu tiên không chứng minh được gì:** nó chỉ xem volume còn đọc được không, nên vẫn pass khi hai lượt không hề chồng nhau. Nay nó đòi lượt theo lịch bắt đầu trong lúc có job đang chờ, mỗi volume có một job thành công, và không volume nào được worker chạy hai lần.
-- **Bài học:** sửa một lỗi đồng thời thì liệt kê ba thứ: mọi nơi **xoá** khỏi trạng thái dùng chung, mọi nơi **buông** nó ra, và điều gì xảy ra khi một bên **không trả lời**.
-- **Còn hở:** job đầu xoá volume gốc đúng giữa lúc job sau kiểm tra và dọn, khoảng 33 ms. Muốn đóng hẳn thì cần khoá hoặc số thứ tự ở phía server.
+- **Bài học:** sửa một lỗi đồng thời thì liệt kê ba thứ: mọi nơi **xoá** khỏi trạng thái dùng chung, mọi nơi **buông** nó ra, và điều gì xảy ra khi một bên **không trả lời**. Nếu một bên có ngưỡng để làm việc không lùi lại được, bên bảo vệ phải dùng đúng ngưỡng đó. Thử cả cách sửa mà review đề xuất với trường hợp đang chạy đúng, trước khi làm theo.
+- **Còn hở:** job đầu xoá volume gốc đúng giữa lúc job sau kiểm tra và dọn, khoảng 33 ms. Greptile cũng nêu, và đã dựng lại được: mất cả volume. Muốn đóng thì cần khoá cho từng volume giữ suốt job, hoặc lệnh xoá có điều kiện ở volume server.
 - **Test canh giữ (trên nhánh của PR 85):** `TestRunBeforeScheduledRunKeepsEcVolumes`, `TestTwoEncodesOfOneVolumeKeepItsData`, `TestFullJobTableKeepsTheJobsARunHolds`, `TestScheduledRunClearsWaitingJobsNothingWillRun`.
 
 ## Lùi lại
