@@ -286,6 +286,20 @@ NAME_COLLISIONS = {
      'weed/filer/filerstore.go', 'BucketLogStore'),
     ('weed/filer/filer_buckets.go', '.followsBucketLog()',
      'weed/filer/filerstore.go', 'BucketLogStore'),
+    # closures and func-typed parameters named end, lookup, publish and handOn,
+    # found at 8abc24894 with go/types
+    ('weed/s3api/s3api_handlers.go', '.Invoke()',
+     'weed/filer/filerstore_requests.go', '.end()'),              # from silence.watch
+    ('weed/s3api/s3api_handlers.go', '.NewStream()',
+     'weed/filer/filerstore_requests.go', '.end()'),              # from silence.watch
+    ('weed/s3api/s3api_bucket_policy_engine.go', 'inheritedSSE()',
+     'weed/s3api/s3tables/rowingest/avro_schema.go', '.lookup()'),
+    ('weed/s3api/s3api_internal_lifecycle.go', '.checkSoleSurvivorMarker()',
+     'weed/s3api/s3tables/rowingest/avro_schema.go', '.lookup()'),  # lookup :=
+    ('weed/s3api/s3api_object_handlers_extract.go', '.extractZipObject()',
+     'weed/s3api/s3tables/rowchannel/admit.go', '.publish()'),    # publish :=
+    ('weed/filer/meta_replay.go', '.replay()',
+     'weed/filer/filerstore_hardlink.go', '.handOn()'),
 }
 # Types defined outside the graphed files. graphify pins such a type to the
 # first input file that mentions it, so a reference to it would point at a file

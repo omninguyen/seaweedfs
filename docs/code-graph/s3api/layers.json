@@ -87,6 +87,7 @@
  "weed/s3api/s3api_embedded_iam.go": 2,
  "weed/s3api/s3api_embedded_iam_oidc.go": 2,
  "weed/s3api/s3api_embedded_iam_role.go": 2,
+ "weed/s3api/s3api_filer_silence.go": 6,
  "weed/s3api/s3api_handlers.go": 6,
  "weed/s3api/s3api_iceberg_credentials.go": 2,
  "weed/s3api/s3api_internal_lifecycle.go": 7,
