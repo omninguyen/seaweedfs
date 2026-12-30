@@ -94,8 +94,8 @@ func (wfs *WFS) awaitLostName(header *fuse.InHeader, name util.FullPath, since t
 // awaitTakenName reports whether the event comes, within lostNameWait, of
 // another client's change that took name from the handle's file. It does not
 // wait when the filer has the file there, nor for a file opened for writing as
-// shortly before: the name may have been gone by then, and the open was meant
-// for what has it now.
+// shortly before and not stored since: the name may have been gone by then, and
+// the open was meant for what has it now. An open with O_TRUNC stores the file.
 func (wfs *WFS) awaitTakenName(fh *FileHandle, name util.FullPath) bool {
 	start := time.Now()
 	deadline := start.Add(lostNameWait)
@@ -222,10 +222,12 @@ type flushName struct {
 }
 
 // truncateMark is the handle's pageWrites and attrChanges right after a
-// truncate. A handle that changed since goes where the file goes.
+// truncate, and its former content from before. A handle that changed since
+// goes where the file goes.
 type truncateMark struct {
 	writes uint64
 	attrs  uint64
+	former *formerContent
 }
 
 func withFlushName(ctx context.Context, name util.FullPath, cut *truncateMark) context.Context {
@@ -265,6 +267,7 @@ func (fh *FileHandle) undoTruncate(cut *truncateMark) {
 	entry := proto.Clone(base).(*filer_pb.Entry)
 	entry.Name = fh.GetEntry().GetEntry().GetName()
 	fh.SetEntry(entry)
+	fh.former.Store(cut.former)
 	fh.sinceBase.Store(nil)
 	fh.dirtyMetadata.Store(false)
 	fh.dirtyContent, fh.pendingAttrs = false, 0

@@ -74,9 +74,13 @@ type EcVolume struct {
 	// freshness window is far too long to serve from a map known to be wrong.
 	ShardLocationsStale bool
 	ShardLocationsLock  sync.RWMutex
-	Version             needle.Version
-	ecjFile             *os.File
-	ecjFileAccessLock   sync.Mutex
+	// ShardRelocateLock lets one read at a time look the shards up again after
+	// it found too few; ShardRelocateTime is when the last such lookup started.
+	ShardRelocateLock sync.Mutex
+	ShardRelocateTime time.Time
+	Version           needle.Version
+	ecjFile           *os.File
+	ecjFileAccessLock sync.Mutex
 	// ecjHold registers this volume as a holder of its .ecj path for as long
 	// as ecjFile may be open; see ecj_registry.go.
 	ecjHold     *ecjHold
@@ -130,6 +134,9 @@ func (ev *EcVolume) CheckReadWriteError(err error) {
 	if errors.Is(err, syscall.EIO) {
 		ev.noteIoError(err)
 		return
+	}
+	if errors.Is(err, backend.ErrDiskHangs) {
+		return // the disk was not asked
 	}
 	ev.clearIoError()
 }
@@ -1196,7 +1203,12 @@ func (ev *EcVolume) IntervalToShardIdAndOffset(interval Interval) (ShardId, int6
 }
 
 func (ev *EcVolume) FindNeedleFromEcx(needleId types.NeedleId) (offset types.Offset, size types.Size, err error) {
+	reads := backend.DiskReadsOf(ev.ecxActualDir)
+	if err = reads.Begin(); err != nil {
+		return
+	}
 	offset, size, err = SearchNeedleFromSortedIndex(ev.ecxFile, ev.ecxFileSize, needleId, nil)
+	reads.End()
 	if err != nil {
 		ev.CheckReadWriteError(err)
 		return
