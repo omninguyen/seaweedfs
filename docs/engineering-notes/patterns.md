@@ -183,4 +183,4 @@ Nguồn: Chris Lu, #12487, `7332f2fe8a` (#14563), `9d8d5782ee` (#14565), #12085,
 - Mở nguồn bên trong vòng thử lại cũng được, như `syncFileToRemote` trong `weed/shell/command_remote_copy_local.go`.
 - Test phải cho lần đầu thất bại, rồi so **thứ được lưu**, không chỉ so mã trả về.
 
-Nguồn: PR 105 ở fork, commit `c3068fa450`, sửa `saveAsChunk`. Test trên nhánh đó: `TestManifestIsWholeAfterAFailedUpload`. Mức tin cậy: đã chạy test.
+Nguồn: PR 105 ở fork, commit `c3068fa45f`, sửa `saveAsChunk`. Test trên nhánh đó: `TestManifestIsWholeAfterAFailedUpload`. Mức tin cậy: đã chạy test.

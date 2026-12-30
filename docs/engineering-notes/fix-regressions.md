@@ -209,7 +209,7 @@ Nhóm thứ hai có mã hoá nhưng làm mất hoặc dùng sai thông tin đi k
 - **Đã tái hiện:** một volume server còn báo sống nhưng filer không nối tới được thì 5 trên 16 và 10 trên 16 file hỏng, dù mọi lệnh ghi báo thành công. Volume server bị tắt hẳn, hoặc từ chối vì quá tải, thì không bị.
 - **Hệ quả phụ:** các chunk dữ liệu còn trên volume server nhưng không entry nào liệt kê, nên `volume.fsck` coi là rác. Không chạy nó ở chế độ xoá trên cụm nghi bị lỗi này.
 - **Bài học:** khi một hàm thử lại dùng chung bắt đầu thử lại nhiều loại lỗi hơn, soát mọi nơi gọi nó: công việc bên trong có chạy lần thứ hai được không? ([PAT-24](patterns.md))
-- **Bản sửa:** PR 105 ở fork, `c3068fa450`. Test trên nhánh đó: `TestManifestIsWholeAfterAFailedUpload`.
+- **Bản sửa:** PR 105 ở fork, `c3068fa45f`. Test trên nhánh đó: `TestManifestIsWholeAfterAFailedUpload`.
 
 ## Tối ưu cho một kiểu tải làm chậm kiểu khác
 
