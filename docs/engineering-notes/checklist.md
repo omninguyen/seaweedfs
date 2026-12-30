@@ -129,6 +129,7 @@ Với mỗi kết quả, ghi ra `Cipher` là gì và vì sao. Lệnh này không
 4. Code tương tự ở chỗ khác làm thế nào?
 5. Đã tái hiện được hậu quả chưa? Test cho thấy code đi vào nhánh đáng ngờ chưa phải là bằng chứng có hại, và ghi chú trong code có thể đã cũ. PR 102 ở fork đóng vì lý do này: ghi chú nói hai lượt chuyển shard của một volume tranh nhau file `.ecx`, nhưng volume server đã có khoá theo volume từ `862913d199` (#12718). 566 lượt chuyển song song trên ba server thật (bản Go) không hỏng lượt nào.
 6. Là lỗi vận hành thì báo cài đặt cần đổi và dừng. Là bug thì sửa với ít thay đổi vận hành nhất.
+7. Là bug thì **nêu cách tránh bằng vận hành trước**, rồi mới đề xuất sửa code. Tránh được thì xem là hạn chế của hệ thống và ghi vào wiki: mỗi thay đổi đều có thể sinh thêm bug. Nguồn: quy tắc của chủ repo, 31-12-2026; PR 86 ở fork sửa đúng lỗi chính nhưng làm trạng thái tổng báo sai và làm một test cũ mất tác dụng.
 
 ## Khi viết mô tả PR
 
