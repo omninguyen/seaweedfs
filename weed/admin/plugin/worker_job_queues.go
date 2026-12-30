@@ -24,11 +24,16 @@ type workerJobQueues struct {
 	remaining    int
 	missingSince map[string]time.Time
 	homes        map[string]struct{}
+
+	// behind holds, by dedupe key, the jobs that wait for an earlier job with
+	// that key to end. The key is present while a job with it is queued or runs.
+	behind map[string][]*queuedJob
 }
 
 func newWorkerJobQueues() *workerJobQueues {
 	return &workerJobQueues{
 		q:            make(map[string][]*queuedJob),
+		behind:       make(map[string][]*queuedJob),
 		missingSince: make(map[string]time.Time),
 		homes:        make(map[string]struct{}),
 	}
@@ -50,6 +55,37 @@ func (qs *workerJobQueues) push(home string, job *plugin_pb.JobSpec) {
 	qs.mu.Lock()
 	defer qs.mu.Unlock()
 	qs.pushLocked(item, false)
+}
+
+// add queues a new job. Two jobs with one dedupe key change the same thing, for
+// example the shards of one volume, so the later one waits until the earlier ends.
+func (qs *workerJobQueues) add(home string, job *plugin_pb.JobSpec) {
+	if key := job.DedupeKey; key != "" {
+		qs.mu.Lock()
+		waiting, taken := qs.behind[key]
+		if taken {
+			waiting = append(waiting, &queuedJob{job: job, home: home})
+		}
+		qs.behind[key] = waiting
+		qs.mu.Unlock()
+		if taken {
+			return
+		}
+	}
+	qs.push(home, job)
+}
+
+// finish is called when a job ended. It queues the next job with the same dedupe key.
+func (qs *workerJobQueues) finish(item *queuedJob) {
+	key := item.job.DedupeKey
+	qs.mu.Lock()
+	defer qs.mu.Unlock()
+	if waiting := qs.behind[key]; len(waiting) > 0 {
+		qs.behind[key] = waiting[1:]
+		qs.pushLocked(waiting[0], true)
+		return
+	}
+	delete(qs.behind, key)
 }
 
 func (qs *workerJobQueues) pushFront(item *queuedJob) {
@@ -118,6 +154,10 @@ func (qs *workerJobQueues) drain() []*queuedJob {
 	}
 	out = append(out, qs.leftover...)
 	qs.leftover = nil
+	for key, waiting := range qs.behind {
+		out = append(out, waiting...)
+		qs.behind[key] = nil
+	}
 	qs.remaining = 0
 	return out
 }
@@ -148,13 +188,13 @@ func (r *Plugin) assignJobsToWorkerQueues(
 			continue
 		}
 		if err != nil || len(executors) == 0 {
-			qs.push("", job)
+			qs.add("", job)
 			continue
 		}
 		pref, _ := partitionByPreferredHost(executors, JobReplicaHosts(job))
 		if len(pref) == 0 {
 			// Never registered for that hostname: homeless, not an orphan.
-			qs.push("", job)
+			qs.add("", job)
 			continue
 		}
 		for _, e := range pref {
@@ -166,7 +206,7 @@ func (r *Plugin) assignJobsToWorkerQueues(
 			return r.executorWorkerLoad(e) + queued[e.WorkerID]
 		})
 		home := pref[0].WorkerID
-		qs.push(home, job)
+		qs.add(home, job)
 		queued[home]++
 		r.bindQueuedJobWorker(job, home)
 	}

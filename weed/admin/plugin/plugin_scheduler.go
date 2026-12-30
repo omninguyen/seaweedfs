@@ -1001,6 +1001,7 @@ func (r *Plugin) dispatchScheduledProposals(
 					if lockErr != nil {
 						release()
 						r.setDispatching(item.job.JobId, nil)
+						queues.finish(item)
 						statsMu.Lock()
 						errorCount++
 						statsMu.Unlock()
@@ -1035,6 +1036,7 @@ func (r *Plugin) dispatchScheduledProposals(
 					continue
 				}
 				r.setDispatching(item.job.JobId, nil)
+				queues.finish(item)
 				if err != nil {
 					if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 						r.cancelQueuedJob(item.job, err)
