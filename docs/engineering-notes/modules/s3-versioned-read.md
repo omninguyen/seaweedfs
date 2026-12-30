@@ -91,8 +91,8 @@ Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, v�
 - **Quy tắc:** trong vòng thử lại, gán kết quả vào biến riêng rồi mới thay biến cũ. Lần đọc lại thất bại thì trả lỗi, không thấy thì dùng nhánh "không có".
 - **Lý do:** `.versions` chưa có metadata thì `doGetLatestObjectVersion` đọc lại tối đa 3 lần. Lần đọc lại hỏng làm biến thành `nil`, rồi dòng sau dùng tiếp nên panic. HTTP chỉ mất kết nối, còn lifecycle đi qua gRPC nên cả gateway dừng.
 - **Khi nào gặp:** filer lỗi đúng lúc đó, hoặc không cần lỗi nào: có người đọc khi version cuối vừa bị xoá. Trên server thật là 11 panic trong 250 lần xoá.
-- **Nguồn:** có từ `e00c6ca949` (#7231). Gemini Neon tìm ra khi review PR 93 ở fork, và `bc5a6b71fe` (#14937) sửa.
-- **Test canh giữ:** `TestVersionsDirectoryWithoutMetadataIsReadAgain`, có từ `bc5a6b71fe` (#14937).
+- **Nguồn:** có từ `e00c6ca949` (#7231). Gemini Neon tìm ra khi review PR 93 ở fork, và Markus Greger sửa ở `a5bd54eb18` (#14813).
+- **Test canh giữ:** `TestLifecycleDelete_VersionsDirRereadFails`, `TestGetLatestObjectVersion_VersionsDirRemovedFindsRegularObject`, có từ `a5bd54eb18` (#14813).
 - **Mức tin cậy:** đã chạy trên server thật. Riêng phần lifecycle làm dừng tiến trình: đã chạy test với gRPC server.
 
 ## Đường đọc có ghi
