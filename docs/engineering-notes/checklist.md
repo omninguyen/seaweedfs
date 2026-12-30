@@ -52,6 +52,7 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - Mất câu trả lời thì có dọn nhầm thứ đã ghi thành công không?
 - Cùng một việc tới hai lần **cùng lúc** thì sao: client hết kiên nhẫn gửi lại, người bấm hai lần, lượt bấm tay gặp lượt theo lịch? Đi qua từng bước và hỏi lần thứ hai thấy gì ở đó ([PAT-19](patterns.md)).
 - Hỏng giữa chừng rồi làm lại: lần làm lại có xoá thứ người khác vừa ghi không? ([PAT-17](patterns.md))
+- Mất câu trả lời của một lần ghi: có gửi lại ngay không, và có xoá thứ vừa upload không? ([PAT-21](patterns.md))
 - Bước dọn và bước lùi lại chỉ được xoá thứ do chính lần chạy đó tạo ra ([PAT-04](patterns.md)).
 - Đường **đọc** có ghi gì không? Tự sửa trong lúc đọc phải có điều kiện, và phải chắc chắn dữ liệu sai thật chứ không phải chưa tới ([VER-09, VER-10](modules/s3-versioned-read.md)).
 
@@ -78,6 +79,7 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - **Cấu hình mặc định:** người không đổi gì có thấy hành vi khác không? Cài đặt mới phải mặc định giữ hành vi cũ.
 - **Chi phí:** số lần gọi filer, RAM, thời gian giữ khoá trên bucket lớn.
 - **Đĩa đầy, một máy tắt:** hàng đợi đầy thì ai phải chờ? Có chặn luôn việc xoá để lấy lại chỗ không? ([PAT-20](patterns.md))
+- **Một máy treo mà không tắt:** không có lỗi nào để chuyển sang máy khác. Ai phát hiện, và chờ bao lâu? ([PAT-22](patterns.md))
 - Mọi thay đổi vận hành phải được ghi trong mô tả PR.
 
 ## 7. Test

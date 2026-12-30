@@ -143,3 +143,22 @@ Nguồn: Yip Leo, `5f845d31a8` (#14803), `CompleteMultipartUpload` gửi hai l�
 Khi đặt giới hạn, hỏi: thứ thật sự tốn là gì (RAM, số request), và lúc đầy thì việc nào vẫn phải chạy được.
 
 Nguồn: Yip Leo, `9c96bd9d24` (#14809). Test: `TestStalledFlushKeepsTakingSmallWindows`. Mức tin cậy: đã chạy test.
+
+### PAT-21: Mất câu trả lời thì xem cái gì đang được lưu, đừng ghi lại ngay
+
+Gửi lần ghi tới filer A, không có câu trả lời, rồi gửi lại tới filer B là không an toàn. A có thể đã lưu xong, và client đã ghi đè bằng bản mới hơn trong lúc đó. Lần gửi lại khi ấy đưa bản cũ trở về và xoá chunk của cả hai.
+
+- Có thể xác định được thứ đang lưu có phải của mình không: đọc rồi quyết định, như `PutObject`.
+- Không xác định được: trả lỗi để client thử lại, như `CompleteMultipartUpload` và `CopyObject`.
+- Không xoá chunk đã upload, trừ khi filer từ chối rõ ràng hoặc request chưa từng được gửi. Entry đã lưu có thể đang trỏ tới chính các chunk đó.
+
+Nguồn: Yip Leo, `e75fc31bf5` (#14827); Chris Lu, `2a1e6d5930` (#14961), áp cùng ý cho rename. Test: `TestPutToFilerLostAnswerOffTheRing`, `TestWriteMultipartObjectLostAnswerOffTheRing`. Mức tin cậy: đã chạy test. Phần rename: đã đọc code.
+
+### PAT-22: Treo không phải là lỗi, nên failover theo lỗi không chạy
+
+Filer treo vẫn giữ kết nối và không từ chối gì. Vòng chuyển filer chỉ dựa vào lỗi thì đứng chờ keepalive của gRPC, tới 80 giây. Gateway giờ ping filer khi một lời gọi chờ quá 1 giây, và bỏ lời gọi khi ping cũng không có câu trả lời.
+
+- Hỏi bằng ping, không đặt hạn chờ cho lời gọi: một listing lớn trên filer khoẻ có thể lâu một cách chính đáng.
+- Chỉ bỏ dở những lời gọi không thay đổi gì. Lần ghi phải được chờ tới cùng, vì lý do ở PAT-21.
+
+Nguồn: Yip Leo, `e9a16cbc6c` (#14835), `weed/s3api/s3api_filer_silence.go`. Test: `TestSilentFilerIsLeftForTheNext`, `TestSilentFilerKeepsAChange`. Mức tin cậy: đã chạy test.

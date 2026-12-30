@@ -2,7 +2,7 @@
 
 Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, và những gì đường đọc được phép ghi lại. Code chính: `weed/s3api/s3api_object_versioning.go`, `s3api_object_handlers.go`, `s3api_object_versioned_finalize.go`.
 
-- Code và test đã đối chiếu ở commit `2918769d7d`. Đọc lại ở `85724ac40f`: sửa VER-05, VER-06, VER-07, VER-12 và VER-17, thêm VER-19 và VER-20. Các mục còn lại không đổi, kể cả các lỗi còn hở. Mọi test được dẫn trên master đã chạy lại và pass ở commit này.
+- Code và test đã đối chiếu ở commit `2918769d7d`. Đọc lại ở `85724ac40f`: sửa VER-05, VER-06, VER-07, VER-12 và VER-17, thêm VER-19 và VER-20. Đọc lại ở `8abc24894`: sửa VER-06, thêm VER-21 và VER-22, và các lỗi còn hở (VER-13, VER-14, VER-15, VER-18) vẫn còn. Các mục còn lại không đổi, kể cả các lỗi còn hở. Mọi test được dẫn trên master đã chạy lại và pass ở commit này.
 - Đã đọc 26 commit và 18 mô tả PR (9 cái chỉ đọc phần đầu). Trao đổi review chỉ đọc được **đoạn trích** qua tìm kiếm của GitHub, chưa đọc trọn.
 - Phần còn lại của S3 gateway chưa có ghi chú.
 - Nghĩa của "Mức tin cậy": xem [README](../README.md#mức-tin-cậy).
@@ -64,7 +64,7 @@ Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, v�
 - **Quy tắc:** chỉ `isObjectEntryMiss` mới thành 404. Lỗi tạm thời thành 503, lỗi khác thành 500. Trên đường xoá, chỉ `ErrNotFound` mới được coi là đã xoá xong.
 - **Lý do:** client tưởng object đã mất. Lifecycle bỏ qua object mãi mãi. Lệnh xoá báo xong mà chưa xoá.
 - **Nguồn:** `c27d7fe5a4` (#12083), `10ea662522` (#12482), `249f04e63a` (#12592), `4cb096e32f` (#13289), `26ae1fb5de` (#14772). Cùng một lỗi phải sửa nhiều lần: xem [REG-17](../fix-regressions.md).
-- **Đã sửa ở `bc5a6b71fe` (#14937, PR 93 ở fork):** trước đó `versionMissCode` (đọc tag, ACL, và attributes theo `versionId`) trả 404 cho mọi lần đọc thất bại, và `recoverLatestVersionWithoutPointer` coi bản null đọc lỗi là không có, rồi đưa version cũ lên và **lưu lại**.
+- **Đã sửa ở `bc5a6b71fe` (#14937, PR 93 ở fork):** trước đó `versionMissCode` (đọc tag, ACL, và attributes theo `versionId`) trả 404 cho mọi lần đọc thất bại, và `recoverLatestVersionWithoutPointer` coi bản null đọc lỗi là không có, rồi đưa version cũ lên và **lưu lại**. `fdd4a205b2` (#14933) sửa cùng chỗ thứ hai từ phía lifecycle.
 - **Test canh giữ:** `TestVersionedReadLookupFailureIsNotNoSuchKey`, `TestGetObjectEntryPreservesTransientErrors`, `TestDeleteSpecificObjectVersionLookupErrors`.
 - **Mức tin cậy:** đã chạy test.
 
@@ -149,6 +149,26 @@ Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, v�
 - **Test canh giữ:** `TestMetadataUpdatesOfAVersionKeepEachOther`.
 - **Mức tin cậy:** đã chạy test.
 
+### VER-21: Chỉ sửa theo lời của filer chủ
+
+- **Quy tắc:** trước khi đặt lại con trỏ hoặc gỡ thư mục `.versions` trống, hỏi chính filer chủ của key, không chuyển sang filer khác. Filer chủ không trả lời thì vẫn trả version tìm được, và để con trỏ cho lần đọc sau. Filer chủ nêu version khác thì trả version đó.
+- **Lý do:** đọc được chuyển sang filer khác khi filer chủ vắng, nhưng lần sửa lại được ghi ở filer chủ. Filer kia chậm hơn và thiếu bản null hay version mới thì con trỏ vừa ghi che mất object đang sống. Gỡ thư mục ở filer chậm còn tệ hơn: lần xoá được nhân sang filer chủ và xoá luôn các version file ở đó.
+- **Áp dụng cả cho lifecycle:** kiểm tra "delete marker còn lại một mình" cũng chỉ hỏi filer chủ, nếu không thì xoá marker làm version bên dưới hiện lại.
+- **Sửa xong phải đọc lại:** hàm sửa trả thành công cả khi nó cố ý để yên con trỏ, nên reconciler phải đọc lại rồi mới bỏ key khỏi hàng đợi.
+- **Nguồn:** Chris Lu, `3643c1f2af` (#14976). Yip Leo, `fdd4a205b2` (#14933), phần lifecycle.
+- **Test canh giữ:** `TestLatestPointerRepairGoesByTheOwner`, `TestEmptyVersionsDirRemovalGoesByTheOwner`, `TestReconcilerKeepsAPointerItCouldNotRepair`, `TestLifecycleDelete_ExpiredDeleteMarkerCountsTheOwnersVersions`.
+- **Mức tin cậy:** đã chạy test.
+
+### VER-22: Xoá bản null thì phải đặt lại con trỏ, bằng một request riêng
+
+- **Quy tắc:** xoá bản null xong thì gửi một request thứ hai đặt version mới nhất làm hiện hành. Request này chỉ ghi khi con trỏ còn trống, và cả key lẫn thư mục `.versions` còn đúng như đã đọc.
+- **Lý do:** ghi vào bucket suspended đã xoá con trỏ, nên sau `DELETE ?versionId=null` không version nào được đánh dấu hiện hành cho tới khi có người đọc key.
+- **Vì sao không gộp vào transaction của lần xoá:** bản đầu đã gộp. Khi bước đặt con trỏ hỏng, lần xoá không điều kiện bị gửi lại và có thể xoá object vừa được ghi, và lần xoá cũng mất bước kiểm lại Object Lock ở store. Đây là phía ngược lại của [PAT-17](../patterns.md): chỉ gộp khi mọi bước cùng phải thành công.
+- **Bên filer:** transaction phải khoá cả entry con trỏ từ lúc xét điều kiện tới lúc ghi. Thiếu khoá đó thì một delete marker ghi xen vào bị đè và object đã xoá sống lại.
+- **Nguồn:** Yip Leo, `c0d20d948f` (#14843).
+- **Test canh giữ:** `TestDeletingTheNullVersionMakesTheNextOneLatest`, `TestNullVersionDeleteAndRepointAreSeparate`, `TestHealVersionsPointerRepairsAnEmptyPointer`, `TestGuardedRecomputeLatestHoldsThePointer`.
+- **Mức tin cậy:** đã chạy test.
+
 ## Còn hở trên master
 
 VER-13, VER-14 và VER-18 là phát hiện riêng, chưa có PR và chưa có ai xác nhận. VER-15 đã có PR ở fork, chưa merge.
@@ -174,7 +194,7 @@ VER-13, VER-14 và VER-18 là phát hiện riêng, chưa có PR và chưa có ai
 
 - **Quy tắc:** nguồn của copy phải là đúng bản mà GET trả về.
 - **Lý do:** `resolveSuspendedCopySourceEntry` lấy object ở đường dẫn thường trước, không xem con trỏ. Bucket có object từ trước versioning, bật versioning, ghi đè, rồi suspended: GET trả bản mới, CopyObject chép bản cũ và báo thành công.
-- **Nguồn:** chạy trên server thật với code `2918769d7d` và nhánh PR 93, cả hai cùng kết quả. Đọc lại ở `35ccd279af`: `1ba941f1f5` (#14773) chỉ đổi bước ghi ở đích, phần chọn nguồn giữ nguyên từng chữ. Ở `85724ac40f` cũng không đổi. Chưa có PR.
+- **Nguồn:** chạy trên server thật với code `2918769d7d` và nhánh PR 93, cả hai cùng kết quả. Đọc lại ở `35ccd279af`: `1ba941f1f5` (#14773) chỉ đổi bước ghi ở đích, phần chọn nguồn giữ nguyên từng chữ. Ở `85724ac40f` và `8abc24894` cũng không đổi. Chưa có PR.
 - **Test canh giữ:** chưa có.
 - **Mức tin cậy:** đã chạy trên server thật.
 

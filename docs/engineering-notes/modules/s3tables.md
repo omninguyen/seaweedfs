@@ -2,7 +2,7 @@
 
 Phạm vi: `weed/s3api/s3tables`, gồm cả row ingestion (`rowchannel`, `rowingest`). Đây là nơi giữ record của bucket, namespace, bảng và view, và là lớp quyết định quyền. Iceberg REST, Lance, S3 Vectors và worker đều đi qua đây.
 
-- Code đã đối chiếu ở commit `f77631dce9`. Tám commit sau đó của ba module Iceberg đã đọc tới `35ccd279af`, và test của ba module chạy lại ở commit này.
+- Code đã đối chiếu ở commit `f77631dce9`. Tám commit sau đó của ba module Iceberg đã đọc tới `35ccd279af`, và test của ba module chạy lại ở commit này. Đọc lại ở `8abc24894`: thêm S3T-31.
 - Nghĩa của "Mức tin cậy": xem [README](../README.md#mức-tin-cậy).
 
 ## Mô hình dữ liệu
@@ -189,6 +189,16 @@ Phạm vi: `weed/s3api/s3tables`, gồm cả row ingestion (`rowchannel`, `rowin
 - **Lý do:** anonymous từng được cho qua hết trên catalog dù cấu hình chỉ cho đọc.
 - **Nguồn:** Chris Lu, `d15396fc4d` (#12056).
 - **Test canh giữ:** `TestDefaultAllowForOnlyAppliesWithoutResolvedIdentity`.
+- **Mức tin cậy:** đã chạy test.
+
+### S3T-31: Allow nêu ARN thì phải khớp nguyên văn ARN của người gọi
+
+- **Quy tắc:** policy nêu người dùng bằng ARN chỉ cấp quyền khi ARN đó giống từng chữ với ARN mà server biết về người gọi (`PrincipalArn`). Thao tác mới phải truyền `PrincipalArn` vào bước xét quyền.
+- **Lý do:** tài liệu hướng dẫn viết Principal bằng ARN, nhưng trước đây chỉ tên trần mới khớp Allow, nên policy viết đúng tài liệu không cấp gì. Khớp theo đoạn cuối của ARN thì người trùng tên ở account khác được cấp quyền.
+- **Deny khớp rộng hơn Allow:** Deny vẫn so cả đoạn cuối của ARN, theo hướng an toàn của [S3T-16](#s3t-16-policy-không-hiểu-được-thì-nghiêng-về-phía-an-toàn).
+- **Chỗ tương tự:** S3 Vectors lấy ngữ cảnh quyền từ S3 Tables manager, và bản sửa đầu đã sót chỗ này.
+- **Nguồn:** Yip Leo, `ee54992c5c` (#14866).
+- **Test canh giữ:** `TestPrincipalNamingTheCallersArnGrants`, `TestBucketPolicyNamingTheUserArnGrants`, `TestVectorBucketPolicyNamingTheUserArnGrants`.
 - **Mức tin cậy:** đã chạy test.
 
 ## HTTP và log

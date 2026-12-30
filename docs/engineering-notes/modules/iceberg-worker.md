@@ -2,7 +2,7 @@
 
 Phạm vi: `weed/worker/tasks/iceberg`. Đây là code ghi lại và **xoá** file dữ liệu của người dùng, nên lỗi ở đây thường là mất dữ liệu, không chỉ là job hỏng.
 
-- Code đã đối chiếu ở commit `f77631dce9`. Tám commit sau đó của ba module Iceberg đã đọc tới `35ccd279af`, và test của ba module chạy lại ở commit này.
+- Code đã đối chiếu ở commit `f77631dce9`. Tám commit sau đó của ba module Iceberg đã đọc tới `35ccd279af`, và test của ba module chạy lại ở commit này. Đọc lại ở `8abc24894`: thêm ICE-35, sửa ICE-14 và ICE-29.
 - Vai trò từng file: xem knowledge graph, nhánh `claude/brave-carson-13bjg1`, thư mục `docs/code-graph/s3api/`.
 - Nghĩa của "Mức tin cậy": xem [README](../README.md#mức-tin-cậy).
 
@@ -139,7 +139,7 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 
 - **Quy tắc:** chỉ áp cho file dữ liệu có sequence number **nhỏ hơn hẳn**, cùng partition với file delete, trừ khi spec của file delete không phân vùng. Không xác định được phạm vi thì dừng, không đoán.
 - **Lý do:** writer kiểu upsert ghi dòng mới và lệnh xoá khoá cũ trong cùng một commit. Áp sai thứ tự thì xoá cả bản mới của mọi dòng được cập nhật.
-- **Lưu ý:** bảng nhiều spec đã xoá cột chia partition thì chưa an toàn cho tới khi #14983 được merge ([REG-26](../fix-regressions.md)).
+- **Lưu ý:** bảng nhiều spec đã xoá cột chia partition chỉ an toàn từ `dcce38b4b5` (#14983), xem [ICE-35](#ice-35-giá-trị-partition-của-spec-cũ-phải-đọc-bằng-schema-còn-cột-đó).
 - **Nguồn:** Javier de la Torre, `55f2234026` (#12187).
 - **Test canh giữ:** `TestCompactionAppliesEqualityDeletesOnlyToOlderDataFiles`, `TestEqualityDeletesApplyOnlyWithinTheirPartition`, `TestEqualityDeletesWithoutSequenceNumbersAreRefused`.
 - **Mức tin cậy:** đã chạy test.
@@ -183,6 +183,16 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 - **Nguồn:** Chris Lu, `ab4846115f` (#13648). Trong PR này anh thử giới hạn ngân sách chung cho cả lượt chạy rồi tự revert, vì ngân sách có thể bị các file đầu tiên dùng hết và lượt sau lặp lại y hệt.
 - **Test canh giữ:** `TestCompactSkipsVectorLargerThanItsFile`, `TestCompactAppliesLargeVectorWithoutExpandingIt`.
 - **Mức tin cậy:** đã chạy test. Riêng lý do revert: chỉ là lời tác giả.
+
+### ICE-35: Giá trị partition của spec cũ phải đọc bằng schema còn cột đó
+
+- **Quy tắc:** đọc và ghi manifest bằng `manifestSchema`, tức schema hiện tại cộng các cột đã xoá mà spec cũ dùng để chia partition. Không schema nào còn cột đó thì không ghi lại manifest, và không gộp file của bảng.
+- **Lý do:** đọc bằng schema hiện tại thì mọi partition của spec cũ đều thành null và giống nhau. Equality delete của một partition khi đó áp cho mọi partition khác và xoá mất dòng còn sống. Manifest ghi lại với null thì file delete không còn khớp, nên dòng đã xoá xuất hiện lại.
+- **Bảng đã bị hỏng từ trước:** null do lần chạy cũ ghi ra không phân biệt được với null thật. Nhóm file có partition như vậy không được gộp khi spec của nó còn equality delete.
+- **Ngoại lệ:** trường partition kiểu `void` của bảng v1 vốn luôn là null, không phải giá trị bị mất.
+- **Nguồn:** Javier de la Torre, `dcce38b4b5` (#14983). Vì sao lỗi dễ xảy ra hơn từ #14320: xem [REG-26](../fix-regressions.md).
+- **Test canh giữ:** `TestMaintenanceAfterThePartitionColumnWasDroppedKeepsTheLiveRows`, `TestCompactionLeavesPartitionsThatWereLostAlone`, `TestAVoidPartitionFieldIsNotALostPartition`.
+- **Mức tin cậy:** đã chạy test.
 
 ## Đọc file
 
@@ -264,10 +274,11 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 
 ### ICE-29: Đổi luật detection thì phải làm hết hạn câu trả lời đã cache
 
-- **Quy tắc:** cài đặt hoặc luật mới ảnh hưởng tới kế hoạch phải nằm trong `compactionPlanningConfigHash`.
-- **Lý do:** `planningIndex` nằm trong record và sống qua cả lần nâng cấp. Bảng từng bị trả lời "không cần" sẽ không bao giờ được xét lại nếu hash không đổi.
-- **Nguồn:** `4294030c56` (#14320).
-- **Test canh giữ:** `TestDetectionIgnoresMixedSpecAnswerFromOlderVersion`, `TestCompactionPlanningConfigHashCoversApplyDeletes`.
+- **Quy tắc:** cài đặt hoặc luật mới ảnh hưởng tới kế hoạch phải nằm trong `compactionPlanningConfigHash`. Khi cùng một bảng và cùng cài đặt mà câu trả lời đổi vì code mới, tăng `planningIndexVersion`.
+- **Lý do:** `planningIndex` nằm trong record và sống qua cả lần nâng cấp. Bảng từng bị trả lời "không cần" sẽ không bao giờ được xét lại nếu hash không đổi. Chiều ngược lại cũng hỏng: câu trả lời cũ nói "cần gộp" cho một bảng nay bị bỏ qua, nên job được đề xuất lại mãi.
+- **Chỉ lưu câu trả lời lên đúng record đã đọc:** `persistPlanningIndex` so `VersionToken`. Một commit chỉ đổi schema giữ nguyên snapshot, nên so snapshot là chưa đủ.
+- **Nguồn:** `4294030c56` (#14320), và Javier de la Torre, `dcce38b4b5` (#14983).
+- **Test canh giữ:** `TestDetectionIgnoresMixedSpecAnswerFromOlderVersion`, `TestCompactionPlanningConfigHashCoversApplyDeletes`, `TestDetectionIgnoresEligibleAnswerFromOlderVersion`, `TestPlanningIndexOfAnOlderRecordIsNotStored`.
 - **Mức tin cậy:** đã chạy test.
 
 ### ICE-30: Cấu hình đọc một lần cho cả job

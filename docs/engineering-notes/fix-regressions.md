@@ -162,14 +162,14 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 
 ### REG-26: Cho tự động gộp file của bảng nhiều spec làm một lỗi có sẵn dễ xảy ra hơn
 
-`4294030c56` (#14320, PR 54 ở fork), và #14983 của Javier de la Torre trên upstream. Ngày 30/12/2026, #14983 chưa merge. Spec là cách chia partition của bảng.
+`4294030c56` (#14320, PR 54 ở fork), và `dcce38b4b5` (#14983) của Javier de la Torre, bản sửa đã vào master ngày 30/12/2026. Quy tắc rút ra nằm ở [ICE-35](modules/iceberg-worker.md). Spec là cách chia partition của bảng.
 
 - **Chuyện gì:** detection từng bỏ qua mọi bảng có file dữ liệu của nhiều spec. #14320 bỏ giới hạn đó, vì job vốn gộp riêng từng spec. Tuy nhiên, `compact` và `rewrite_manifests` đọc giá trị partition cũ bằng schema hiện tại. Khi cột dùng để chia partition đã bị xoá, mọi partition của spec cũ đều thành null và giống nhau.
 - **Hậu quả:** nếu bảng có equality delete, `compact` làm mất dòng còn sống, và `rewrite_manifests` làm dòng đã xoá xuất hiện lại.
 - **Lỗi có trước #14320:** test của #14983 cũng fail trên commit ngay trước đó (`b706bf5f67`). Khi ấy, các bảng này chỉ được gộp khi một thao tác khác tới hạn, vì mỗi job chạy mọi thao tác đã cấu hình. Từ #14320, detection tự đề xuất gộp.
 - **Vì sao bị sót:** test của #14320 có bảng nhiều spec, nhưng không có bảng vừa nhiều spec vừa mất cột.
 - **Bài học:** trước khi bỏ một điều kiện bỏ qua, hãy tìm hiểu điều kiện đó đang che những gì. Thử các bước phía sau trên bảng có đủ lịch sử thay đổi, và so từng dòng dữ liệu trước và sau.
-- **Test canh giữ (trên nhánh của #14983):** `TestMaintenanceAfterThePartitionColumnWasDroppedKeepsTheLiveRows`, `TestCompactionIsNotPlannedForPartitionsThatWereLost`.
+- **Test canh giữ:** `TestMaintenanceAfterThePartitionColumnWasDroppedKeepsTheLiveRows`, `TestCompactionIsNotPlannedForPartitionsThatWereLost`.
 
 ## Tối ưu cho một kiểu tải làm chậm kiểu khác
 

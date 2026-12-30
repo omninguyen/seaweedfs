@@ -25,10 +25,10 @@ Knowledge graph trả lời "file này làm gì". Ghi chú này trả lời "s�
 
 | File | Phạm vi | Số mục |
 | --- | --- | --- |
-| [modules/iceberg-worker.md](modules/iceberg-worker.md) | `weed/worker/tasks/iceberg` | 34 |
+| [modules/iceberg-worker.md](modules/iceberg-worker.md) | `weed/worker/tasks/iceberg` | 35 |
 | [modules/iceberg-catalog.md](modules/iceberg-catalog.md) | `weed/s3api/iceberg` | 24 |
-| [modules/s3tables.md](modules/s3tables.md) | `weed/s3api/s3tables`, gồm row ingestion | 30 |
-| [modules/s3-versioned-read.md](modules/s3-versioned-read.md) | đọc object trong bucket có versioning, một phần của `weed/s3api` | 20 |
+| [modules/s3tables.md](modules/s3tables.md) | `weed/s3api/s3tables`, gồm row ingestion | 31 |
+| [modules/s3-versioned-read.md](modules/s3-versioned-read.md) | đọc object trong bucket có versioning, một phần của `weed/s3api` | 22 |
 
 ## Đã đọc tới đâu
 
@@ -43,6 +43,7 @@ Knowledge graph trả lời "file này làm gì". Ghi chú này trả lời "s�
 - Lần cập nhật graph tới `2918769d7d`: ba thư mục trên không có commit mới. Bốn mục CAT-21, PAT-16, REG-15 và REG-16 được đối chiếu ở commit này.
 - Lần cập nhật graph tới `35ccd279af`: ba thư mục trên có thêm 8 commit, đọc đủ cả 8. Thêm ICE-34, CAT-22, CAT-23, S3T-29, S3T-30, REG-19, REG-20 và sửa CAT-04, CAT-15, VER-18. Mọi test được dẫn vẫn còn ở commit này.
 - Lần cập nhật graph tới `85724ac40f`: ba thư mục trên không có commit mới. Thêm VER-19, VER-20, PAT-17 đến PAT-20 và REG-21 đến REG-24, sửa VER-05, VER-06, VER-07, VER-12, VER-17 và REG-17, và bổ sung checklist theo những gì PR 85 ở fork đã sót. Đã chạy lại 201 trên 206 test được dẫn ở commit này, tất cả pass. Năm test còn lại là test tích hợp trong `test/s3tables`, chỉ kiểm là vẫn còn.
+- Lần cập nhật graph tới `8abc24894`: ba thư mục trên có thêm ba commit, đọc đủ cả ba: `dcce38b4b5` (#14983), `ee54992c5c` (#14866), và `a44500f81` (#14946) chỉ sửa test. Thêm ICE-35, S3T-31, VER-21, VER-22, PAT-21, PAT-22, và sửa ICE-14, ICE-29, VER-06, VER-18, REG-26 cùng checklist. Đã chạy 223 test được dẫn ở commit này, tất cả pass. Năm test tích hợp trong `test/s3tables` chỉ kiểm là vẫn còn. 11 test còn lại chỉ có trên các nhánh PR ở fork.
 - Tài liệu thiết kế đã đọc: `weed/s3api/s3tables/docs/row-ingestion.md` và phần an toàn commit của `design-lance-catalog.md`.
 - **Chưa đọc trọn được:** trao đổi review trên PR của upstream. Phiên làm việc này chỉ có quyền tìm kiếm trên upstream, nên đọc được mô tả PR và **đoạn trích** bình luận khớp từ khoá. Nguồn chính vẫn là commit, code, chú thích trong code và tài liệu thiết kế. Cũng không có người thứ hai kiểm lại các mục này.
 
