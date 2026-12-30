@@ -26,7 +26,7 @@ Knowledge graph trả lời "file này làm gì". Ghi chú này trả lời "s�
 | File | Phạm vi | Số mục |
 | --- | --- | --- |
 | [modules/iceberg-worker.md](modules/iceberg-worker.md) | `weed/worker/tasks/iceberg` | 34 |
-| [modules/iceberg-catalog.md](modules/iceberg-catalog.md) | `weed/s3api/iceberg` | 23 |
+| [modules/iceberg-catalog.md](modules/iceberg-catalog.md) | `weed/s3api/iceberg` | 24 |
 | [modules/s3tables.md](modules/s3tables.md) | `weed/s3api/s3tables`, gồm row ingestion | 30 |
 | [modules/s3-versioned-read.md](modules/s3-versioned-read.md) | đọc object trong bucket có versioning, một phần của `weed/s3api` | 20 |
 

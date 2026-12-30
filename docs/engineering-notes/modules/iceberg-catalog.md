@@ -217,6 +217,15 @@ Phạm vi: `weed/s3api/iceberg`. Đây là lớp HTTP theo chuẩn Iceberg REST,
 - **Test canh giữ:** `TestCreateTableOnExistingTableIsConflict`, `TestCreateViewThatLosesTheRaceIsRefused`.
 - **Mức tin cậy:** đã chạy test.
 
+### CAT-24: DROP TABLE xoá dữ liệu dù client không yêu cầu PURGE, và đây là hành vi được chấp nhận
+
+- **Hành vi:** catalog không đọc tham số `purgeRequested` của chuẩn REST (mặc định `false`). Mọi lệnh drop đều xoá các file mà bảng đã ghi, và drop view xoá file metadata của view. Nếu vị trí của bảng chứa file cũ hơn bảng thì cả vị trí đó được giữ lại (#12953).
+- **Quyết định (30/12):** chủ fork không sửa hành vi này và đã đóng PR 65 ở fork. Mỗi engine gửi tham số này một cách khác nhau, nên việc triển khai và bảo trì tính tương thích khá khó khăn. Ví dụ theo mô tả của PR 65: Spark mặc định không gửi tham số này kể cả với `DROP TABLE … PURGE`, rồi tự xoá file. Một ghi chú trong wiki là đủ để người vận hành nắm được.
+- **Cách tránh bằng vận hành:** thêm câu `Deny` cho `s3tables:DeleteTable` vào policy của table bucket hoặc của bảng. Lệnh drop khi đó nhận 403 và file còn nguyên. Admin không bị câu `Deny` này chặn (`adminCaller`).
+- **Nguồn:** `handleDropTable` ở `ee4c327c7d`, PR 65 ở fork, và một test tạm đã xoá sau khi chạy: drop không có tham số và drop với `purgeRequested=false` đều trả 204 và mất file, còn drop khi có câu `Deny` trả 403 và giữ file.
+- **Test canh giữ:** `TestDropStagedTablePurgesFilesWrittenBeforeItsCommit`, `TestDropTableKeepsOlderFilesAtItsLocation`.
+- **Mức tin cậy:** đã chạy test.
+
 ## Tối ưu đã làm, và điều phải giữ
 
 | Tối ưu | Điều không được mất | Nguồn |
