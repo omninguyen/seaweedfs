@@ -61,6 +61,8 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 
 - "Thiếu" khác "bằng 0". "Không đọc được" khác "không có".
 - Dữ liệu ghi bởi bản SeaweedFS trước đó, DuckDB, Spark, Trino, PyIceberg.
+- Bảng có **lịch sử thay đổi**: đã đổi cách chia partition, đã xoá, thêm lại, đổi tên hoặc đổi kiểu cột, trong khi các file cũ vẫn theo schema cũ. Thử từng thay đổi và thử **kết hợp** chúng.
+- Bản sửa cho phép xử lý tự động một loại bảng trước đây bị bỏ qua thì chạy lại các bước phía sau (đọc, gộp, ghi manifest) trên loại bảng đó với đủ các thay đổi ở dòng trên. Việc bỏ qua có thể đang che một lỗi có sẵn ([REG-26](fix-regressions.md)).
 - Không quyết định được thì dừng và giữ nguyên dữ liệu, không đoán.
 - Hỏi nhiều máy thì viết ra từng trường hợp: có, không có, **không trả lời**. Máy không trả lời không được tính là "không có" ([REG-21](fix-regressions.md)).
 - Thời gian: UTC hay giờ máy? Ngày đổi giờ mùa dài 23 hoặc 25 giờ (`3a25d5feb0`, #14781). Thời hạn đếm từ lúc tạo hay từ lần ghi này (`70d11ffd74`, #14758)?

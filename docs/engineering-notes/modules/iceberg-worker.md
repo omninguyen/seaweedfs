@@ -139,6 +139,7 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 
 - **Quy tắc:** chỉ áp cho file dữ liệu có sequence number **nhỏ hơn hẳn**, cùng partition với file delete, trừ khi spec của file delete không phân vùng. Không xác định được phạm vi thì dừng, không đoán.
 - **Lý do:** writer kiểu upsert ghi dòng mới và lệnh xoá khoá cũ trong cùng một commit. Áp sai thứ tự thì xoá cả bản mới của mọi dòng được cập nhật.
+- **Lưu ý:** bảng nhiều spec đã xoá cột chia partition thì chưa an toàn cho tới khi #14983 được merge ([REG-26](../fix-regressions.md)).
 - **Nguồn:** Javier de la Torre, `55f2234026` (#12187).
 - **Test canh giữ:** `TestCompactionAppliesEqualityDeletesOnlyToOlderDataFiles`, `TestEqualityDeletesApplyOnlyWithinTheirPartition`, `TestEqualityDeletesWithoutSequenceNumbersAreRefused`.
 - **Mức tin cậy:** đã chạy test.

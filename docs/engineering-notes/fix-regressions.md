@@ -11,7 +11,7 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 | Vá một chỗ, sót chỗ làm cùng việc | REG-01 đến REG-05, REG-16 | 2. Chỗ tương tự |
 | Vá nơi lộ lỗi, chưa tới gốc | REG-06, REG-07, REG-13, REG-15 | 1. Gốc |
 | Siết kiểm tra làm hỏng cụm thật | REG-08 | 6. Production |
-| Đổi hành vi mà bên khác đang dựa vào | REG-09 đến REG-12, REG-22, REG-24 | 3. Bên phụ thuộc |
+| Đổi hành vi mà bên khác đang dựa vào | REG-09 đến REG-12, REG-22, REG-24, REG-26 | 3. Bên phụ thuộc, 5. Đầu vào biên |
 | Tối ưu cho một kiểu tải làm chậm kiểu khác | REG-23 | 6. Production |
 | Lùi cả bản sửa đúng cùng với bản sửa sai | REG-14 | 6. Production |
 | Thiếu trường hợp, bắt được trước khi merge | REG-19, REG-20, REG-21, REG-25 | 5. Đầu vào biên |
@@ -159,6 +159,17 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 - **Lần đầu:** `3c3f28781c` (#14804), Dependabot nâng `assertj` từ 3.12.2 lên 3.27.7 cho client HDFS.
 - **Sinh ra:** test hợp đồng của Hadoop được biên dịch sẵn với bản cũ, gọi một hàm không còn nữa và hỏng với `NoSuchMethodError`. Các PR chạy job này sau đó đều đỏ, như PR 88 và PR 93 ở fork. Vá ở `85724ac40f` (#14904), kèm quy tắc để Dependabot không nâng lại.
 - **Bài học:** thư viện mà code **biên dịch sẵn** của người khác đang gọi thì phiên bản do họ quyết định. PR đỏ vì lý do không liên quan thì kiểm job đó trên master trước khi tìm lỗi trong PR.
+
+### REG-26: Cho tự động gộp file của bảng nhiều spec làm một lỗi có sẵn dễ xảy ra hơn
+
+`4294030c56` (#14320, PR 54 ở fork), và #14983 của Javier de la Torre trên upstream. Ngày 30/12/2026, #14983 chưa merge. Spec là cách chia partition của bảng.
+
+- **Chuyện gì:** detection từng bỏ qua mọi bảng có file dữ liệu của nhiều spec. #14320 bỏ giới hạn đó, vì job vốn gộp riêng từng spec. Tuy nhiên, `compact` và `rewrite_manifests` đọc giá trị partition cũ bằng schema hiện tại. Khi cột dùng để chia partition đã bị xoá, mọi partition của spec cũ đều thành null và giống nhau.
+- **Hậu quả:** nếu bảng có equality delete, `compact` làm mất dòng còn sống, và `rewrite_manifests` làm dòng đã xoá xuất hiện lại.
+- **Lỗi có trước #14320:** test của #14983 cũng fail trên commit ngay trước đó (`b706bf5f67`). Khi ấy, các bảng này chỉ được gộp khi một thao tác khác tới hạn, vì mỗi job chạy mọi thao tác đã cấu hình. Từ #14320, detection tự đề xuất gộp.
+- **Vì sao bị sót:** test của #14320 có bảng nhiều spec, nhưng không có bảng vừa nhiều spec vừa mất cột.
+- **Bài học:** trước khi bỏ một điều kiện bỏ qua, hãy tìm hiểu điều kiện đó đang che những gì. Thử các bước phía sau trên bảng có đủ lịch sử thay đổi, và so từng dòng dữ liệu trước và sau.
+- **Test canh giữ (trên nhánh của #14983):** `TestMaintenanceAfterThePartitionColumnWasDroppedKeepsTheLiveRows`, `TestCompactionIsNotPlannedForPartitionsThatWereLost`.
 
 ## Tối ưu cho một kiểu tải làm chậm kiểu khác
 
