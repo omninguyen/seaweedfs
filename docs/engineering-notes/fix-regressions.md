@@ -11,7 +11,7 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 | Vá một chỗ, sót chỗ làm cùng việc | REG-01 đến REG-05, REG-16, REG-27 | 2. Chỗ tương tự |
 | Vá nơi lộ lỗi, chưa tới gốc | REG-06, REG-07, REG-13, REG-15 | 1. Gốc |
 | Siết kiểm tra làm hỏng cụm thật | REG-08 | 6. Production |
-| Đổi hành vi mà bên khác đang dựa vào | REG-09 đến REG-12, REG-22, REG-24, REG-26 | 3. Bên phụ thuộc, 5. Đầu vào biên |
+| Đổi hành vi mà bên khác đang dựa vào | REG-09 đến REG-12, REG-22, REG-24, REG-26, REG-28 | 3. Bên phụ thuộc, 5. Đầu vào biên |
 | Tối ưu cho một kiểu tải làm chậm kiểu khác | REG-23 | 6. Production |
 | Lùi cả bản sửa đúng cùng với bản sửa sai | REG-14 | 6. Production |
 | Thiếu trường hợp, bắt được trước khi merge | REG-19, REG-20, REG-21, REG-25 | 5. Đầu vào biên |
@@ -201,6 +201,15 @@ Nhóm thứ hai có mã hoá nhưng làm mất hoặc dùng sai thông tin đi k
 - **Vì sao bị sót:** test của #14320 có bảng nhiều spec, nhưng không có bảng vừa nhiều spec vừa mất cột.
 - **Bài học:** trước khi bỏ một điều kiện bỏ qua, hãy tìm hiểu điều kiện đó đang che những gì. Thử các bước phía sau trên bảng có đủ lịch sử thay đổi, và so từng dòng dữ liệu trước và sau.
 - **Test canh giữ:** `TestMaintenanceAfterThePartitionColumnWasDroppedKeepsTheLiveRows`, `TestCompactionIsNotPlannedForPartitionsThatWereLost`.
+
+### REG-28: Mở rộng điều kiện thử lại làm một lỗi có sẵn thành mất dữ liệu
+
+- **Chuyện gì:** `util.Retry` từng chỉ thử lại khi thông báo lỗi có chữ "transport". `19ce7c0b6f` (#10429) cho nó thử lại với mọi lỗi mạng tạm thời, có từ bản 4.41. `saveAsChunk` trên filer gọi `util.Retry` nhưng dùng lại reader đã đọc hết, nên lần thử lại lưu một manifest rỗng. File giữ nguyên dung lượng và đọc ra toàn số 0.
+- **Dễ gặp hơn từ 4.53:** `cdea7e79e0` (#12462) cho filer gộp mỗi 256 chunk nhỏ. Trước đó cần khoảng 10.000 chunk.
+- **Đã tái hiện:** một volume server còn báo sống nhưng filer không nối tới được thì 5 trên 16 và 10 trên 16 file hỏng, dù mọi lệnh ghi báo thành công. Volume server bị tắt hẳn, hoặc từ chối vì quá tải, thì không bị.
+- **Hệ quả phụ:** các chunk dữ liệu còn trên volume server nhưng không entry nào liệt kê, nên `volume.fsck` coi là rác. Không chạy nó ở chế độ xoá trên cụm nghi bị lỗi này.
+- **Bài học:** khi một hàm thử lại dùng chung bắt đầu thử lại nhiều loại lỗi hơn, soát mọi nơi gọi nó: công việc bên trong có chạy lần thứ hai được không? ([PAT-24](patterns.md))
+- **Bản sửa:** PR 105 ở fork, `c3068fa450`. Test trên nhánh đó: `TestManifestIsWholeAfterAFailedUpload`.
 
 ## Tối ưu cho một kiểu tải làm chậm kiểu khác
 

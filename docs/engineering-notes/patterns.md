@@ -174,3 +174,13 @@ Nguồn: Yip Leo, `e9a16cbc6c` (#14835), `weed/s3api/s3api_filer_silence.go`. Te
 - Chỗ nhận khoá mà không cần khoá thì xoá khoá trước: `filer_pb.ScrubCipherKeys` cho log, `ScrubEventCipherKeys` cho webhook.
 
 Nguồn: Chris Lu, #12487, `7332f2fe8a` (#14563), `9d8d5782ee` (#14565), #12085, #13014; whitebear009, `e0f848dd24` (#14660). Test: `TestCompactionFollowsTheFilersCipher`, `TestCompactionNeedsTheFilersConfiguration`, `TestFlushFollowsTheFilersCipher`, `TestFilerCipherIsReadAgainWhenTheFilerRejoins`, `TestReplicateChunksFollowsTheTargetsEncryption`, `TestChunkViewStringOmitsCipherKey`, `TestQueueSendsNoCipherKeys`. Mức tin cậy: đã chạy test.
+
+### PAT-24: Thử lại thì mỗi lần phải gửi lại đủ dữ liệu
+
+`io.Reader` chỉ đọc được một lần. Hàm nhận reader rồi thử lại nhiều lần thì lần thứ hai gửi 0 byte. Volume server nhận 0 byte vẫn trả lời thành công, và manifest 0 byte vẫn là manifest hợp lệ không có chunk nào, nên không bước nào báo lỗi.
+
+- Đọc hết vào bộ nhớ **trước** vòng thử lại, hoặc dùng `util.BytesReader`, hoặc tua lại bằng `Seek` và dừng nếu không tua được. Mount tua lại (`weed/mount/dirty_pages_chunked.go`, #12465). Ghi chunk trên filer dùng `BytesReader` (`dataToChunkWithSSE`).
+- Mở nguồn bên trong vòng thử lại cũng được, như `syncFileToRemote` trong `weed/shell/command_remote_copy_local.go`.
+- Test phải cho lần đầu thất bại, rồi so **thứ được lưu**, không chỉ so mã trả về.
+
+Nguồn: PR 105 ở fork, commit `c3068fa450`, sửa `saveAsChunk`. Test trên nhánh đó: `TestManifestIsWholeAfterAFailedUpload`. Mức tin cậy: đã chạy test.

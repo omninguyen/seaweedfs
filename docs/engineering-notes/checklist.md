@@ -52,6 +52,7 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - Mất câu trả lời thì có dọn nhầm thứ đã ghi thành công không?
 - Cùng một việc tới hai lần **cùng lúc** thì sao: client hết kiên nhẫn gửi lại, người bấm hai lần, lượt bấm tay gặp lượt theo lịch? Đi qua từng bước và hỏi lần thứ hai thấy gì ở đó ([PAT-19](patterns.md)).
 - Hỏng giữa chừng rồi làm lại: lần làm lại có xoá thứ người khác vừa ghi không? ([PAT-17](patterns.md))
+- Lần thử lại có gửi lại **đủ dữ liệu** không? Reader đã bị lần đầu đọc hết thì lần sau gửi 0 byte và vẫn báo thành công ([PAT-24](patterns.md)).
 - Mất câu trả lời của một lần ghi: có gửi lại ngay không, và có xoá thứ vừa upload không? ([PAT-21](patterns.md))
 - Bước dọn và bước lùi lại chỉ được xoá thứ do chính lần chạy đó tạo ra ([PAT-04](patterns.md)).
 - Đường **đọc** có ghi gì không? Tự sửa trong lúc đọc phải có điều kiện, và phải chắc chắn dữ liệu sai thật chứ không phải chưa tới ([VER-09, VER-10](modules/s3-versioned-read.md)).
