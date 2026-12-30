@@ -95,6 +95,7 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - Test dựa vào nội dung lỗi mạng thì có đúng trên Windows không? Windows ghi "actively refused it" thay cho "connection refused", nên `util.IsTransientError` không nhận ra khi lỗi chỉ còn dạng chữ (review PR 105 ở fork).
 - Filer giả phải trả đúng lỗi như filer thật ([ICE-10](modules/iceberg-worker.md)).
 - Test đồng thời phải **tự chứng minh hai việc đã chồng lên nhau**, và cả hai có kết quả rõ. Không thì nó pass vì chẳng có gì xảy ra. Dữ liệu phải đủ lớn để việc này còn chạy khi việc kia tới ([REG-21](fix-regressions.md)).
+- Bản sửa làm một hàm trả về **trước khi việc bên trong xong** thì tìm mọi test cũ gọi hàm đó. Test kiểm tra "không có gì xảy ra" sẽ luôn pass vì nó đo quá sớm; phải chờ việc đó xong rồi mới đo. Nguồn: PR 86 ở fork, `TestRunLaneSchedulerIterationLockBehavior` pass 100/100 lần dù đã cố tình cài lỗi lấy khoá, và fail 100/100 lần sau khi thêm bước chờ.
 - Bản sửa có nhiều phần thì chạy với **từng phần một**. Phần nào bỏ ra mà test vẫn pass thì phần đó chưa có test canh.
 - Lỗi mất dữ liệu thì chạy lại trên cụm thật, nhiều lần, và ghi số lần chạy.
 
