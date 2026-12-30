@@ -8,7 +8,7 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 
 | Kiểu sót | Mục | Câu trong checklist |
 | --- | --- | --- |
-| Vá một chỗ, sót chỗ làm cùng việc | REG-01 đến REG-05, REG-16 | 2. Chỗ tương tự |
+| Vá một chỗ, sót chỗ làm cùng việc | REG-01 đến REG-05, REG-16, REG-27 | 2. Chỗ tương tự |
 | Vá nơi lộ lỗi, chưa tới gốc | REG-06, REG-07, REG-13, REG-15 | 1. Gốc |
 | Siết kiểm tra làm hỏng cụm thật | REG-08 | 6. Production |
 | Đổi hành vi mà bên khác đang dựa vào | REG-09 đến REG-12, REG-22, REG-24, REG-26 | 3. Bên phụ thuộc, 5. Đầu vào biên |
@@ -81,6 +81,37 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 - **Còn sót:** thư mục trống chưa có con trỏ. Vá ở `8e396e3876` (#14159), sau khi có người mất dữ liệu thật.
 - **Vẫn còn:** cờ null tới trước object null, xem [VER-13](modules/s3-versioned-read.md).
 - **Bài học:** liệt kê đủ các trạng thái trung gian (thư mục, con trỏ, cờ, file: có hoặc chưa) rồi mới quyết định trạng thái nào được sửa ngay.
+
+### REG-27: Bật mã hoá mà dữ liệu vẫn nằm không mã hoá, vá từng bên ghi một
+
+`-encryptVolumeData` được vá cho từng bên ghi trong một năm. Mỗi PR chỉ đúng cho bên nó sửa, và bên kế tiếp được tìm ra sau đó.
+
+| PR | Bên ghi | Sai gì |
+| --- | --- | --- |
+| #7890, #12487 | S3 gateway, `weed-vector`, `weed-worker` | Lúc đầu gateway cần cờ riêng. Tới #12487 mới theo filer |
+| `e0fc0818da` (#14560) | Worker Iceberg, row channel | Không mã hoá |
+| `7332f2fe8a` (#14563) | Trình duyệt file của admin, `mq.topic.compact` | Không mã hoá. PR ghi rõ là để lại MQ broker |
+| `9d8d5782ee` (#14565) | MQ broker | Có tuỳ chọn `Cipher` nhưng không nơi nào gán giá trị |
+| `e0f848dd24` (#14660) | `filer.sync`, `filer.backup`, `filer.replicate` | Chỉ mã hoá khi chunk nguồn đã có khoá |
+
+Nhóm thứ hai có mã hoá nhưng làm mất hoặc dùng sai thông tin đi kèm, nên file đọc không được:
+
+| PR | Sai gì |
+| --- | --- |
+| #8154 | Lưu kích thước của bản mã hoá thay cho kích thước gốc |
+| #10971 | `UploadPartCopy` chép một đoạn của chunk kèm khoá của cả chunk, và ETag bị rỗng |
+| #11683 | `CopyObject` tải byte mới lên không mã hoá nhưng giữ khoá của chunk nguồn |
+| #13392 | Chép trên filer làm mất `CipherKey`, `IsCompressed` và thông tin SSE |
+| `1bcd283a87` (#14658) | Phiên TUS không lưu khoá, nên file hoàn tất không giải mã được |
+
+- **Vì sao lọt:** đọc lại vẫn đúng, nên test đọc ghi thông thường luôn pass. Nhóm thứ hai được báo vì file hỏng. Nhóm thứ nhất chỉ lộ ra khi có người đọc thẳng volume server.
+- **Bản sửa để lại hệ quả mới:** trước #13392, chép file đã mã hoá trên filer trả lỗi 500. Từ #13392 việc chép thành công, và đường ghi manifest có sẵn (`createManifestChunk`, không mã hoá) bắt đầu ghi khoá thật lên volume server. Khi một việc từng thất bại nay chạy được, phải đọc lại mọi bước phía sau nó.
+- **Còn hở ở `8abc24894`, manifest:** chép trên filer (`weed/server/filer_server_handlers_copy.go`, `createManifestChunk`), `fs.distributeChunks` (`newShellSaveAsChunk`) và `fs.mergeVolumes` (`uploadManifestChunk`). Trên cụm thật, cả ba để lộ đủ 256 trên 256 khoá của file thử.
+- **Còn hở ở `8abc24894`, log metadata:** log được mã hoá theo cờ của **filer ghi log**. S3 gateway bật cờ riêng còn filer không bật là cấu hình wiki cho phép, và khi đó khoá của mọi chunk nằm trong log ở dạng rõ, kể cả file nhỏ. Đã chạy `weed server -s3 -s3.encryptVolumeData` và tìm thấy khoá trong file `.dat`. Với `-filer.encryptVolumeData` thì không thấy. Đọc code thì cụm có filer không bật cờ cũng vậy, chưa chạy thử. Cách tránh: bật cờ trên **mọi** filer.
+- **Còn hở ở `8abc24894`, chỉ đọc code:** cache object từ kho ngoài (`FetchAndWriteNeedle`, volume server tự tải và ghi) và mount viết bằng Rust (`seaweed-vfs/crates/sw-client/src/write.rs`) không mã hoá và không cảnh báo.
+- **Chưa rõ ý định:** chép một file có từ trước khi bật cờ thì bản chép vẫn không mã hoá, ở cả filer và S3 gateway. #14660 chọn mã hoá khi chép sang cụm khác, còn chép trong cùng cụm chưa có PR nào nói tới.
+- **Bài học:** bản sửa về mã hoá phải kèm danh sách mọi bên ghi và câu trả lời cho từng bên. Câu hỏi cụ thể nằm ở mục "Câu hỏi thêm khi bản sửa ghi, chép hoặc chuyển chunk" của [checklist](checklist.md).
+- **Test canh giữ:** `TestSaveFilerFileFollowsTheFilersSettings`, `TestUploadFollowsTheFilersCipher`, `TestReplicateChunksFollowsTheTargetsEncryption`, `TestCopyChunkKeepsEncryption`, `TestFilerServer_tusUpload_KeepsChunkMetadata`, `TestCipherUploadKeepsPlaintextETag`, `TestSourceEntryIsEncryptedForVolumeCipher`, `TestDecryptChunkVolumeCipher`. Mức tin cậy: đã chạy test. Các mục "còn hở" chưa có test.
 
 ## Vá nơi lộ lỗi, chưa tới gốc
 

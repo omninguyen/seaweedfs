@@ -162,3 +162,15 @@ Filer treo vẫn giữ kết nối và không từ chối gì. Vòng chuyển fi
 - Chỉ bỏ dở những lời gọi không thay đổi gì. Lần ghi phải được chờ tới cùng, vì lý do ở PAT-21.
 
 Nguồn: Yip Leo, `e9a16cbc6c` (#14835), `weed/s3api/s3api_filer_silence.go`. Test: `TestSilentFilerIsLeftForTheNext`, `TestSilentFilerKeepsAChange`. Mức tin cậy: đã chạy test.
+
+### PAT-23: Mọi bên ghi lên volume server phải theo cài đặt mã hoá của filer
+
+`-encryptVolumeData` là cài đặt của một filer, và volume server không biết tới nó. Bên ghi tự mã hoá, và khoá nằm trong `FileChunk.CipherKey` của entry. Bên đọc chỉ nhìn khoá của từng chunk, nên file ghi thiếu mã hoá vẫn đọc được bình thường và không ai biết.
+
+- Tiến trình ngoài filer hỏi `GetFilerConfiguration` và truyền `Cipher` xuống. Hỏi không được thì dừng hoặc thử lại. Mẫu: `weed/mq/logstore/log_to_parquet.go`, `weed/mq/broker/broker_write.go`.
+- Hỏi trước mỗi lần ghi, hoặc giữ câu trả lời thì phải biết lúc nào nó cũ. MQ broker bỏ câu trả lời khi filer rời hoặc vào lại cụm. S3 gateway và filer sink đọc một lần, nên phải khởi động lại sau khi đổi cờ.
+- Chép chunk đã mã hoá thì chuyển nguyên byte cùng khoá, không mã hoá thêm.
+- Manifest chứa khoá của các chunk bên trong, nên cũng là dữ liệu phải mã hoá.
+- Chỗ nhận khoá mà không cần khoá thì xoá khoá trước: `filer_pb.ScrubCipherKeys` cho log, `ScrubEventCipherKeys` cho webhook.
+
+Nguồn: Chris Lu, #12487, `7332f2fe8a` (#14563), `9d8d5782ee` (#14565), #12085, #13014; whitebear009, `e0f848dd24` (#14660). Test: `TestCompactionFollowsTheFilersCipher`, `TestCompactionNeedsTheFilersConfiguration`, `TestFlushFollowsTheFilersCipher`, `TestFilerCipherIsReadAgainWhenTheFilerRejoins`, `TestReplicateChunksFollowsTheTargetsEncryption`, `TestChunkViewStringOmitsCipherKey`, `TestQueueSendsNoCipherKeys`. Mức tin cậy: đã chạy test.

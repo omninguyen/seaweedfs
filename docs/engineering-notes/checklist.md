@@ -86,6 +86,7 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 
 > Test có chứng minh được cả hai chiều không?
 
+- Lỗi lộ dữ liệu không làm kết quả đọc sai. Phải kiểm thứ được lưu, không chỉ thứ đọc ra ([REG-27](fix-regressions.md)).
 - Test của bug **fail trên master** và pass với bản sửa, fail vì đúng lý do.
 - Test cho hành vi cũ đang đúng **pass trên cả hai**.
 - Test so **kết quả cuối** (dòng dữ liệu, record, mã trả về), không chỉ so "có chạy".
@@ -94,6 +95,28 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - Test đồng thời phải **tự chứng minh hai việc đã chồng lên nhau**, và cả hai có kết quả rõ. Không thì nó pass vì chẳng có gì xảy ra. Dữ liệu phải đủ lớn để việc này còn chạy khi việc kia tới ([REG-21](fix-regressions.md)).
 - Bản sửa có nhiều phần thì chạy với **từng phần một**. Phần nào bỏ ra mà test vẫn pass thì phần đó chưa có test canh.
 - Lỗi mất dữ liệu thì chạy lại trên cụm thật, nhiều lần, và ghi số lần chạy.
+
+## Câu hỏi thêm khi bản sửa ghi, chép hoặc chuyển chunk
+
+Áp dụng cho mọi code đưa byte lên volume server. `-encryptVolumeData` hứa rằng ai chỉ đọc được volume server thì không đọc được dữ liệu. Volume server không biết gì về mã hoá, nên bên **ghi** quên là lời hứa hỏng mà không có lỗi nào báo ra ([PAT-23](patterns.md), [REG-27](fix-regressions.md)).
+
+1. **Có theo cài đặt không?** `Cipher` lấy từ đâu: cờ của chính filer đó, hay `GetFilerConfiguration` của filer sẽ nhận entry? Để trống `Cipher` nghĩa là không mã hoá. Lệnh PUT hoặc POST tự viết, không qua `operation.UploadOption`, thì chắc chắn không mã hoá.
+2. **Không hỏi được cài đặt thì sao?** Phải dừng hoặc thử lại, không ghi bản không mã hoá.
+3. **Byte này có chứa khoá không?** Manifest và log metadata chứa `CipherKey` của các chunk khác. Để lộ một manifest là để lộ mọi chunk mà nó liệt kê. Chunk bên trong có `CipherKey` thì manifest phải được mã hoá, kể cả khi cờ đang tắt.
+4. **Đang chép nguyên byte hay ghi byte mới?** Chép nguyên bản mã hoá thì giữ `CipherKey`, `IsCompressed`, ETag và thông tin SSE, và không mã hoá lần nữa. Ghi byte mới thì dùng khoá mới do lần tải lên trả về, không giữ khoá của chunk nguồn.
+5. **Chép một phần chunk?** Một khoá chỉ giải mã được nguyên chunk, nên phải giải mã, cắt, rồi mã hoá lại.
+6. **Kích thước nào?** `FileChunk.Size` là kích thước của dữ liệu gốc. Số byte nằm trên volume server khác với số này.
+7. **Khoá có đi ra chỗ khác không?** Log, thông báo lỗi, webhook, file tạm, bản xuất metadata.
+8. **Cờ bật ở đâu?** Thử đủ các tổ hợp mà wiki cho phép: chỉ filer, chỉ S3 gateway, cả hai, và nhiều filer đặt cờ khác nhau.
+9. **Test đọc thẳng byte trên volume server chưa?** Đọc qua filer hoặc S3 vẫn đúng khi dữ liệu nằm không mã hoá, nên không bắt được lỗi này. Test phải thấy byte lưu khác dữ liệu gốc, tìm khoá của chunk trong byte lưu mà không thấy, và đọc lại file vẫn đúng. Tắt cờ thì byte lưu phải như cũ.
+
+Tìm mọi nơi ghi trước khi kết luận đã phủ đủ:
+
+```bash
+grep -rnE 'UploadOption\{|GatewayChunkUploadRequest\{|http\.NewRequest(WithContext)?\(.*(MethodPut|MethodPost|"PUT"|"POST")' weed --include=*.go | grep -v _test.go
+```
+
+Với mỗi kết quả, ghi ra `Cipher` là gì và vì sao. Lệnh này không thấy volume server tự ghi (`FetchAndWriteNeedle`) và client viết bằng Java hoặc Rust, nên phải soát riêng.
 
 ## Trước đó: có đúng là bug không?
 
