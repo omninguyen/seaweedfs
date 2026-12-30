@@ -97,7 +97,8 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 2. Có xảy ra với cấu hình mặc định không? Có cài đặt nào tránh được không?
 3. Có ý định nào được ghi trong chú thích, tài liệu thiết kế, PR hay danh sách "biết là fail" không?
 4. Code tương tự ở chỗ khác làm thế nào?
-5. Là lỗi vận hành thì báo cài đặt cần đổi và dừng. Là bug thì sửa với ít thay đổi vận hành nhất.
+5. Đã tái hiện được hậu quả chưa? Test cho thấy code đi vào nhánh đáng ngờ chưa phải là bằng chứng có hại, và ghi chú trong code có thể đã cũ. PR 102 ở fork đóng vì lý do này: ghi chú nói hai lượt chuyển shard của một volume tranh nhau file `.ecx`, nhưng volume server đã có khoá theo volume từ `862913d199` (#12718). 566 lượt chuyển song song trên ba server thật (bản Go) không hỏng lượt nào.
+6. Là lỗi vận hành thì báo cài đặt cần đổi và dừng. Là bug thì sửa với ít thay đổi vận hành nhất.
 
 ## Khi viết mô tả PR
 
