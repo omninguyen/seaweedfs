@@ -92,6 +92,7 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - Test cho hành vi cũ đang đúng **pass trên cả hai**.
 - Test so **kết quả cuối** (dòng dữ liệu, record, mã trả về), không chỉ so "có chạy".
 - Phá luật vừa sửa rồi chạy lại: test phải fail. Không fail thì test chưa canh được gì.
+- Test dựa vào nội dung lỗi mạng thì có đúng trên Windows không? Windows ghi "actively refused it" thay cho "connection refused", nên `util.IsTransientError` không nhận ra khi lỗi chỉ còn dạng chữ (review PR 105 ở fork).
 - Filer giả phải trả đúng lỗi như filer thật ([ICE-10](modules/iceberg-worker.md)).
 - Test đồng thời phải **tự chứng minh hai việc đã chồng lên nhau**, và cả hai có kết quả rõ. Không thì nó pass vì chẳng có gì xảy ra. Dữ liệu phải đủ lớn để việc này còn chạy khi việc kia tới ([REG-21](fix-regressions.md)).
 - Bản sửa có nhiều phần thì chạy với **từng phần một**. Phần nào bỏ ra mà test vẫn pass thì phần đó chưa có test canh.
