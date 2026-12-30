@@ -53,7 +53,7 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 | `e0fc0818da` (#14560) | Mã hoá file do worker Iceberg ghi | Batch và page của row channel cũng không mã hoá |
 | `ab6b9bbaee` (#14562) | Một bảng hỏng không chặn job của bảng khác | `DeletedChannels` cũng dừng ở channel hỏng. Lượt chạy thành công một phần xoá mất lỗi đang báo. Nút Run không báo phần bị bỏ qua |
 | `205850c9d0` (#14321) | Worker không động vào bảng bị claim | `PutRows` vẫn nhận row mà worker không còn công bố nữa |
-| `e896481de2` (#14943), PR 101 ở fork | Job còn nằm trong hàng đợi không bị đánh dấu canceled rồi tạo lại | `7ba237fb77`: job bị worker trả lại vì hết chỗ, hoặc thất bại và sắp chạy lại, có trạng thái "failed" nhưng vẫn sẽ chạy, nên việc của nó cũng không được tạo lại |
+| `e896481de2` (#14943), PR 101 ở fork | Job còn nằm trong hàng đợi không bị đánh dấu canceled rồi tạo lại | `7ba237fb77`: job bị worker trả lại vì hết chỗ, hoặc thất bại và sắp chạy lại, có trạng thái "failed" nhưng vẫn sẽ chạy, nên việc của nó cũng không được tạo lại. `2bc4d7a85f` (#14963): job đã bị huỷ hẳn phải ra khỏi danh sách đang giao ngay, và bản ghi của job sắp chạy lại không bị xoá khi có hơn 1000 job |
 
 - **Vì sao lọt:** bản sửa dừng ở nơi báo cáo lỗi chỉ tới. Hàng 2 và 3 còn là **hệ quả của chính bản sửa**: khi A đổi hành vi, B đang dựa vào A thành sai.
 
@@ -67,10 +67,11 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 
 ### REG-17: "Không đọc được" thành "không có", sửa sáu lần
 
-- **Chuyện gì:** cùng một lỗi trên đường tìm version hiện hành được sửa ở từng chỗ một: hàm đọc chung `c27d7fe5a4` (#12083), đường xoá `10ea662522` (#12482), cập nhật object lock `249f04e63a` (#12592), rồi GET, HEAD và attributes `4cb096e32f` (#13289), rồi nhánh bản null của ba handler đó `26ae1fb5de` (#14772). PR 93 ở fork (chưa merge) là lần thứ sáu: tag, ACL, đọc theo `versionId`, và chỗ đọc tự lưu con trỏ sai.
+- **Chuyện gì:** cùng một lỗi trên đường tìm version hiện hành được sửa ở từng chỗ một: hàm đọc chung `c27d7fe5a4` (#12083), đường xoá `10ea662522` (#12482), cập nhật object lock `249f04e63a` (#12592), rồi GET, HEAD và attributes `4cb096e32f` (#13289), rồi nhánh bản null của ba handler đó `26ae1fb5de` (#14772). `bc5a6b71fe` (#14937, PR 93 ở fork) là lần thứ sáu: tag, ACL, đọc theo `versionId`, và chỗ đọc tự lưu con trỏ sai.
 - **Vì sao lọt:** #12083 tự ghi trong mô tả rằng hàm bên cạnh "has the same collapse pattern" và để lại. #13289 sửa nhánh có con trỏ, không sửa nhánh bản null nằm ngay bên dưới. Ba handler chép cùng một đoạn, nên phải sửa đủ ba nơi.
 - **PR 93 cũng sót ở commit đầu:** `versionMissCode` vẫn trả 404 khi lần tìm delete marker của bản null thất bại, và GET có điều kiện hoặc có tên version trả 500 ở chỗ GET thường trả 503. CodeRabbit tìm ra, không phải checklist. PR 93 đã sửa cả ba. Ba bản chép thì #14772 bỏ trên upstream.
 - **Và sót lần nữa:** nhánh đọc lại `.versions` nằm ngay trong hàm đang sửa vẫn panic, xem VER-17. Khi sửa một hàm thì đọc hết mọi lần gọi filer trong hàm đó, kể cả trong vòng thử lại.
+- **Lỗi so khớp chữ trong thông báo lỗi:** code tìm "not found" trong nội dung lỗi, mà nội dung đó chứa cả tên object. Xoá có điều kiện một object tên `not found.txt` trả 412 khi filer lỗi. #14937 chỉ xét loại lỗi và mã gRPC, và coi `codes.Canceled` là lỗi tạm thời (503).
 - **Còn lại:** ghi có điều kiện (`checkConditionalHeaders`) vẫn trả 500 khi lần đọc thất bại. Không sai dữ liệu, nên PR 93 không đụng tới.
 - **Bài học:** với một lớp lỗi, tìm theo **mẫu code** (mọi nơi kiểm tra `err == nil` hoặc `err != nil` sau một lần đọc filer), không tìm theo triệu chứng. Bỏ được bản chép thì bỏ.
 
@@ -213,12 +214,12 @@ PR 85 ở fork, trên upstream là seaweedfs/seaweedfs#14918. Chưa merge: ngày
 
 ### REG-25: Đếm số job đang chạy, rồi mở rộng bản sửa quá mức cần thiết
 
-PR 97 ở fork, #14942 trên upstream, commit `1484b7a035`, `aca7a9741a` và `004c73ddfe`. Trên master, `global_execution_concurrency` chỉ là số goroutine của mỗi lần gọi `dispatchScheduledProposals`, nên hai lần gọi chồng nhau có thể chạy gấp đôi giới hạn. PR 97 cho admin đếm những job có cùng `job_type` mà chính admin đã giao và chưa kết thúc.
+PR 97 ở fork, commit `1484b7a035`, `aca7a9741a` và `004c73ddfe`. PR upstream #14942 đã được tác giả đóng, chưa merge. Trên master, `global_execution_concurrency` chỉ là số goroutine của mỗi lần gọi `dispatchScheduledProposals`, nên hai lần gọi chồng nhau có thể chạy gấp đôi giới hạn. PR 97 cho admin đếm những job có cùng `job_type` mà chính admin đã giao và chưa kết thúc.
 
 - **Các bản trước đó** còn đếm cả những job mà worker liệt kê trong heartbeat, để tính job đã vượt quá thời gian cho phép nhưng chưa dừng. Mỗi lần CodeRabbit tìm ra một chuỗi sự kiện còn sót, bản sửa lại dài thêm: hai lần chạy của cùng một job có chung mã job, heartbeat cũ chưa liệt kê lần chạy mới, và lần chạy cũ bị ngừng đếm cùng với lần chạy mới. Phần code chính đã lên tới 146 dòng.
 - **Quyết định đầu tiên:** chưa có người dùng nào báo gặp những trường hợp này, nên toàn bộ phần đếm theo heartbeat được bỏ. Khi review #14942, Greptile và CodeRabbit cùng nêu lại job đã bị huỷ nhưng chưa dừng. Người mở PR thấy trường hợp này không hiếm: cụm càng nhiều worker thì càng dễ có một worker rảnh nhận job tiếp theo.
 - **Bản hiện tại** (`004c73ddfe`) chỉ đếm thêm job mà chính admin vừa huỷ, khi worker còn liệt kê job đó, tối đa 30 giây (`completedJobEchoGrace`). Code chính thêm khoảng 56 dòng.
-- **Điều được chấp nhận, giống như trên master:** số job có thể tạm thời vượt giới hạn khi một job cần hơn 30 giây để dừng, khi worker viết bằng Rust chưa dừng job (worker này không liệt kê job trong heartbeat), khi job còn chạy từ trước lúc admin khởi động lại, và khi job được gửi qua `/jobs/execute`. PR 100 (#14941) làm cho job mã hoá dừng gần như ngay khi bị huỷ.
+- **Điều được chấp nhận, giống như trên master:** số job có thể tạm thời vượt giới hạn khi một job cần hơn 30 giây để dừng, khi worker viết bằng Rust chưa dừng job (worker này không liệt kê job trong heartbeat), khi job còn chạy từ trước lúc admin khởi động lại, và khi job được gửi qua `/jobs/execute`. `4eb51f2e9c` (#14941) làm cho job mã hoá dừng gần như ngay khi bị huỷ.
 - **Bài học:** trước khi sửa theo một góp ý của người review, hãy hỏi trường hợp đó có xảy ra trong thực tế không, kể cả trên cụm có nhiều worker, và code thêm vào có đáng với chi phí bảo trì không. Khi góp ý thứ hai cho cùng một phần code xuất hiện, hãy xem lại phần đó có thật sự cần cho lỗi gốc hay không, trước khi sửa tiếp. Nếu sau này cần đếm theo heartbeat: việc admin ngừng chờ một job và việc worker đã dừng job đó là hai sự kiện khác nhau, và một mã job có thể có nhiều lần chạy cùng lúc.
 - **Lỗi do chính bản sửa gây ra:** thời gian chờ giới hạn chung bị tính vào `OrphanRehomeGrace`, là 30 giây mà admin chờ worker phù hợp với job. Khi giới hạn vừa có chỗ, admin huỷ ngay các job trong hàng đợi. CodeRabbit tìm ra khi review #14942, và commit `aca7a9741a` sửa bằng cách kiểm tra giới hạn trước khi lấy job. Bài học: khi thêm một lý do chờ mới vào vòng lặp có sẵn, hãy kiểm tra mọi đồng hồ đang đo thời gian chờ trong vòng lặp đó.
 - **Test canh giữ (trên nhánh của PR 97):** `TestGlobalConcurrencyIsSharedByOverlappingDispatches`, `TestGlobalConcurrencyWaitDoesNotUseUpTheOrphanGrace`, `TestGlobalConcurrencyCountsACanceledJobUntilItStops`.

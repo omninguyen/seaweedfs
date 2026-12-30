@@ -20,7 +20,7 @@ Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, v�
 - **Quy tắc:** đọc bản null trước. Chỉ quét `.versions` khi **chắc chắn** không có bản null.
 - **Lý do:** ghi vào bucket suspended cố ý xoá con trỏ. Quét trước thì một version cũ được đưa lên thành hiện hành.
 - **Nguồn:** Chris Lu, `bf37fba0e1` (#9782). Mô tả PR còn ghi "Rescan goes first because a real version always sorts newer than a `null` object". Review chỉ ra bucket suspended làm điều đó sai, và commit cuối đảo lại thứ tự. Đọc mô tả mà không đọc review thì hiểu ngược thiết kế.
-- **Test canh giữ:** trên master không có unit test nào giữ đúng thứ tự này. `TestFailedNullVersionLookupKeepsItCurrent` có trên nhánh của PR 93 ở fork.
+- **Test canh giữ:** `TestFailedNullVersionLookupKeepsItCurrent`, có từ `bc5a6b71fe` (#14937).
 - **Mức tin cậy:** đã đọc code.
 
 ### VER-02: Có cờ thì tin cờ, không có cờ mới đoán
@@ -64,7 +64,7 @@ Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, v�
 - **Quy tắc:** chỉ `isObjectEntryMiss` mới thành 404. Lỗi tạm thời thành 503, lỗi khác thành 500. Trên đường xoá, chỉ `ErrNotFound` mới được coi là đã xoá xong.
 - **Lý do:** client tưởng object đã mất. Lifecycle bỏ qua object mãi mãi. Lệnh xoá báo xong mà chưa xoá.
 - **Nguồn:** `c27d7fe5a4` (#12083), `10ea662522` (#12482), `249f04e63a` (#12592), `4cb096e32f` (#13289), `26ae1fb5de` (#14772). Cùng một lỗi phải sửa nhiều lần: xem [REG-17](../fix-regressions.md).
-- **Còn hở trên master:** `versionMissCode` (đọc tag, ACL, và attributes theo `versionId`) trả 404 cho mọi lần đọc thất bại. `recoverLatestVersionWithoutPointer` coi bản null đọc lỗi là không có, rồi đưa version cũ lên và **lưu lại**. PR 93 ở fork (chưa merge) sửa cả hai.
+- **Đã sửa ở `bc5a6b71fe` (#14937, PR 93 ở fork):** trước đó `versionMissCode` (đọc tag, ACL, và attributes theo `versionId`) trả 404 cho mọi lần đọc thất bại, và `recoverLatestVersionWithoutPointer` coi bản null đọc lỗi là không có, rồi đưa version cũ lên và **lưu lại**.
 - **Test canh giữ:** `TestVersionedReadLookupFailureIsNotNoSuchKey`, `TestGetObjectEntryPreservesTransientErrors`, `TestDeleteSpecificObjectVersionLookupErrors`.
 - **Mức tin cậy:** đã chạy test.
 
@@ -91,8 +91,8 @@ Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, v�
 - **Quy tắc:** trong vòng thử lại, gán kết quả vào biến riêng rồi mới thay biến cũ. Lần đọc lại thất bại thì trả lỗi, không thấy thì dùng nhánh "không có".
 - **Lý do:** `.versions` chưa có metadata thì `doGetLatestObjectVersion` đọc lại tối đa 3 lần. Lần đọc lại hỏng làm biến thành `nil`, rồi dòng sau dùng tiếp nên panic. HTTP chỉ mất kết nối, còn lifecycle đi qua gRPC nên cả gateway dừng.
 - **Khi nào gặp:** filer lỗi đúng lúc đó, hoặc không cần lỗi nào: có người đọc khi version cuối vừa bị xoá. Trên server thật là 11 panic trong 250 lần xoá.
-- **Nguồn:** có từ `e00c6ca949` (#7231). Gemini Neon tìm ra khi review PR 93 ở fork, và PR 93 (chưa merge) sửa. Đọc lại ở `85724ac40f`: master vẫn còn.
-- **Test canh giữ:** `TestVersionsDirectoryWithoutMetadataIsReadAgain`, mới có trên nhánh của PR 93.
+- **Nguồn:** có từ `e00c6ca949` (#7231). Gemini Neon tìm ra khi review PR 93 ở fork, và `bc5a6b71fe` (#14937) sửa.
+- **Test canh giữ:** `TestVersionsDirectoryWithoutMetadataIsReadAgain`, có từ `bc5a6b71fe` (#14937).
 - **Mức tin cậy:** đã chạy trên server thật. Riêng phần lifecycle làm dừng tiến trình: đã chạy test với gRPC server.
 
 ## Đường đọc có ghi
