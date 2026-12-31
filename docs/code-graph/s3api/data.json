@@ -468,7 +468,7 @@
    "layer": 16,
    "in": 17,
    "out": 6,
-   "symbols": 30
+   "symbols": 31
   },
   {
    "id": "weed/filer/filechunk_manifest_cache.go",
@@ -3008,7 +3008,7 @@
    "layer": 4,
    "in": 3,
    "out": 5,
-   "symbols": 17
+   "symbols": 18
   },
   {
    "id": "weed/s3api/s3api_object_handlers_list_recursive.go",
@@ -3019,6 +3019,16 @@
    "in": 1,
    "out": 10,
    "symbols": 10
+  },
+  {
+   "id": "weed/s3api/s3api_object_handlers_list_xml.go",
+   "label": "s3api_object_handlers_list_xml.go",
+   "file": "weed/s3api/s3api_object_handlers_list_xml.go",
+   "kind": "file",
+   "layer": 4,
+   "in": 1,
+   "out": 0,
+   "symbols": 5
   },
   {
    "id": "weed/s3api/s3api_object_handlers_multipart.go",
@@ -3347,7 +3357,7 @@
    "kind": "file",
    "layer": 0,
    "in": 11,
-   "out": 3,
+   "out": 4,
    "symbols": 186
   },
   {
@@ -3378,7 +3388,7 @@
    "layer": 0,
    "in": 90,
    "out": 1,
-   "symbols": 47
+   "symbols": 48
   },
   {
    "id": "weed/s3api/s3lifecycle/",
@@ -6337,7 +6347,7 @@
    "s": "weed/filer/filechunk_manifest.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 37,
+   "w": 39,
    "via": [
     "HasChunkManifest() \u2192 FileChunk",
     "SeparateManifestChunks() \u2192 FileChunk",
@@ -21828,12 +21838,12 @@
    "s": "weed/s3api/s3api_object_handlers_list_prefetch.go",
    "t": "weed/pb/filer.proto",
    "r": "references",
-   "w": 15,
+   "w": 16,
    "via": [
+    "listedSize() \u2192 Entry",
     "listPrefetcher \u2192 SeaweedFilerClient",
     "listPrefetcher \u2192 Entry",
-    "prefetchedWindow \u2192 Entry",
-    "newListPrefetcher() \u2192 SeaweedFilerClient"
+    "prefetchedWindow \u2192 Entry"
    ]
   },
   {
@@ -27109,6 +27119,15 @@
    "w": 1,
    "via": [
     "ListEntry \u2192 ListUserMetadata"
+   ]
+  },
+  {
+   "s": "weed/s3api/s3api_xsd_generated.go",
+   "t": "weed/s3api/s3api_object_handlers_list_xml.go",
+   "r": "calls",
+   "w": 1,
+   "via": [
+    ".MarshalXML() \u2192 .elements()"
    ]
   },
   {
