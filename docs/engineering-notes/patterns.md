@@ -184,3 +184,11 @@ Nguồn: Chris Lu, #12487, `7332f2fe8a` (#14563), `9d8d5782ee` (#14565), #12085,
 - Test phải cho lần đầu thất bại, rồi so **thứ được lưu**, không chỉ so mã trả về.
 
 Nguồn: PR 105 ở fork, đã merge trên upstream là `21a9d80e08` (#15009), sửa `saveAsChunk`. Test trên nhánh đó: `TestManifestIsWholeAfterAFailedUpload`. Mức tin cậy: đã chạy test.
+
+### PAT-25: Thư mục rỗng còn hiện trong S3 cho tới khi được dọn
+
+- **Hiện tượng:** xoá object cuối cùng dưới một prefix để lại thư mục trên filer. `EmptyFolderCleaner` dọn sau `s3.empty_folder_cleanup_delay` trong `filer.toml` (mặc định `2m`), và 30 giây mới xét một lần. Trong thời gian đó, liệt kê với `delimiter=/` trên bucket không bật versioning vẫn trả thư mục đó. Spark coi là đường dẫn đang tồn tại: ghi thêm có `partitionBy` báo lỗi, ghi lại bảng vừa xoá báo lỗi, còn `mode("ignore")` không ghi gì mà vẫn báo thành công.
+- **Không chỉ do `mkdir`:** ba trường hợp trên chỉ dùng S3 API. `mkdir` và filer UI là một nguồn khác của thư mục rỗng.
+- **Quyết định (31-12-2026):** không sửa code, xem là hạn chế của hệ thống và tránh bằng vận hành. Bản sửa thử ở PR 81 trên fork (`717c9aceec`) hỏi filer về từng thư mục trong trang: trang 1.000 thư mục từ 3,5 ms lên 29 ms, và từ 2,9 ms lên 73 ms khi file nằm sâu ba tầng. Nó cũng đổi một lựa chọn đã ghi trong `test/s3/listing_study/expected_failures.txt`.
+- **Cách tránh:** không ghi lại vào đường dẫn vừa xoá cho tới khi thư mục được dọn, hoặc ghi vào đường dẫn mới. Giảm `s3.empty_folder_cleanup_delay` rút ngắn khoảng thời gian này nhưng chưa được chạy thử.
+- **Nguồn:** mô tả và số đo của PR 81, `weed/filer/empty_folder_cleanup/empty_folder_cleaner.go` và `weed/command/scaffold/filer.toml` ở `9c0e4cf644`. Mức tin cậy: hiện tượng đã chạy với Spark 3.5.7.
