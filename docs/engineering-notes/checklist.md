@@ -79,6 +79,7 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - Bảng có **lịch sử thay đổi**: đã đổi cách chia partition, đã xoá, thêm lại, đổi tên hoặc đổi kiểu cột, trong khi các file cũ vẫn theo schema cũ. Thử từng thay đổi và thử **kết hợp** chúng.
 - Bản sửa cho phép xử lý tự động một loại bảng trước đây bị bỏ qua thì chạy lại các bước phía sau (đọc, gộp, ghi manifest) trên loại bảng đó với đủ các thay đổi ở dòng trên. Việc bỏ qua có thể đang che một lỗi có sẵn ([REG-26](fix-regressions.md)).
 - Không quyết định được thì dừng và giữ nguyên dữ liệu, không đoán.
+- Bộ đệm lấy từ pool còn giữ dữ liệu của lần đọc trước. Khi đọc lỗi, số byte trả về có vượt quá phần đã ghi liền mạch không? Vượt thì đưa cho client dữ liệu của người khác: `a193781d2` (#15158), test `TestReaderAtFailureBeforeAGapReturnsContiguousPrefix` (đã chạy test).
 - Hỏi nhiều máy thì viết ra từng trường hợp: có, không có, **không trả lời**. Máy không trả lời không được tính là "không có" ([REG-21](fix-regressions.md)).
 - Thời gian: UTC hay giờ máy? Ngày đổi giờ mùa dài 23 hoặc 25 giờ (`3a25d5feb0`, #14781). Thời hạn đếm từ lúc tạo hay từ lần ghi này (`70d11ffd74`, #14758)?
 
@@ -92,6 +93,7 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - **Hạ cấp:** bản cũ đọc được dữ liệu bản mới ghi không?
 - **Cấu hình mặc định:** người không đổi gì có thấy hành vi khác không? Cài đặt mới phải mặc định giữ hành vi cũ.
 - **Chi phí:** số lần gọi filer, RAM, thời gian giữ khoá trên bucket lớn.
+- **Dòng log ở mức cao:** nội dung của nó có bị dựng trước khi biết log có được ghi không? Master từng tốn 2 ms cho mỗi heartbeat của 1.000 volume vì một dòng log mức 4, trong lúc giữ khoá (`49997cb19`, #15157). Truyền thẳng giá trị cho `Infof`, hoặc bọc trong `if glog.V(n)`.
 - **Đĩa đầy, một máy tắt:** hàng đợi đầy thì ai phải chờ? Có chặn luôn việc xoá để lấy lại chỗ không? ([PAT-20](patterns.md))
 - **Một máy treo mà không tắt:** không có lỗi nào để chuyển sang máy khác. Ai phát hiện, và chờ bao lâu? ([PAT-22](patterns.md))
 - **Một bản sao hỏng:** dữ liệu nhận được trước khi kết nối bị cắt đi đâu? Có nối với bản sao khác không? ([PAT-26](patterns.md))
