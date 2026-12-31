@@ -190,5 +190,15 @@ Nguồn: PR 105 ở fork, đã merge trên upstream là `21a9d80e08` (#15009), s
 - **Hiện tượng:** xoá object cuối cùng dưới một prefix để lại thư mục trên filer. `EmptyFolderCleaner` dọn sau `s3.empty_folder_cleanup_delay` trong `filer.toml` (mặc định `2m`), và 30 giây mới xét một lần. Trong thời gian đó, liệt kê với `delimiter=/` trên bucket không bật versioning vẫn trả thư mục đó. Spark coi là đường dẫn đang tồn tại: ghi thêm có `partitionBy` báo lỗi, ghi lại bảng vừa xoá báo lỗi, còn `mode("ignore")` không ghi gì mà vẫn báo thành công.
 - **Không chỉ do `mkdir`:** ba trường hợp trên chỉ dùng S3 API. `mkdir` và filer UI là một nguồn khác của thư mục rỗng.
 - **Quyết định (31-12-2026):** không sửa code, xem là hạn chế của hệ thống và tránh bằng vận hành. Bản sửa thử ở PR 81 trên fork (`717c9aceec`) hỏi filer về từng thư mục trong trang: trang 1.000 thư mục từ 3,5 ms lên 29 ms, và từ 2,9 ms lên 73 ms khi file nằm sâu ba tầng. Nó cũng đổi một lựa chọn đã ghi trong `test/s3/listing_study/expected_failures.txt`.
-- **Cách tránh:** không ghi lại vào đường dẫn vừa xoá cho tới khi thư mục được dọn, hoặc ghi vào đường dẫn mới. Giảm `s3.empty_folder_cleanup_delay` rút ngắn khoảng thời gian này nhưng chưa được chạy thử.
+- **Cách tránh, đã chạy ở `9c0e4cf644` với Spark 3.5.7, delay mặc định:**
+
+  | Cách | Ghi thêm liên tiếp | Xoá rồi ghi `error` hoặc `ignore` | Xoá rồi ghi `overwrite` hoặc `append` |
+  | --- | --- | --- | --- |
+  | Mặc định (committer v1) | lỗi | lỗi | lỗi |
+  | Committer v2, magic hoặc directory | được | lỗi | được |
+  | Bucket bật versioning | được | được | được |
+  | Xoá thư mục qua filer (`DELETE ...?recursive=true`) trước khi ghi, thử với v2 và magic | không liên quan | được | chưa thử |
+
+  Ghi thêm liên tục 200 giây, qua mốc bộ dọn bắt đầu chạy: v2 150 lần, magic 143 lần, versioning 102 lần, không mất dòng nào. Versioning giữ lại bản cũ của file tạm (gấp đôi dung lượng dữ liệu sống trong phép thử này). Committer v2 không nguyên tử: job hỏng giữa chừng có thể để lại một phần dữ liệu.
+- **Đừng giảm `s3.empty_folder_cleanup_delay`:** mặc định từng là 5 giây và làm hỏng việc ghi của Spark (#8963), nên #8970 tăng lên 2 phút. Chú thích trong `filer.toml` cũng khuyên tăng khi dùng Spark.
 - **Nguồn:** mô tả và số đo của PR 81, `weed/filer/empty_folder_cleanup/empty_folder_cleaner.go` và `weed/command/scaffold/filer.toml` ở `9c0e4cf644`. Mức tin cậy: hiện tượng đã chạy với Spark 3.5.7.
