@@ -300,6 +300,36 @@ NAME_COLLISIONS = {
      'weed/s3api/s3tables/rowchannel/admit.go', '.publish()'),    # publish :=
     ('weed/filer/meta_replay.go', '.replay()',
      'weed/filer/filerstore_hardlink.go', '.handOn()'),
+    # closures and func-typed parameters, found at 6d3ffdcbf by comparing every
+    # call with what the Go type checker resolves the name to
+    ('weed/filer/filechunk_manifest.go', 'fetchWholeChunk()',
+     'weed/s3api/s3notification/forwarder.go', '.fetch()'),
+    ('weed/iam/policy/policy_engine.go', '.Evaluate()',
+     'weed/worker/tasks/iceberg/detection.go', '.evaluate()'),
+    ('weed/iam/policy/policy_engine.go', '.evaluatePrincipalValue()',
+     'weed/s3api/s3notification/match.go', '.matches()'),
+    ('weed/iam/policy/policy_engine.go', '.unmarshal()',
+     'weed/s3api/s3tables/rowingest/rowingest.go', '.decode()'),
+    ('weed/s3api/policy_engine/engine.go', '.evaluateStatement()',
+     'weed/s3api/s3notification/match.go', '.matches()'),
+    ('weed/s3api/policy_engine/types.go', '.EvaluateStatement()',
+     'weed/s3api/s3notification/match.go', '.matches()'),
+    ('weed/s3api/s3api_object_handlers_archive.go', '.indexArchive()',
+     'weed/s3api/s3api_object_handlers_copy_cleanup.go', '.release()'),
+    ('weed/s3api/s3api_object_handlers_archive.go', '.serveArchiveMember()',
+     'weed/s3api/s3api_object_handlers_copy_cleanup.go', '.release()'),
+    ('weed/s3api/s3api_object_handlers_archive.go', '.listInsideArchive()',
+     'weed/s3api/s3tables/rowchannel/state.go', '.encode()'),
+    ('weed/server/filer_grpc_server.go', '.applyDeleteEntry()',
+     'weed/server/filer_grpc_server_rename.go', '.release()'),
+    ('weed/worker/tasks/iceberg/compact.go', 'mergeParquetFilesSortedInto()',
+     'weed/cluster/lock_ring_manager.go', '.emit()'),
+    ('weed/worker/tasks/iceberg/spatial_spool.go', '.copyTo()',
+     'weed/cluster/lock_ring_manager.go', '.emit()'),
+    ('weed/worker/tasks/iceberg/spatial_spool.go', '.copyTo()',
+     'weed/filer/filerstore_hardlink.go', '.finish()'),
+    ('weed/worker/tasks/iceberg/spatial_spool.go', '.copyTo()',
+     'weed/worker/tasks/iceberg/row_ingest.go', '.write()'),
 }
 # Types defined outside the graphed files. graphify pins such a type to the
 # first input file that mentions it, so a reference to it would point at a file
