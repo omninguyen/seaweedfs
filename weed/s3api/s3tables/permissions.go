@@ -3,6 +3,7 @@ package s3tables
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -163,8 +164,9 @@ type PolicyContext struct {
 	// be re-anchored; a nil predicate exempts nothing beyond the built-in
 	// reserved, ARN, and scoped-id checks.
 	IsLocalAccountID func(string) bool
-	// PrincipalArn is the caller's ARN. A policy that names it names the caller.
-	PrincipalArn string
+	// CallerArns are the caller's ARN and, for a session, those of the role or the
+	// user whose session it is. A policy that names one of them names the caller.
+	CallerArns []string
 	// Subject is the caller's OIDC subject, matched against subject patterns
 	// written before issuer scoping once it is shown to hash to the principal.
 	Subject string
@@ -215,6 +217,38 @@ func CheckTableOrBucketPermission(operation, principal, resourceOwner, resourceP
 	return resourceOK || bucketOK
 }
 
+// CheckPolicyElements fails at an element of a submitted policy that Statement
+// does not hold: dropped, a misspelt Condition or a NotPrincipal would leave a
+// rule that allows more than its author wrote.
+func CheckPolicyElements(raw string) error {
+	var doc struct {
+		Version, Id json.RawMessage
+		Statement   policy_engine.Occurrences
+	}
+	if err := policy_engine.UnmarshalKnownFields([]byte(raw), &doc); err != nil {
+		return err
+	}
+	if len(doc.Statement) == 0 {
+		return nil
+	}
+	if len(doc.Statement) > 1 {
+		return errors.New("a policy must have one Statement element")
+	}
+	var statements []json.RawMessage
+	if err := json.Unmarshal(doc.Statement[0], &statements); err != nil {
+		statements = doc.Statement // a single one without a list
+	}
+	for i, statement := range statements {
+		var elements struct {
+			Sid, Effect, Principal, Action, Resource, Condition json.RawMessage
+		}
+		if err := policy_engine.UnmarshalKnownFields(statement, &elements); err != nil {
+			return fmt.Errorf("statement %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
 // validatePolicyDocument rejects a policy the evaluator could not honor: one
 // that does not parse, whose actions and resources name the vector service,
 // whose conditions the evaluator cannot compare, or whose Allow carries a null
@@ -225,6 +259,9 @@ func CheckTableOrBucketPermission(operation, principal, resourceOwner, resourceP
 func validatePolicyDocument(raw string) error {
 	var doc PolicyDocument
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		return fmt.Errorf("invalid policy document: %w", err)
+	}
+	if err := CheckPolicyElements(raw); err != nil {
 		return fmt.Errorf("invalid policy document: %w", err)
 	}
 	for _, stmt := range doc.Statement {
@@ -630,7 +667,7 @@ func matchCaller(principalSpec interface{}, principal string, ctx *PolicyContext
 	if matchPrincipal(principalSpec, principal, forDeny) {
 		return true
 	}
-	if ctx != nil && ctx.PrincipalArn != "" && namesArn(principalSpec, ctx.PrincipalArn) {
+	if ctx != nil && slices.ContainsFunc(ctx.CallerArns, func(arn string) bool { return namesArn(principalSpec, arn) }) {
 		return true
 	}
 	switch p := principalSpec.(type) {

@@ -32,7 +32,8 @@ import (
 //	isDeleted, deleteEpoch,     cross: they change what a later flush, rename or unlink does.
 //	isRenamed, nameTaken,
 //	linkRefresh, linkedAt
-//	truncatedBy                 dropped: only an unpublished create goes by it, which does not cross.
+//	truncatedBy, createFlags,   dropped: only an unpublished create goes by them, which does not cross.
+//	createdIn
 //	contentType                 crosses: the mime the next flush stamps.
 //	sinceBase                   crosses its scalars (truncatedTo, rewrote) when it still marks the
 //	                            current base; empty of failed-flush folds, sent chunks and sent
@@ -61,6 +62,7 @@ import (
 //	kernelSize                  dropped: not known until the next attribute reply.
 //	kernelSizeSince             dropped with it.
 //	kernelSizeReply             dropped with it.
+//	formerEnd                   dropped: a notify on its way.
 //	writeAfterTsNs              rebuilt from the entry's chunks, which hold those of the handle's
 //	                            writes: dirtyPages is empty.
 //	writebackContentError       rebuilt: bound to the per-inode flag in wfs.writebackContentErrors,
@@ -237,6 +239,8 @@ func (wfs *WFS) exportFileHandles(e *handoverEncoder, handles []*FileHandle) err
 // fallback for a handle the process has never seen, not a faithful resume).
 // lastListedName is how far the store listing reached, ahead of what the
 // kernel has consumed, so it only makes sense together with the entries.
+// That the directory has left its path here is not copied: the next listing
+// at that path finds it again.
 func (wfs *WFS) captureDirHandles() (records []*hpb.DirHandle, blockers handoverBlockers) {
 	wfs.dhMap.Lock()
 	defer wfs.dhMap.Unlock()
@@ -251,6 +255,7 @@ func (wfs *WFS) captureDirHandles() (records []*hpb.DirHandle, blockers handover
 			IsFinished:        dh.isFinished,
 			LastListedName:    dh.lastListedName,
 			SnapshotTsNs:      dh.snapshotTsNs,
+			Inode:             dh.inode.Load(),
 		}
 		for _, entry := range dh.entryStream {
 			dir, _ := entry.FullPath.DirAndName()
@@ -271,6 +276,7 @@ func restoreDirHandles(records []*hpb.DirHandle) map[DirectoryHandleId]*Director
 			lastListedName:    rec.LastListedName,
 			snapshotTsNs:      rec.SnapshotTsNs,
 		}
+		dh.inode.Store(rec.Inode)
 		for _, se := range rec.Entries {
 			dh.entryStream = append(dh.entryStream, filer.FromPbEntry(se.Dir, se.Entry))
 		}

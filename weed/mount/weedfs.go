@@ -45,13 +45,11 @@ type Option struct {
 	filerIndex int32 // align memory for atomic read/write
 	// Takeover is set for a process that takes a live mount over from another
 	// one: it gets cache directories of its own.
-	Takeover                    bool
-	FilerAddresses              []pb.ServerAddress
-	MountDirectory              string
-	FilerBucketsPath            string
-	GrpcDialOption              grpc.DialOption
-	FilerSigningKey             security.SigningKey
-	FilerSigningExpiresAfterSec int
+	Takeover         bool
+	FilerAddresses   []pb.ServerAddress
+	MountDirectory   string
+	FilerBucketsPath string
+	GrpcDialOption   grpc.DialOption
 	// FilerTokenSource, when set, authorizes every filer gRPC call, stream
 	// opening and subscription of this mount; nil keeps the connection's own
 	// credentials. It is never sent to master, volume or peer mount services.
@@ -498,6 +496,9 @@ func NewSeaweedFileSystem(option *Option) *WFS {
 	wfs.metaCache.SetPinnedChildFn(wfs.isLocalOnlyEntry)
 	wfs.metaCache.SetDropListingFn(wfs.inodeToPath.InvalidateChildrenCache)
 	wfs.metaCache.SetUncacheFn(wfs.inodeToPath.UncacheChildren)
+	wfs.metaCache.SetRemovedDirFn(wfs.noteRemovedDir)
+	wfs.metaCache.SetDirLeftFn(wfs.leftPath)
+	wfs.inodeToPath.onDirectoryFound = wfs.foundDirAgain
 	grace.OnInterrupt(func() {
 		// grace calls os.Exit(0) after all hooks, so WaitForAsyncFlush
 		// after server.Serve() would never execute.  Drain here first.
@@ -974,6 +975,9 @@ func (wfs *WFS) maybeReadEntry(ctx context.Context, inode uint64) (path util.Ful
 	}
 	entry, _, status = wfs.maybeLoadEntry(ctx, path)
 	if status == fuse.ENOENT {
+		if removed := wfs.openRemovedDir(ctx, inode, path); removed != nil {
+			return "", nil, removed, fuse.OK
+		}
 		// The filer no longer has the inode's name: the kernel looks the name
 		// up again on ESTALE.
 		status = wfs.pathlessInodeStatus(inode, status)
@@ -994,6 +998,19 @@ func (wfs *WFS) pathlessInodeStatus(inode uint64, status fuse.Status) fuse.Statu
 		return fuse.Status(syscall.ESTALE)
 	}
 	return status
+}
+
+// pathlessDirStatus is pathlessInodeStatus for a request about a name in a
+// directory, or about its listing. Another client's rename can leave the kernel
+// with an inode of the directory that has no path: a lookup found the new name
+// before the event of the rename arrived here, and gave it an inode of its own,
+// as the old name still had the directory's. A directory that this mount removed
+// keeps status: a program still in it finds nothing there.
+func (wfs *WFS) pathlessDirStatus(inode uint64, status fuse.Status) fuse.Status {
+	if wfs.removedDirEntry(inode) != nil {
+		return status
+	}
+	return wfs.pathlessInodeStatus(inode, status)
 }
 
 // isLocalOnlyEntry reports whether entry holds local-only state not yet on the
@@ -1266,15 +1283,8 @@ func (wfs *WFS) lookupEntry(ctx context.Context, fullpath util.FullPath) (*filer
 					// it, so read it from there rather than reporting a file
 					// that plainly exists as missing.
 					if fh, fhFound := wfs.fhMap.FindFileHandle(inode); fhFound {
-						// Async upload workers append chunks under this lock;
-						// hold it for reading so FromPbEntry does not walk the
-						// chunk slice mid-reallocation.
 						fh.entryLock.RLock()
-						pbEntry := fh.GetEntry().GetEntry()
-						var localEntry *filer.Entry
-						if pbEntry != nil {
-							localEntry = filer.FromPbEntry(dir, pbEntry)
-						}
+						localEntry := fh.GetEntry().filerEntry(dir)
 						fh.entryLock.RUnlock()
 						if localEntry != nil {
 							glog.V(4).Infof("lookupEntry found deferred entry on its open handle %s", fullpath)
@@ -1463,7 +1473,9 @@ func (wfs *WFS) onEntryInvalidation(invalidation meta_cache.EntryInvalidation) {
 	if entry := invalidation.Entry; entry != nil && !entry.IsDirectory && !wfs.ownEvent(invalidation) {
 		if inode, found := wfs.inodeToPath.GetInode(invalidation.Path); found {
 			if fh, open := wfs.fhMap.FindFileHandle(inode); open {
-				wfs.refreshKernelAttr(inode, wfs.handleKernelAttr(fh))
+				if !fh.formerEnd.holdsBack() { // else it asks once the page is gone
+					wfs.refreshKernelAttr(inode, wfs.handleKernelAttr(fh))
+				}
 			} else if !handled {
 				wfs.refreshKernelAttr(inode, kernelAttrOf(entry))
 			}
@@ -1486,7 +1498,7 @@ func (wfs *WFS) onEntryInvalidation(invalidation meta_cache.EntryInvalidation) {
 			moved := false
 			if !wfs.laterFileAt(invalidation, had) {
 				wfs.moveUnopened(had, invalidation.Path, func() {
-					replacedInode, moved = wfs.inodeToPath.MoveDirectory(had, invalidation.Path, invalidation.RenamedTo, invalidation.Inode, invalidation.TsNs)
+					replacedInode, moved = wfs.inodeToPath.MoveDirectory(had, invalidation.Path, invalidation.RenamedTo, invalidation.Inode, invalidation.TsNs, invalidation.RenamedNs)
 				})
 			}
 			laterDirectory = !moved
@@ -1521,6 +1533,9 @@ func (wfs *WFS) onEntryInvalidation(invalidation meta_cache.EntryInvalidation) {
 		// event is about its file is for the handle to tell.
 		handled, replacedInode, detached = wfs.invalidateOpenFileHandle(invalidation)
 	}
+	if invalidation.RenamedTo != "" && invalidation.WasDirectory {
+		wfs.followDirectories()
+	}
 	if !handled && invalidation.RenamedTo == "" && len(invalidation.LiveHardLinkId) > 0 {
 		// Otherwise the next open by nodeid resolves to the deleted name. It
 		// stays if a newer stored entry shows the file has it again.
@@ -1544,6 +1559,9 @@ func (wfs *WFS) onEntryInvalidation(invalidation meta_cache.EntryInvalidation) {
 	if invalidation.RenamedTo != "" {
 		// What still has the old name took it after the rename.
 		wfs.inodeToPath.KeepName(invalidation.Path)
+		if wfs.holdsLaterDirectoryAt(invalidation.RenamedTo, invalidation) {
+			wfs.inodeToPath.KeepName(invalidation.RenamedTo)
+		}
 	}
 	// The kernel holds a lookup of an inode without a handle as well.
 	detached = detached || len(losing) > 0 && invalidation.RenamedTo != "" && !laterDirectory
@@ -1552,6 +1570,12 @@ func (wfs *WFS) onEntryInvalidation(invalidation meta_cache.EntryInvalidation) {
 	// no other handle's lock.
 	if replacedInode != 0 {
 		wfs.markHandleReplaced(replacedInode, invalidation)
+		if invalidation.WasDirectory && !wfs.madeAfterRename(invalidation, replacedInode) {
+			// The kernel has the new name with the inode that just lost it, from
+			// a lookup that found the name before this event. It does not redo a
+			// mkdir or a symlink on ESTALE, so it looks the name up again.
+			wfs.invalidateKernelEntry(invalidation.RenamedTo)
+		}
 	}
 	if laterDirectory {
 		// The new name is the renamed directory's all the same.
@@ -1564,8 +1588,10 @@ func (wfs *WFS) onEntryInvalidation(invalidation meta_cache.EntryInvalidation) {
 	// call by path reaches the file that has the name now, or none. A removed
 	// name of a hard-linked file goes too: a flush or an open here may have
 	// moved the inode off it before this event, which then detaches nothing.
-	if detached || len(invalidation.LiveHardLinkId) > 0 ||
-		(invalidation.RenamedTo != "" && len(invalidation.HardLinkId) > 0) {
+	// So does a removed directory, which a mkdir would find there.
+	removedDir := invalidation.Deleted && invalidation.WasDirectory && invalidation.RenamedTo == "" && !wfs.ownEvent(invalidation)
+	if (detached || removedDir || len(invalidation.LiveHardLinkId) > 0 ||
+		(invalidation.RenamedTo != "" && len(invalidation.HardLinkId) > 0)) && !wfs.laterDirectoryTook(invalidation) {
 		wfs.invalidateKernelEntry(invalidation.Path)
 	}
 	if invalidation.RenamedTo == "" && !invalidation.Deleted {
@@ -1574,10 +1600,35 @@ func (wfs *WFS) onEntryInvalidation(invalidation meta_cache.EntryInvalidation) {
 	// A directory rename replayed here left what the event is about at another
 	// name.
 	if path, found := wfs.inodeToPath.TakeElsewhere(invalidation.Path, invalidation.Inode); found && path != invalidation.RenamedTo {
-		wfs.invalidateKernelEntry(invalidation.Path)
+		if !wfs.laterDirectoryTook(invalidation) {
+			wfs.invalidateKernelEntry(invalidation.Path)
+		}
 		invalidation.Path = path
 		wfs.onEntryInvalidation(invalidation)
 	}
+}
+
+// laterDirectoryTook reports whether another directory has the name that the event
+// vacated: one that was made, found or moved there since, or is just being made. The
+// kernel goes by the name alone and would drop that one, and a program that works in it
+// would lose its working directory. A mkdir enters what it made before it counts as
+// done, so whether there is one is asked first.
+func (wfs *WFS) laterDirectoryTook(vacated meta_cache.EntryInvalidation) bool {
+	if made, making := wfs.metaCache.MakingDirectory(vacated.Path); making {
+		return made != vacated.Inode // else another client had it before the mkdir has its answer
+	}
+	inode, found := wfs.inodeToPath.GetInode(vacated.Path)
+	return found && wfs.inodeToPath.IsOtherDirectory(inode, vacated.Inode)
+}
+
+// madeAfterRename reports whether the kernel has, or is about to get, another directory
+// at the new name than the renamed one or replaced, the inode the rename took it from.
+// As for laterDirectoryTook, a mkdir that is still running counts.
+func (wfs *WFS) madeAfterRename(rename meta_cache.EntryInvalidation, replaced uint64) bool {
+	if made, making := wfs.metaCache.MakingDirectory(rename.RenamedTo); making {
+		return made != rename.Inode && made != wfs.inodeToPath.DirectoryNumber(replaced)
+	}
+	return wfs.holdsLaterDirectoryAt(rename.RenamedTo, rename)
 }
 
 // renameUnhandled runs when the event of a rename has found nothing open at the
@@ -1595,15 +1646,13 @@ func (wfs *WFS) invalidateKernelEntry(path util.FullPath) {
 		return
 	}
 	dir, name := path.DirAndName()
-	dirInode, found := wfs.inodeToPath.GetInode(util.FullPath(dir))
-	if !found {
-		return
+	for _, dirInode := range wfs.inodeToPath.InodesOf(util.FullPath(dir)) {
+		wfs.sendKernelNotify(func() {
+			if status := kernelEntryNotify(server, dirInode, name); status != fuse.OK && status != fuse.ENOENT && status != fuse.ENOSYS {
+				glog.V(4).Infof("invalidate kernel lookup of %s: %v", path, status)
+			}
+		})
 	}
-	wfs.sendKernelNotify(func() {
-		if status := kernelEntryNotify(server, dirInode, name); status != fuse.OK && status != fuse.ENOENT && status != fuse.ENOSYS {
-			glog.V(4).Infof("invalidate kernel lookup of %s: %v", path, status)
-		}
-	})
 }
 
 // invalidateKernelEntrySoon is invalidateKernelEntry for a name taken off its
@@ -1629,19 +1678,7 @@ var kernelEntryNotify = func(server *fuse.Server, parent uint64, name string) fu
 // A directory the kernel has not looked up has no inode here and nothing
 // cached, so it is skipped.
 func (wfs *WFS) invalidateKernelDirListing(dir util.FullPath) {
-	server := wfs.fuseServer
-	if server == nil {
-		return
-	}
-	dirInode, found := wfs.inodeToPath.GetInode(dir)
-	if !found {
-		return
-	}
-	// ENOENT is the kernel not holding the inode, ENOSYS a kernel without the
-	// notify; neither is worth a line.
-	if status := kernelInodeNotify(server, dirInode, 0, -1); status != fuse.OK && status != fuse.ENOENT && status != fuse.ENOSYS {
-		glog.V(4).Infof("invalidate kernel listing of %s: %v", dir, status)
-	}
+	wfs.invalidateKernelListingsOf(wfs.inodeToPath.InodesOf(dir))
 }
 
 // kernelInodeNotify drops the kernel's cached attributes of an inode, and its
@@ -1656,11 +1693,17 @@ var kernelInodeNotify = func(server *fuse.Server, inode uint64, off, length int6
 // Must not run on a thread serving a kernel request, for the reasons
 // invalidateKernelDirListing gives.
 func (wfs *WFS) invalidateKernelListings() {
+	wfs.invalidateKernelListingsOf(wfs.inodeToPath.DirectoryInodes())
+}
+
+func (wfs *WFS) invalidateKernelListingsOf(dirInodes []uint64) {
 	server := wfs.fuseServer
 	if server == nil {
 		return
 	}
-	for _, inode := range wfs.inodeToPath.DirectoryInodes() {
+	for _, inode := range dirInodes {
+		// ENOENT is the kernel not holding the inode, ENOSYS a kernel without the
+		// notify; neither is worth a line.
 		if status := kernelInodeNotify(server, inode, 0, -1); status != fuse.OK && status != fuse.ENOENT && status != fuse.ENOSYS {
 			glog.V(4).Infof("invalidate kernel listing of inode %d: %v", inode, status)
 		}
@@ -2011,8 +2054,7 @@ func (wfs *WFS) invalidateOpenFileHandle(invalidation meta_cache.EntryInvalidati
 		fh.dirtyPages.Destroy()
 		fh.dirtyPages = newPageWriter(fh, wfs.option.ChunkSizeLimit)
 	}
-	fh.keepFormer(candidate)
-	fh.SetEntry(candidate)
+	fh.takePeerEntry(candidate)
 	fh.baseEntry.Store(proto.Clone(candidate).(*filer_pb.Entry))
 	fh.advanceEntryVersion(candidateTsNs, 0)
 	return
@@ -2270,11 +2312,15 @@ func (wfs *WFS) holdsHardLinkAt(path util.FullPath, hardLinkId []byte) bool {
 // laterFileAt reports whether the inode at the event's path is that of a file
 // which took the name after the event: another one than had, which had the name
 // as the event got here, or by the number a cached listing has for it. A file
-// that got the number of the one before cannot be told from it.
+// that got the number of the one before cannot be told from it. A directory is not
+// the file that the event is about either.
 func (wfs *WFS) laterFileAt(event meta_cache.EntryInvalidation, had uint64) bool {
 	inode, found := wfs.inodeToPath.GetInode(event.Path)
 	if !found || inode != had {
 		return found
+	}
+	if !event.WasDirectory && wfs.inodeToPath.IsDirectory(inode) {
+		return true
 	}
 	entry, _, newer := wfs.cachedEntrySince(event.Path, event.TsNs)
 	return newer && entry.Inode != event.Inode && inode == entry.Inode

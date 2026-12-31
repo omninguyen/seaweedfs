@@ -129,6 +129,7 @@ func populateForHandover(t *testing.T, wfs *WFS) handoverFixture {
 	// A directory handle mid-listing.
 	var dh *DirectoryHandle
 	fx.dirHandle, dh = wfs.AcquireDirectoryHandle()
+	dh.inode.Store(42)
 	dh.entryStreamOffset = 12
 	dh.lastListedName = "x2"
 	dh.snapshotTsNs = 4444
@@ -299,6 +300,9 @@ func TestHandoverRoundTrip(t *testing.T) {
 	srcDh, dstDh := src.dhMap.dir2inode[fx.dirHandle], dst.dhMap.dir2inode[fx.dirHandle]
 	if dstDh == nil || dstDh.entryStreamOffset != 12 || dstDh.lastListedName != "x2" || dstDh.snapshotTsNs != 4444 || !dstDh.isFinished || len(dstDh.entryStream) != 3 {
 		t.Fatalf("directory handle: %+v", dstDh)
+	}
+	if inode := dstDh.inode.Load(); inode == 0 || inode != srcDh.inode.Load() {
+		t.Fatalf("directory handle of inode %d, want %d", inode, srcDh.inode.Load())
 	}
 	for i, e := range srcDh.entryStream {
 		g := dstDh.entryStream[i]
@@ -872,31 +876,31 @@ func TestHandoverClassifiesEveryHandleField(t *testing.T) {
 	classified := map[string]map[string]string{
 		"FileHandle": {
 			"fh": "crosses", "counter": "crosses", "fhs": "crosses", "entry": "crosses", "entryLock": "rebuilt",
-			"entryChunkGroup": "rebuilt", "former": "dropped", "kernelSize": "dropped", "kernelSizeSince": "dropped", "kernelSizeReply": "dropped", "inode": "crosses", "wfs": "rebuilt", "pendingAppend": "crosses",
+			"entryChunkGroup": "rebuilt", "former": "dropped", "formerEnd": "dropped", "kernelSize": "dropped", "kernelSizeSince": "dropped", "kernelSizeReply": "dropped", "inode": "crosses", "wfs": "rebuilt", "pendingAppend": "crosses",
 			"pendingAppendOffset": "crosses", "writebackContentError": "rebuilt", "dirtyMetadata": "crosses",
 			"sseStage": "empty", "sseWriteErr": "empty", "sseCreate": "empty",
 			"dirtyContent": "crosses", "dirtyPages": "empty", "reader": "rebuilt", "contentType": "crosses",
 			"asyncFlushPending": "empty", "asyncFlushUid": "empty", "asyncFlushGid": "empty", "savedPath": "crosses",
 			"isDeleted": "crosses", "deleteEpoch": "crosses", "isRenamed": "crosses",
-			"nameTaken": "crosses", "truncatedBy": "dropped", "linkRefresh": "crosses", "linkedAt": "crosses", "followedRename": "dropped", "takenName": "dropped", "renamedTsNs": "crosses", "openedToWrite": "rebuilt", "pageWrites": "rebuilt", "givenUp": "rebuilt", "attrChanges": "rebuilt", "entryVersionTsNs": "crosses",
+			"nameTaken": "crosses", "truncatedBy": "dropped", "createFlags": "dropped", "createdIn": "dropped", "linkRefresh": "crosses", "linkedAt": "crosses", "followedRename": "dropped", "takenName": "dropped", "renamedTsNs": "crosses", "openedToWrite": "rebuilt", "pageWrites": "rebuilt", "givenUp": "rebuilt", "attrChanges": "rebuilt", "entryVersionTsNs": "crosses",
 			"entryVersionSignature": "crosses", "baseEntry": "crosses", "sinceBase": "crosses",
 			"chunkViewStale": "rebuilt", "dlmLock": "empty", "appendUnsettled": "empty", "appendKept": "dropped", "nonAppendWrite": "crosses", "interruptedCopy": "dropped", "pendingAttrs": "empty", "remoteInstallMu": "rebuilt", "mirrorFile": "rebuilt", "dirSaved": "dropped", "writeAfterTsNs": "rebuilt", "takenOver": "rebuilt", "leftOutTsNs": "dropped", "growth": "dropped",
 		},
 		"InodeToPath": {
-			"RWMutex": "rebuilt", "inodes": "rebuilt", "forgotten": "crosses", "forgottenInodes": "crosses", "elsewhere": "dropped",
+			"RWMutex": "rebuilt", "inodes": "rebuilt", "forgotten": "crosses", "forgottenInodes": "crosses", "elsewhere": "dropped", "removedNames": "dropped", "onDirectoryFound": "rebuilt", "dirMoves": "dropped", "dirMoved": "dropped",
 			"cacheMetaTtlSec": "config", "inode2path": "crosses", "path2inode": "rebuilt", "dirStates": "crosses",
-			"dirPaths": "rebuilt", "wasCachedDirs": "dropped", "wasCachedOrder": "dropped", "wasCachedGen": "dropped",
+			"dirPaths": "rebuilt", "fileInodes": "crosses", "wasCachedDirs": "dropped", "wasCachedOrder": "dropped", "wasCachedGen": "dropped",
 			"lostNames": "crosses", "lostNamesSwept": "dropped", "lostNamesKept": "dropped",
 		},
 		"InodeEntry": {"path": "crosses", "nlookup": "crosses", "extraPaths": "crosses"},
 		"dirState": {
-			"path": "crosses", "fileInode": "dropped", "fileInodeNs": "dropped", "isChildrenCached": "dropped", "readDirDirect": "dropped", "cachedExpiresTime": "dropped",
+			"path": "crosses", "fileInode": "dropped", "fileInodeNs": "dropped", "moves": "dropped", "storedNs": "dropped", "numberNs": "dropped", "isChildrenCached": "dropped", "readDirDirect": "dropped", "cachedExpiresTime": "dropped",
 			"lastAccess": "dropped", "lastRefresh": "dropped", "lastRebuildAttempt": "dropped",
-			"lastSectionAttempts": "dropped", "subdirCount": "crosses",
+			"lastSectionAttempts": "dropped", "subdirCount": "crosses", "sameAs": "dropped", "heldAs": "dropped",
 		},
 		"DirectoryHandle": {
-			"Mutex": "rebuilt", "isFinished": "crosses", "entryStream": "crosses", "entryStreamOffset": "crosses",
-			"lastListedName": "crosses", "snapshotTsNs": "crosses",
+			"inode": "crosses", "Mutex": "rebuilt", "isFinished": "crosses", "entryStream": "crosses", "entryStreamOffset": "crosses",
+			"lastListedName": "crosses", "snapshotTsNs": "crosses", "left": "dropped",
 		},
 		"inodeLocks": {"mu": "rebuilt", "locks": "crosses", "waiters": "empty", "wakeRefs": "empty", "dead": "rebuilt"},
 		"lockRange":  {"Start": "crosses", "End": "crosses", "Typ": "crosses", "Owner": "crosses", "Pid": "crosses", "IsFlock": "crosses"},

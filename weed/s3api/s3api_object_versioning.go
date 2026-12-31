@@ -27,6 +27,7 @@ import (
 	"github.com/seaweedfs/seaweedfs/weed/pb/filer_pb"
 	s3_constants "github.com/seaweedfs/seaweedfs/weed/s3api/s3_constants"
 	"github.com/seaweedfs/seaweedfs/weed/s3api/s3err"
+	"github.com/seaweedfs/seaweedfs/weed/s3api/s3lifecycle"
 	"github.com/seaweedfs/seaweedfs/weed/security"
 	"github.com/seaweedfs/seaweedfs/weed/util"
 	"google.golang.org/grpc/codes"
@@ -623,10 +624,20 @@ type versionCollector struct {
 	delimiter        string
 	commonPrefixes   map[string]bool
 	maxKey           string
+	// directoryMarkers has the listed null version of each key "<dir>/" and the
+	// directory's entry, until the walk meets the .versions folder of the key.
+	directoryMarkers map[string]listedDirectoryMarker
+	// unversioned marks a listing of a bucket that never had versioning.
+	unversioned bool
 	// prefetch reads the folders of a page ahead of the walk, which enters them
 	// one at a time. nil: each folder is listed when the walk gets there.
 	prefetch      *listPrefetcher
 	prefetchFiler pb.ServerAddress
+}
+
+type listedDirectoryMarker struct {
+	directory *filer_pb.Entry
+	version   *VersionEntry
 }
 
 // readAhead returns the prefetcher while its filer is the one the walk's own
@@ -643,7 +654,7 @@ func (vc *versionCollector) readAhead() *listPrefetcher {
 // descends reports whether the walk lists a folder: any that holds versions, and
 // the others unless a delimiter rolls them up, which it mostly does.
 func (vc *versionCollector) descends(entry *filer_pb.Entry) bool {
-	return entry.IsDirectory && (vc.delimiter == "" || strings.HasSuffix(entry.Name, s3_constants.VersionsFolder)) &&
+	return entry.IsDirectory && (vc.delimiter == "" || isHistoryFolder(entry, vc.unversioned)) &&
 		!strings.HasPrefix(entry.Name, s3_constants.MultipartUploadsFolder)
 }
 
@@ -896,7 +907,17 @@ func (vc *versionCollector) processVersionsDirectory(entryPath string, versionsE
 		return err
 	}
 
+	// The key "<dir>/" has its null version on the directory's entry, listed as the
+	// latest. Only one of the two is.
+	markerIsLatest := false
+	if marker, listed := vc.directoryMarkers[normalizedObjectKey]; listed {
+		markerIsLatest = !directoryKeyHoldsVersion(marker.directory, versionsEntry)
+		marker.version.IsLatest = markerIsLatest
+		delete(vc.directoryMarkers, normalizedObjectKey)
+	}
+
 	for _, version := range versions {
+		version.IsLatest = version.IsLatest && !markerIsLatest
 		versionKey := normalizedObjectKey + ":" + version.VersionId
 		if vc.seenVersionIds[versionKey] {
 			continue
@@ -930,8 +951,8 @@ func (vc *versionCollector) processExplicitDirectory(entryPath string, entry *fi
 		return
 	}
 
-	// Skip directories at or before keyMarker
-	if vc.keyMarker != "" && directoryKey <= vc.keyMarker {
+	// The null version sorts last of its key, so a page can end on another one.
+	if vc.shouldSkipObjectForMarker(directoryKey) || vc.shouldSkipVersionForMarker(directoryKey, "null") {
 		return
 	}
 
@@ -955,6 +976,10 @@ func (vc *versionCollector) processExplicitDirectory(entryPath string, entry *fi
 		StorageClass: StorageClass(vc.s3a.getStorageClassFromExtended(entry.Extended)),
 	}
 	*vc.allVersions = append(*vc.allVersions, versionEntry)
+	if vc.directoryMarkers == nil {
+		vc.directoryMarkers = map[string]listedDirectoryMarker{}
+	}
+	vc.directoryMarkers[directoryKey] = listedDirectoryMarker{directory: entry, version: versionEntry}
 }
 
 // listedPage is one page of a folder's listing.
@@ -1046,6 +1071,9 @@ func (vc *versionCollector) processRegularFile(currentPath, entryPath string, en
 			return err
 		}
 	}
+	if versionsDirEntry != nil && !isHistoryFolder(versionsDirEntry, vc.unversioned) {
+		versionsDirEntry = nil
+	}
 	if versionsDirEntry != nil && !hasVersionMeta {
 		// .versions exists but file has no version metadata - check for null version in .versions
 		versions, err := vc.getObjectVersionList(normalizedObjectKey, versionsDirEntry)
@@ -1124,6 +1152,8 @@ func (s3a *S3ApiServer) findVersionsRecursively(currentPath, relativePath string
 		delimiter:        delimiter,
 		commonPrefixes:   commonPrefixes,
 	}
+	versioned, versioningErr := s3a.isVersioningConfigured(bucket)
+	vc.unversioned = versioningErr == nil && !versioned
 
 	walked := false
 	var walkErr error
@@ -1175,7 +1205,12 @@ func (vc *versionCollector) collectVersions(currentPath, relativePath string) er
 			if !vc.descends(entry) {
 				continue
 			}
-			if key := versionsFolderKey(path.Join(relativePath, entry.Name)); strings.HasPrefix(key, vc.prefix) && key >= vc.keyMarker {
+			folder := path.Join(relativePath, entry.Name)
+			key := folder + "/"
+			if isHistoryFolder(entry, vc.unversioned) {
+				key = versionsFolderKey(folder)
+			}
+			if strings.HasPrefix(key, vc.prefix) && key >= vc.keyMarker {
 				vc.readAhead().add(currentPath + "/" + entry.Name)
 			}
 		}
@@ -1199,7 +1234,7 @@ func (vc *versionCollector) collectVersions(currentPath, relativePath string) er
 			// A .versions directory stands for the key it holds the versions of: the
 			// prefix and the delimiter apply to that key, not to the directory's name.
 			fullKey := entryPath
-			isVersionsDirectory := entry.IsDirectory && strings.HasSuffix(entry.Name, s3_constants.VersionsFolder)
+			isVersionsDirectory := isHistoryFolder(entry, vc.unversioned)
 			if isVersionsDirectory {
 				fullKey = strings.TrimSuffix(entryPath, s3_constants.VersionsFolder)
 				if !strings.HasPrefix(fullKey, vc.prefix) {
@@ -1370,13 +1405,16 @@ func (vc *versionCollector) getObjectVersionList(object string, versionsEntry *f
 				continue
 			}
 
-			versionIdBytes, hasVersionId := entry.Extended[s3_constants.ExtVersionIdKey]
+			_, hasVersionId := entry.Extended[s3_constants.ExtVersionIdKey]
 			if !hasVersionId {
 				glog.V(2).Infof("getObjectVersionList: entry %d has no version ID, skipping", i)
 				continue
 			}
 
-			versionId := string(versionIdBytes)
+			versionId := versionIdFromEntry(entry)
+			if versionId == "" {
+				continue // the object of a key below this folder
+			}
 
 			// Check for duplicate version IDs and skip if already seen
 			if seenVersionIds[versionId] {
@@ -1504,12 +1542,17 @@ func (s3a *S3ApiServer) deleteSpecificObjectVersion(ctx context.Context, bucket,
 		bucketDir := s3a.bucketDir(bucket)
 
 		// Check if the object exists
-		if _, err := lookup(bucketDir, normalizedObject); err != nil {
+		entry, err := lookup(bucketDir, normalizedObject)
+		if err != nil {
 			if !errors.Is(err, filer_pb.ErrNotFound) {
 				return fmt.Errorf("look up null version %s: %w", normalizedObject, err)
 			}
 			// Object doesn't exist - this is OK for delete operations (idempotent)
 			glog.V(2).Infof("deleteSpecificObjectVersion: null version object %s already deleted or doesn't exist", normalizedObject)
+			return nil
+		}
+		// getSpecificObjectVersion finds no null version here, so no lock was checked.
+		if !isNullVersionObject(entry, normalizedObject) {
 			return nil
 		}
 
@@ -1709,6 +1752,32 @@ func (s3a *S3ApiServer) tryRepointEmptyLatestPointer(bucket, object string) (cha
 	return false, nil
 }
 
+// nullVersionIsNext reports whether the key has a null version, the object stored
+// at its own path, that was written after newest, the newest of the versions that
+// stay when the latest one goes, or nil. It is the next one then.
+func (s3a *S3ApiServer) nullVersionIsNext(ctx context.Context, bucket, normalizedObject string, newest *filer_pb.Entry) (bool, error) {
+	var null *filer_pb.Entry
+	if err := retryFilerOp(ctx, "nullVersionIsNext.getEntry", func() (getErr error) {
+		null, getErr = s3a.getObjectEntryRoutedByKey(bucket, normalizedObject)
+		return getErr
+	}); err != nil {
+		if isFilerNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("look up null version of %s: %w", normalizedObject, err)
+	}
+	return isNullVersionObject(null, normalizedObject) && nullObjectWins(null, newest), nil
+}
+
+// makeNullVersionLatest has the attributes of a .versions entry name no version as
+// the latest, but the null version.
+func makeNullVersionLatest(extended map[string][]byte) {
+	delete(extended, s3_constants.ExtLatestVersionIdKey)
+	delete(extended, s3_constants.ExtLatestVersionFileNameKey)
+	clearCachedVersionMetadata(extended)
+	extended[s3_constants.ExtNullVersionIsLatestKey] = []byte("true")
+}
+
 // repointLatestBeforeDeletion is the "option 1" pre-step for deleting a
 // version that the .versions/ pointer currently names. It scans the
 // directory to find the next-newest version excluding the one about to
@@ -1747,6 +1816,7 @@ func (s3a *S3ApiServer) repointLatestBeforeDeletion(ctx context.Context, bucket,
 		newLatestVersionId    string
 		newLatestVersionFile  string
 		newLatestIsDeleteMark bool
+		scan                  latestVersionScan
 		startFrom             string
 	)
 	for {
@@ -1769,22 +1839,17 @@ func (s3a *S3ApiServer) repointLatestBeforeDeletion(ctx context.Context, bucket,
 			if !ok {
 				continue
 			}
-			vid := string(vidBytes)
-			if vid == versionIdToDelete {
+			if string(vidBytes) == versionIdToDelete {
 				continue
 			}
-			if newLatestVersionId == "" || compareVersionIds(vid, newLatestVersionId) < 0 {
-				newLatestEntry = entry
-				newLatestVersionId = vid
-				newLatestVersionFile = entry.Name
-				newLatestIsDeleteMark = string(entry.Extended[s3_constants.ExtDeleteMarkerKey]) == "true"
-			}
+			scan.add(entry)
 		}
 		if isLast || len(entries) == 0 {
 			break
 		}
 		startFrom = entries[len(entries)-1].Name
 	}
+	newLatestEntry, newLatestVersionId, newLatestVersionFile, newLatestIsDeleteMark = scan.latest()
 
 	// Re-fetch the .versions/ entry so the CAS persist below sees the
 	// most recent Extended state. Distinguish NotFound (directory
@@ -1814,7 +1879,14 @@ func (s3a *S3ApiServer) repointLatestBeforeDeletion(ctx context.Context, bucket,
 		return false, false, nil
 	}
 
-	if newLatestEntry != nil {
+	nullIsNext, nullErr := s3a.nullVersionIsNext(ctx, bucket, normalizedObject, newLatestEntry)
+	if nullErr != nil {
+		return false, false, nullErr
+	}
+	if nullIsNext {
+		makeNullVersionLatest(versionsEntry.Extended)
+		glog.V(2).Infof("repointLatestBeforeDeletion: %s/%s pre-roll to the null version before deleting %s", bucket, normalizedObject, versionIdToDelete)
+	} else if newLatestEntry != nil {
 		// Multi-version: repoint to the prior latest.
 		versionsEntry.Extended[s3_constants.ExtLatestVersionIdKey] = []byte(newLatestVersionId)
 		versionsEntry.Extended[s3_constants.ExtLatestVersionFileNameKey] = []byte(newLatestVersionFile)
@@ -1841,7 +1913,7 @@ func (s3a *S3ApiServer) repointLatestBeforeDeletion(ctx context.Context, bucket,
 	}); mkErr != nil {
 		return false, false, fmt.Errorf("persist repointed pointer: %w", mkErr)
 	}
-	if newLatestEntry != nil {
+	if newLatestEntry != nil && !nullIsNext {
 		s3a.clearVersionNoncurrent(versionsDir, newLatestVersionFile)
 	}
 
@@ -2027,6 +2099,7 @@ func (s3a *S3ApiServer) updateLatestVersionAfterDeletion(ctx context.Context, bu
 		latestVersionId       string
 		latestVersionFileName string
 		latestIsDeleteMarker  bool
+		scan                  latestVersionScan
 		totalEntries          int
 		orphanCount           int
 		orphanSamples         []string
@@ -2046,14 +2119,7 @@ func (s3a *S3ApiServer) updateLatestVersionAfterDeletion(ctx context.Context, bu
 			return fmt.Errorf("failed to list versions: %w", err)
 		}
 		totalEntries += len(entries)
-		if pageEntry, pageId, pageFile, pageDM := selectLatestVersion(entries); pageEntry != nil {
-			if latestVersionEntry == nil || compareVersionIds(pageId, latestVersionId) < 0 {
-				latestVersionEntry = pageEntry
-				latestVersionId = pageId
-				latestVersionFileName = pageFile
-				latestIsDeleteMarker = pageDM
-			}
-		}
+		scan.add(entries...)
 		// Count entries with no derivable version id as orphans for diagnostics,
 		// using the same detection as selectLatestVersion.
 		for _, e := range entries {
@@ -2073,6 +2139,7 @@ func (s3a *S3ApiServer) updateLatestVersionAfterDeletion(ctx context.Context, bu
 		}
 		startFrom = entries[len(entries)-1].Name
 	}
+	latestVersionEntry, latestVersionId, latestVersionFileName, latestIsDeleteMarker = scan.latest()
 
 	if totalEntries > 0 && latestVersionEntry == nil {
 		// The scan saw entries but none were valid version blobs. This is
@@ -2106,13 +2173,21 @@ func (s3a *S3ApiServer) updateLatestVersionAfterDeletion(ctx context.Context, bu
 	}
 
 	if latestVersionEntry != nil {
-		// Update metadata to point at the new latest (content version or
-		// delete marker — whichever is chronologically newest).
-		versionsEntry.Extended[s3_constants.ExtLatestVersionIdKey] = []byte(latestVersionId)
-		versionsEntry.Extended[s3_constants.ExtLatestVersionFileNameKey] = []byte(latestVersionFileName)
-		setCachedListMetadata(versionsEntry, latestVersionEntry)
-
-		glog.V(2).Infof("updateLatestVersionAfterDeletion: new latest version for %s/%s is %s (deleteMarker=%v)", bucket, object, latestVersionId, latestIsDeleteMarker)
+		// Update metadata to point at the new latest (content version,
+		// delete marker or null version — whichever is chronologically newest).
+		nullIsNext, nullErr := s3a.nullVersionIsNext(ctx, bucket, object, latestVersionEntry)
+		if nullErr != nil {
+			return nullErr
+		}
+		if nullIsNext {
+			makeNullVersionLatest(versionsEntry.Extended)
+			glog.V(2).Infof("updateLatestVersionAfterDeletion: the null version of %s/%s is the latest", bucket, object)
+		} else {
+			versionsEntry.Extended[s3_constants.ExtLatestVersionIdKey] = []byte(latestVersionId)
+			versionsEntry.Extended[s3_constants.ExtLatestVersionFileNameKey] = []byte(latestVersionFileName)
+			setCachedListMetadata(versionsEntry, latestVersionEntry)
+			glog.V(2).Infof("updateLatestVersionAfterDeletion: new latest version for %s/%s is %s (deleteMarker=%v)", bucket, object, latestVersionId, latestIsDeleteMarker)
+		}
 		if err := retryFilerOp(ctx, "updateLatestVersionAfterDeletion.mkFile", func() error {
 			return s3a.mkFile(bucketDir, versionsObjectPath, versionsEntry.Chunks, func(updatedEntry *filer_pb.Entry) {
 				updatedEntry.Extended = versionsEntry.Extended
@@ -2122,7 +2197,9 @@ func (s3a *S3ApiServer) updateLatestVersionAfterDeletion(ctx context.Context, bu
 		}); err != nil {
 			return fmt.Errorf("failed to update .versions directory metadata: %w", err)
 		}
-		s3a.clearVersionNoncurrent(versionsDir, latestVersionFileName)
+		if !nullIsNext {
+			s3a.clearVersionNoncurrent(versionsDir, latestVersionFileName)
+		}
 	} else {
 		// No version-tagged entries remain - try to delete the .versions
 		// directory. rm is non-recursive, so any stray non-version entries
@@ -2460,6 +2537,10 @@ func (s3a *S3ApiServer) doGetLatestObjectVersion(bucket, object string, maxRetri
 		}
 		return nil, fmt.Errorf("failed to get latest version file %s: %w", latestVersionPath, err)
 	}
+	if versionIdFromEntry(latestVersionEntry) == "" {
+		// The pointer names the object of another key.
+		return s3a.recoverLatestVersionWithoutPointer(bucket, normalizedObject, versionsEntry)
+	}
 
 	return attachResolvedVersionId(latestVersionEntry, latestVersionId), nil
 }
@@ -2529,22 +2610,52 @@ func SelectLatestVersionId(entries []*filer_pb.Entry) string {
 	return versionId
 }
 
-// versionIdFromEntry returns a .versions child entry's version id, preferring
-// the Seaweed-X-Amz-Version-Id attribute and falling back to the v_<versionId>
-// file name so entries written outside the normal PUT path still self-heal.
+// versionIdFromEntry returns a .versions child entry's version id, or "" for the
+// object of another key. A file without the Seaweed-X-Amz-Version-Id attribute counts
+// when its name has a generated id, so entries written outside the normal PUT path
+// still self-heal.
 func versionIdFromEntry(entry *filer_pb.Entry) string {
 	if entry == nil || entry.IsDirectory {
 		return ""
 	}
-	if entry.Extended != nil {
-		if versionIdBytes, ok := entry.Extended[s3_constants.ExtVersionIdKey]; ok && len(versionIdBytes) > 0 {
-			return string(versionIdBytes)
+	versionId := s3lifecycle.VersionIDOfFile(entry.Name, entry.Extended)
+	if len(entry.Extended[s3_constants.ExtVersionIdKey]) == 0 && versionId != "null" && getVersionTimestamp(versionId) == 0 {
+		return ""
+	}
+	return versionId
+}
+
+// latestVersionScan finds the newest version of a .versions folder, whatever the
+// order and the pages of its listing. The ids tell which one that is, except for the
+// delete marker that is the null version: only its time does. A comparison that mixes
+// the two is not transitive, so the marker is kept apart until all entries are seen.
+type latestVersionScan struct {
+	version, nullMarker *filer_pb.Entry
+}
+
+func (s *latestVersionScan) add(entries ...*filer_pb.Entry) {
+	for _, entry := range entries {
+		switch versionId := versionIdFromEntry(entry); {
+		case versionId == "":
+		case versionId == "null":
+			s.nullMarker = entry
+		case s.version == nil || compareVersionIds(versionId, versionIdFromEntry(s.version)) < 0:
+			s.version = entry
 		}
 	}
-	if versionId, ok := strings.CutPrefix(entry.Name, "v_"); ok {
-		return versionId
+}
+
+// latest returns the newest of the entries added, or nil. The times are in seconds:
+// at a tie the null version is the older one.
+func (s *latestVersionScan) latest() (latestEntry *filer_pb.Entry, latestVersionId, latestVersionFileName string, isDeleteMarker bool) {
+	latestEntry = s.version
+	if s.nullMarker != nil && (latestEntry == nil || s.nullMarker.GetAttributes().GetMtime() > latestEntry.GetAttributes().GetMtime()) {
+		latestEntry = s.nullMarker
 	}
-	return ""
+	if latestEntry == nil {
+		return nil, "", "", false
+	}
+	return latestEntry, versionIdFromEntry(latestEntry), latestEntry.Name, string(latestEntry.Extended[s3_constants.ExtDeleteMarkerKey]) == "true"
 }
 
 // selectLatestVersion returns the chronologically newest entry with a version
@@ -2557,21 +2668,9 @@ func versionIdFromEntry(entry *filer_pb.Entry) string {
 // promoting a delete marker keeps S3 semantics — downstream handlers observe
 // ExtDeleteMarkerKey on the returned entry and respond with NoSuchKey.
 func selectLatestVersion(entries []*filer_pb.Entry) (latestEntry *filer_pb.Entry, latestVersionId, latestVersionFileName string, isDeleteMarker bool) {
-	for _, entry := range entries {
-		versionId := versionIdFromEntry(entry)
-		if versionId == "" {
-			continue
-		}
-
-		// compareVersionIds returns negative when the first arg is newer
-		if latestVersionId == "" || compareVersionIds(versionId, latestVersionId) < 0 {
-			latestVersionId = versionId
-			latestVersionFileName = entry.Name
-			latestEntry = entry
-			isDeleteMarker = entry.Extended != nil && string(entry.Extended[s3_constants.ExtDeleteMarkerKey]) == "true"
-		}
-	}
-	return
+	var scan latestVersionScan
+	scan.add(entries...)
+	return scan.latest()
 }
 
 // entryLister is the shared signature of s3a.list and versionCollector.list.
@@ -2596,26 +2695,20 @@ func (s3a *S3ApiServer) objectScopedLister(bucket, object string) entryLister {
 }
 
 func scanLatestVersionEntry(list entryLister, versionsDir string) (latestEntry *filer_pb.Entry, latestVersionId, latestVersionFileName string, isDeleteMarker bool, err error) {
+	var scan latestVersionScan
 	startFrom := ""
 	for {
 		entries, isLast, listErr := list(versionsDir, "", startFrom, false, filer.PaginationSize)
 		if listErr != nil {
 			return nil, "", "", false, fmt.Errorf("list %s: %w", versionsDir, listErr)
 		}
-		if pageEntry, pageId, pageFile, pageDM := selectLatestVersion(entries); pageEntry != nil {
-			if latestEntry == nil || compareVersionIds(pageId, latestVersionId) < 0 {
-				latestEntry = pageEntry
-				latestVersionId = pageId
-				latestVersionFileName = pageFile
-				isDeleteMarker = pageDM
-			}
-		}
+		scan.add(entries...)
 		if isLast || len(entries) == 0 {
-			break
+			latestEntry, latestVersionId, latestVersionFileName, isDeleteMarker = scan.latest()
+			return
 		}
 		startFrom = entries[len(entries)-1].Name
 	}
-	return
 }
 
 // healStaleLatestVersionPointer is invoked when the .versions directory metadata
@@ -2819,6 +2912,23 @@ func (s3a *S3ApiServer) lookupEntryOnOwner(owner pb.ServerAddress, dir, name str
 	return s3a.lookupEntryOnFiler(ctx, owner, dir, name)
 }
 
+// nullVersionOnOwner reads the null version on the write owner alone, asking it
+// even while reads skip it as unreachable.
+func (s3a *S3ApiServer) nullVersionOnOwner(owner pb.ServerAddress, bucket, object string) (*filer_pb.Entry, error) {
+	normalizedObject := s3_constants.NormalizeObjectKey(object)
+	dir, name := util.NewFullPath(s3a.bucketDir(bucket), normalizedObject).DirAndName()
+	ctx, cancel := s3a.routedProbeContext(owner)
+	defer cancel()
+	entry, err := s3a.lookupEntryOnFiler(ctx, owner, dir, name)
+	if err != nil {
+		return nil, err
+	}
+	if !isNullVersionObject(entry, normalizedObject) {
+		return nil, filer_pb.ErrNotFound
+	}
+	return entry, nil
+}
+
 // latestVersionOnOwner asks the write owner alone for the current version of an
 // object without a usable latest pointer: the null object, unless nullCounts is
 // false, or else the newest version file. versionFile is empty for the null
@@ -2983,6 +3093,11 @@ func (s3a *S3ApiServer) getLatestVersionEntryFromDirectoryEntry(bucket, object s
 	}
 
 	latestVersionId := string(latestVersionIdBytes)
+	latestVersionFileBytes, hasLatestVersionFile := versionsDirEntry.Extended[s3_constants.ExtLatestVersionFileNameKey]
+	if latestVersionId == "null" || hasLatestVersionFile && string(latestVersionFileBytes) != s3a.getVersionFileName(latestVersionId) {
+		// Only a delete marker is a "null" version here, so this names the object of another key.
+		return s3a.recoverLatestListEntryByScan(bucket, normalizedObject, nullVersionIsLatest(versionsDirEntry))
+	}
 
 	// Try to use cached metadata for zero-copy list (single-scan efficiency)
 	sizeBytes, hasSize := versionsDirEntry.Extended[s3_constants.ExtLatestVersionSizeKey]
@@ -3038,7 +3153,6 @@ func (s3a *S3ApiServer) getLatestVersionEntryFromDirectoryEntry(bucket, object s
 	}
 
 	// Fallback: fetch version file if cached metadata not available (for older versions)
-	latestVersionFileBytes, hasLatestVersionFile := versionsDirEntry.Extended[s3_constants.ExtLatestVersionFileNameKey]
 	if !hasLatestVersionFile {
 		return s3a.recoverLatestListEntryByScan(bucket, normalizedObject, nullVersionIsLatest(versionsDirEntry))
 	}
@@ -3085,9 +3199,10 @@ func (s3a *S3ApiServer) getLatestVersionEntryFromDirectoryEntry(bucket, object s
 // version, since second-resolution mtimes cannot order same-second writes and
 // an intentional null carries the ExtNullVersionIsLatestKey signal. The
 // NoncurrentSinceNs demotion stamp is deliberately not consulted: promotions
-// do not clear it, so it does not prove the null displaced the version.
+// do not clear it, so it does not prove the null displaced the version. A null
+// delete marker next to the null object is one the object's write replaced.
 func nullObjectWins(regular, latest *filer_pb.Entry) bool {
-	if latest == nil {
+	if latest == nil || versionIdFromEntry(latest) == "null" {
 		return true
 	}
 	return regular.GetAttributes().GetMtime() > latest.GetAttributes().GetMtime()

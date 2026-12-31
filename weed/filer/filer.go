@@ -79,6 +79,9 @@ type Filer struct {
 	// PeerContext supplies fresh per-call authentication for filer-owned RPCs.
 	// Set it before bootstrap or peer aggregation starts.
 	PeerContext func(context.Context) context.Context
+	// PeerPingContext authenticates a Ping when a peer refuses PeerContext, as it
+	// does when the clock of this host is far off; nil: nothing does.
+	PeerPingContext func(context.Context) context.Context
 	// PeerSubscriptionContext authenticates peer metadata subscriptions; when
 	// nil, PeerContext is used.
 	PeerSubscriptionContext func(context.Context) context.Context
@@ -121,6 +124,7 @@ type Filer struct {
 	metaLogClock                  keptMetaLogClock
 	restoredMetaLog               restoredMetaLog
 	remoteTombstones              *remoteDeletionTombstones
+	replayedDeletes               replayedDeletes
 	// EntryLockTable serializes mutations per entry path. The filer server
 	// holds it across local read-modify-write mutations and the meta
 	// aggregator across a replayed peer change's check-and-apply, so the two
@@ -351,7 +355,7 @@ func (f *Filer) MaybeBootstrapFromOnePeer(ctx context.Context, self pb.ServerAdd
 			if peerTsNs == 0 {
 				peerTsNs = entry.Attr.Mtime.UnixNano()
 			}
-			return f.applyTraversedEntry(ctx, entry, peerTsNs)
+			return f.applyTraversedEntry(ctx, pb.ServerAddress(earliestNode.Address), entry, peerTsNs)
 		})
 	})
 
@@ -376,13 +380,13 @@ func (f *Filer) AggregateFromPeers(self pb.ServerAddress, existingNodes []*maste
 	f.MetaAggregator.MetaLogBuffer.MarkEvictedThrough(startFrom.UnixNano())
 	f.keepMetaLogClock(LogFlushInterval)
 	go f.loopKeepMetaLogClock()
-	f.MasterClient.SetOnPeerUpdateFn(func(update *master_pb.ClusterNodeUpdate, startFrom time.Time) {
+	f.MasterClient.SetOnPeerUpdateFn(func(update *master_pb.ClusterNodeUpdate, _ time.Time) {
 		if update.NodeType != cluster.FilerType {
 			return
 		}
 		// Lock ring is now managed by the master via LockRingUpdate,
 		// so we no longer call AddServer/RemoveServer here.
-		f.MetaAggregator.OnPeerUpdate(update, startFrom)
+		f.MetaAggregator.OnPeerUpdate(update, f.Now())
 	})
 	f.MasterClient.SetOnLockRingUpdateFn(func(update *master_pb.LockRingUpdate) {
 		var servers []pb.ServerAddress
@@ -516,9 +520,6 @@ func (f *Filer) SetStore(store FilerStore) (isFresh bool) {
 	f.Store = wrapper
 
 	isFresh = f.setOrLoadFilerStoreSignature(store)
-	f.replayUnflushedMetaLog()
-	f.restoreMetaLogClock()
-	f.keepMetaLogClock(LogFlushInterval) // before anything can be stamped
 
 	// Recover deletions that were pending when a previous process died, and keep
 	// the durable ledger snapshotted while running (see filer_deletion_persist.go).
@@ -612,6 +613,14 @@ func (f *Filer) TransactionCovers(ctx context.Context, paths ...util.FullPath) b
 	}
 	fsw, ok := f.Store.(*FilerStoreWrapper)
 	return ok && fsw.transactionCovers(paths...)
+}
+
+// HasTransaction reports whether the store began a transaction for ctx, which is
+// from BeginTransaction. A store without transactions keeps what is written under
+// ctx, also when that is rolled back.
+func (f *Filer) HasTransaction(ctx context.Context) bool {
+	begun, _ := ctx.Value(transactionBegunKey{}).(bool)
+	return begun
 }
 
 // RefusesConflictingCommits reports whether a store transaction begun under ctx
@@ -799,7 +808,7 @@ func (f *Filer) CreateEntry(ctx context.Context, entry *Entry, existing *Entry, 
 	// On abort, release the stamp this call made — one the entry already
 	// carried is a concurrent mutation's and stays for its own event.
 	defer func() {
-		if !emitted && stamped {
+		if !emitted && stamped && ctx.Value(failedStampKeptKey{}) == nil {
 			f.releaseEntryCommitTsNs(entry.CommitTsNs)
 		}
 	}()
@@ -913,24 +922,25 @@ func (f *Filer) CreateEntry(ctx context.Context, entry *Entry, existing *Entry, 
 // directory. So the target is read again right before the write and a
 // directory is refused, as the lookup would have refused it. Such a store has
 // no conditional write: this leaves the window that a delete-first rename has
-// between its own read of the target and its delete.
-func (f *Filer) ReplaceFileForRename(ctx context.Context, entry *Entry, maxFilenameLength uint32) error {
+// between its own read of the target and its delete. That last read is returned
+// as replaced.
+func (f *Filer) ReplaceFileForRename(ctx context.Context, entry *Entry, maxFilenameLength uint32) (replaced *Entry, err error) {
 	ctx = f.syncWriteContext(ctx, entry.FullPath)
 	if entry.FullPath.IsLongerFileName(maxFilenameLength) {
-		return filer_pb.ErrEntryNameTooLong
+		return nil, filer_pb.ErrEntryNameTooLong
 	}
 	if entry.FullPath.HasDotSegment() {
-		return fmt.Errorf("invalid path %s", entry.FullPath)
+		return nil, fmt.Errorf("invalid path %s", entry.FullPath)
 	}
 	current, currentFromStore, findErr := f.findEntry(context.WithValue(ctx, lazyFetchContextKey{}, true), entry.FullPath)
 	if findErr != nil && !errors.Is(findErr, filer_pb.ErrNotFound) {
-		return fmt.Errorf("find entry %s: %w", entry.FullPath, findErr)
+		return nil, fmt.Errorf("find entry %s: %w", entry.FullPath, findErr)
 	}
 	if current != nil && current.IsDirectory() {
-		return fmt.Errorf("%s: %w", entry.FullPath, filer_pb.ErrExistingIsDirectory)
+		return nil, fmt.Errorf("%s: %w", entry.FullPath, filer_pb.ErrExistingIsDirectory)
 	}
 	if err := CheckLockMark(ctx, current, entry); err != nil {
-		return err
+		return nil, err
 	}
 	if entry.Attr.Atime.IsZero() {
 		entry.Attr.Atime = entryInitialAtime(entry.Attr)
@@ -950,16 +960,16 @@ func (f *Filer) ReplaceFileForRename(ctx context.Context, entry *Entry, maxFilen
 	}
 	if err := insert(ctx, entry); err != nil {
 		glog.ErrorfCtx(ctx, "replace entry %s: %v", entry.FullPath, err)
-		return fmt.Errorf("replace entry %s: %w", entry.FullPath, err)
+		return current, fmt.Errorf("replace entry %s: %w", entry.FullPath, err)
 	}
 	// as in CreateEntry, parents go after the entry
 	dirParts := strings.Split(string(entry.FullPath), "/")
 	if err := f.ensureParentDirectoryEntry(ctx, entry, dirParts, len(dirParts)-1, false); err != nil {
 		glog.ErrorfCtx(ctx, "create parent directories of %s: %v", entry.FullPath, err)
-		return err
+		return current, err
 	}
 	stats.FilerObjectSizeBytesHistogram.Observe(float64(entry.Size()))
-	return nil
+	return current, nil
 }
 
 // lockDirectoryCreate holds the path's directoryCreateLock; the returned
@@ -1066,18 +1076,28 @@ func (f *Filer) ensureParentDirectoryEntry(ctx context.Context, entry *Entry, di
 		f.stampEntryCommitTsNs(dirEntry)
 		mkdirErr := f.Store.InsertEntry(ctx, dirEntry)
 		unlock()
-		if mkdirErr != nil {
-			f.releaseEntryCommitTsNs(dirEntry.CommitTsNs)
-			if fEntry, err := f.FindEntry(findCtx, util.FullPath(dirPath)); err == filer_pb.ErrNotFound || fEntry == nil {
+		made := mkdirErr == nil
+		if !made {
+			fEntry, err := f.FindEntry(findCtx, util.FullPath(dirPath))
+			// the row can be this write's own, stored before it failed
+			made = fEntry != nil && fEntry.CommitTsNs == dirEntry.CommitTsNs
+			if !made {
+				f.releaseEntryCommitTsNs(dirEntry.CommitTsNs)
+			}
+			if err == filer_pb.ErrNotFound || fEntry == nil {
 				glog.V(3).InfofCtx(ctx, "mkdir %s: %v", dirPath, mkdirErr)
 				return fmt.Errorf("mkdir %s: %w", dirPath, mkdirErr)
 			}
-		} else if !metadataEventsSuppressed(ctx) && !strings.HasPrefix("/"+util.Join(dirParts[:]...), SystemLogDir) {
-			f.NotifyUpdateEvent(ctx, nil, dirEntry, false, isFromOtherCluster, nil)
-		} else if !recordCreatedParent(ctx, dirEntry) {
-			// No event adopts this stamp: a suppressing caller covers only its
-			// own entry, unless it collects the parents created on the way.
-			f.releaseEntryCommitTsNs(dirEntry.CommitTsNs)
+		}
+		// a directory another writer made is announced by that writer
+		if made {
+			if !metadataEventsSuppressed(ctx) && !strings.HasPrefix("/"+util.Join(dirParts[:]...), SystemLogDir) {
+				f.NotifyUpdateEvent(ctx, nil, dirEntry, false, isFromOtherCluster, nil)
+			} else if !recordCreatedParent(ctx, dirEntry) {
+				// No event adopts this stamp: a suppressing caller covers only its
+				// own entry, unless it collects the parents created on the way.
+				f.releaseEntryCommitTsNs(dirEntry.CommitTsNs)
+			}
 		}
 		if !f.TransactionCovers(ctx, dirEntry.FullPath) {
 			// Its parent was looked up before this directory was stored, so
@@ -1250,6 +1270,9 @@ func (f *Filer) updateEntry(ctx context.Context, oldEntry, entry *Entry, isFromO
 			entry.Remote = proto.Clone(entry.Remote).(*filer_pb.RemoteEntry)
 			entry.Remote.LastLocalSyncTsNs = 0
 		}
+		if len(entry.HardLinkId) > 0 && bytes.Equal(entry.HardLinkId, oldEntry.HardLinkId) {
+			ctx = WithLinkCountRead(ctx, oldEntry.HardLinkCounter)
+		}
 	}
 	if entry.Attr.Atime.IsZero() {
 		entry.Attr.Atime = entryInitialAtime(entry.Attr)
@@ -1334,14 +1357,14 @@ func (f *Filer) findEntry(ctx context.Context, p util.FullPath) (entry *Entry, f
 					if ctx.Value(lookupWritesContextKey{}) != nil {
 						return nil, false, ErrLookupNeedsWrite
 					}
-					if delErr := f.doDeleteEntryMetaAndData(ctx, entry, true, false, nil); delErr != nil {
-						glog.ErrorfCtx(ctx, "FindEntry doDeleteEntryMetaAndData %s failed: %v", entry.FullPath, delErr)
-					} else {
-						gone = true
+					var delErr error
+					if gone, delErr = f.deleteIfS3Expired(ctx, entry); delErr != nil {
+						glog.ErrorfCtx(ctx, "FindEntry deleteIfS3Expired %s failed: %v", entry.FullPath, delErr)
 					}
 				}
-				// The row still stands where the transaction keeps it or the delete
-				// failed, and a write replacing it owes that entry its hard link.
+				// The row still stands where the transaction keeps it, the delete
+				// failed or another filer wrote it again, and a write replacing it
+				// owes that entry its hard link.
 				return nil, gone, filer_pb.ErrNotFound
 			}
 		} else if entry.Crtime.Add(time.Duration(entry.TtlSec) * time.Second).Before(time.Now()) {

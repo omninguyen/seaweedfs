@@ -401,15 +401,15 @@ func resolveAggReadHoldTsNs(peerLowWatermarkTsNs, nowTsNs int64, settledHorizon 
 	return horizonTsNs
 }
 
-// lastKnownHold asks for the hold only for an entry past the last answer. What
-// the log was complete through then, it still is. Asking takes the lock that the
-// peers' streams need for every event they bring, so a hundred subscribers must
-// not do it for every entry each of them gets.
-func lastKnownHold(ask func() int64) func(entryTsNs int64) int64 {
-	var holdTsNs int64
+// lastKnownHold asks for the hold only for an entry past the last answer, or
+// after a peer joined, which may still bring earlier entries. Asking takes the
+// lock that the peers' streams need for every event they bring, so a hundred
+// subscribers must not do it for every entry each of them gets.
+func lastKnownHold(ask, peerJoins func() int64) func(entryTsNs int64) int64 {
+	var holdTsNs, askedAtJoins int64
 	return func(entryTsNs int64) int64 {
-		if entryTsNs > holdTsNs {
-			holdTsNs = ask()
+		if joins := peerJoins(); entryTsNs > holdTsNs || joins != askedAtJoins {
+			holdTsNs, askedAtJoins = ask(), joins
 		}
 		return holdTsNs
 	}
@@ -840,15 +840,9 @@ func (fs *FilerServer) SubscribeMetadata(req *filer_pb.SubscribeMetadataRequest,
 	// Each read path holds at its own watermark: persisted logs are complete
 	// only up to every peer's flush watermark, the ring only up to every
 	// peer's delivery watermark.
-	askMemHold := func() int64 {
-		return resolveAggReadHoldTsNs(fs.filer.MetaAggregator.PeerLowWatermarkTsNs(), time.Now().UnixNano(), metadataGapSettledHorizon)
-	}
-	holdMemTsNs := lastKnownHold(askMemHold)
-	if req.UntilNs != 0 {
-		// The end of such a read says that it had all events until then, so it
-		// waits for what a peer that comes back meanwhile still brings.
-		holdMemTsNs = func(int64) int64 { return askMemHold() }
-	}
+	holdMemTsNs := lastKnownHold(func() int64 {
+		return resolveAggReadHoldTsNs(fs.filer.MetaAggregator.PeerLowWatermarkTsNs(), fs.filer.Now().UnixNano(), metadataGapSettledHorizon)
+	}, fs.filer.MetaAggregator.PeerJoins)
 	// deliveredUpToTsNs tracks the newest position actually handed to the
 	// sender (or intentionally skipped by the gap machinery), so a held read
 	// can rewind to a position that skips nothing.
@@ -963,7 +957,7 @@ func (fs *FilerServer) SubscribeMetadata(req *filer_pb.SubscribeMetadataRequest,
 		// Observe the flush low-watermark before the pass lists files (see
 		// diskPassHoldTsNs above).
 		diskPassFlushLowTsNs = fs.filer.MetaAggregator.PeerLowFlushWatermarkTsNs()
-		diskPassHoldTsNs = resolveAggReadHoldTsNs(diskPassFlushLowTsNs, time.Now().UnixNano(), metadataGapSettledHorizon)
+		diskPassHoldTsNs = resolveAggReadHoldTsNs(diskPassFlushLowTsNs, fs.filer.Now().UnixNano(), metadataGapSettledHorizon)
 
 		// Re-read the disk only when something changed it cannot miss: a local
 		// flush landed, the peers' flush low-watermark moved in either
@@ -1423,7 +1417,7 @@ func (fs *FilerServer) subscribeLocalMetadata(req *filer_pb.SubscribeMetadataReq
 		if shouldReadFromDisk {
 			// A peer can create tomorrow's directory while our own events are
 			// still in memory. A flush during this disk read may also be missed.
-			flushedThroughTsNs := fs.filer.LocalFlushedThroughTsNs(time.Now().UnixNano())
+			flushedThroughTsNs := fs.filer.LocalFlushedThroughTsNs(fs.filer.Now().UnixNano())
 			// Record the position we are about to read from
 			lastDiskReadTsNs = currentReadTsNs
 			glog.V(4).Infof("read on disk %v local subscribe %s from %+v (lastFlushed: %v)", clientName, req.PathPrefix, lastReadTime, time.Unix(0, currentFlushTsNs))
@@ -1613,8 +1607,8 @@ func (fs *FilerServer) maybeSendFlushReport(req *filer_pb.SubscribeMetadataReque
 	if !req.ClientSupportsIdleHeartbeat || fs.filer == nil {
 		return lastFlushReportNs
 	}
-	now := time.Now().UnixNano()
-	if now-lastFlushReportNs < int64(idleHeartbeatInterval) {
+	now := fs.filer.Now().UnixNano()
+	if elapsed := now - lastFlushReportNs; 0 <= elapsed && elapsed < int64(idleHeartbeatInterval) {
 		return lastFlushReportNs
 	}
 	if err := sender.Send(&filer_pb.SubscribeMetadataResponse{FlushedTsNs: fs.filer.LocalFlushedThroughTsNs(now)}); err != nil {
@@ -1659,8 +1653,8 @@ func (fs *FilerServer) maybeSendIdleHeartbeat(req *filer_pb.SubscribeMetadataReq
 	if isLocalStream && fs.filer.MetaAggregator != nil && fs.filer.MetaAggregator.HasRemotePeers() {
 		interval = peerDeliveryClaimInterval
 	}
-	now := time.Now().UnixNano()
-	if now-lastHeartbeatNs < int64(interval) {
+	now := fs.filer.Now().UnixNano()
+	if elapsed := now - lastHeartbeatNs; 0 <= elapsed && elapsed < int64(interval) {
 		return lastHeartbeatNs
 	}
 	// On the local stream the heartbeat is a delivery claim to a peer

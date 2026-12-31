@@ -7,7 +7,8 @@
 //! * **Cache invalidation**: for entries *another* client changed, push the
 //!   affected inodes to the kernel so it drops stale attrs, page cache, and
 //!   dentries without waiting out the attr TTL. Our own mutations (carrying our
-//!   signature) are skipped — they are already reflected locally.
+//!   signature) are skipped — the module has them in the mount that made them,
+//!   and drops what its other mounts cached.
 //! * **Forwarding index** ([`crate::fwd`]): every rename/link/delete — our own
 //!   *included* — updates the rename-forwarding records that keep NFS handles
 //!   resolving (docs/nfs-stale-inode.md).
@@ -24,11 +25,12 @@ use anyhow::{Context, Result};
 use sw_client::filer_pb::EventNotification;
 use sw_client::{only_indexed, FilerClient};
 use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::fwd;
 use crate::proto::{self, ino_for, SwvfsReply};
-use crate::ReadEntryCache;
 use crate::{ino_for_entry, split_path, stores_dir_inos};
+use crate::{ReadEntryCache, WriteBufs};
 
 /// How often the follower persists its cursor to the filer KV. A crash loses at
 /// most this much processing, which the next start replays (idempotently).
@@ -139,6 +141,8 @@ pub fn spawn(
     dev: File,
     since_ns: i64,
     read_entry: std::sync::Arc<ReadEntryCache>,
+    bufs: WriteBufs,
+    outdated: UnboundedReceiver<u64>,
 ) {
     let res = std::thread::Builder::new()
         .name("sw-kd-inval".into())
@@ -153,7 +157,9 @@ pub fn spawn(
                     return;
                 }
             };
-            rt.block_on(run(filer, signature, dev, since_ns, read_entry));
+            rt.block_on(run(
+                filer, signature, dev, since_ns, read_entry, bufs, outdated,
+            ));
         });
     if let Err(e) = res {
         log::error!("failed to spawn inval follower: {e}");
@@ -166,6 +172,8 @@ async fn run(
     dev: File,
     mut since_ns: i64,
     read_entry: std::sync::Arc<ReadEntryCache>,
+    bufs: WriteBufs,
+    mut outdated: UnboundedReceiver<u64>,
 ) {
     // A tokio File routes device writes through the blocking pool, so a slow
     // invalidation can't stall this single-threaded runtime's subscription stream.
@@ -197,6 +205,8 @@ async fn run(
             &mut window,
             &mut lease,
             &read_entry,
+            &bufs,
+            &mut outdated,
         )
         .await
         {
@@ -228,6 +238,8 @@ async fn follow(
     window: &mut fwd::DirMoveWindow,
     lease: &mut WriterLease,
     read_entry: &ReadEntryCache,
+    bufs: &WriteBufs,
+    outdated: &mut UnboundedReceiver<u64>,
 ) -> Result<bool> {
     let filer_addr = filer.addr();
     let mut client = filer.connect_to(filer_addr).await?;
@@ -325,7 +337,10 @@ async fn follow(
                         // failure for the same replay-not-drop reason.
                         for stale in invalidations(&resp.directory, ev) {
                             match stale {
-                                Stale::Inode(ino) => push_inval(dev, ino).await?,
+                                Stale::Inode(ino) => {
+                                    drop_saved(bufs, ino);
+                                    push_inval(dev, ino).await?
+                                }
                                 Stale::Dir(path) => {
                                     // The kernel can have it by its path hash
                                     // from before a restart of this daemon.
@@ -337,7 +352,7 @@ async fn follow(
                             }
                         }
                     }
-                    // else: our own mutation, already reflected locally.
+                    // else: our own mutation, which the module told its mounts.
                 }
                 // Advance the cursor only after the event is fully handled, so
                 // a failure above leaves it pointing before this event for
@@ -356,6 +371,7 @@ async fn follow(
                     }
                 }
             }
+            Some(ino) = outdated.recv() => push_inval(dev, ino).await?,
             _ = tick.tick() => {
                 let was_writer = lease.is_writer();
                 lease.tick(&mut kv).await;
@@ -365,6 +381,18 @@ async fn follow(
             }
         }
     }
+}
+
+/// Drop the write buffer of a file that is open and saved: it has the content of
+/// that time. One with changes to save, or being saved, goes after that.
+pub(crate) fn drop_saved(bufs: &WriteBufs, ino: u64) {
+    let mut bufs = bufs.lock().unwrap();
+    bufs.retain(|file, b| {
+        if file.ino == ino {
+            b.outdated = true;
+        }
+        file.ino != ino || b.dirty
+    });
 }
 
 /// What a remote change makes the kernel's cache of stale.

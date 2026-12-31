@@ -755,6 +755,9 @@ func (wfs *WFS) Rename(cancel <-chan struct{}, in *fuse.RenameIn, oldName string
 
 	ctx, cancelFunc := ctxFromCancel(cancel)
 	defer cancelFunc()
+	if code := wfs.mayMakeNameIn(ctx, in.Newdir, newDir); code != fuse.OK {
+		return code
+	}
 	// RENAME_NOREPLACE is the filer's check, under its locks; a filer that
 	// does not make it would replace the target, so nothing is sent while there
 	// is one. A filer that cannot be asked is not one without the check: EINVAL
@@ -1291,7 +1294,7 @@ func (wfs *WFS) lockResolved(lock func(paths []util.FullPath) func(), inodes ...
 		for _, inode := range inodes {
 			path, st := wfs.inodeToPath.GetPath(inode)
 			if st != fuse.OK {
-				return nil, st
+				return nil, wfs.pathlessDirStatus(inode, st)
 			}
 			paths = append(paths, path)
 		}
@@ -1452,12 +1455,15 @@ func (wfs *WFS) handleRenameResponse(ctx context.Context, resp *filer_pb.StreamR
 // the file's inode: a name the table maps to another file is left alone. tsNs
 // is the rename's log position.
 func (wfs *WFS) moveRenamedLocally(oldPath, newPath util.FullPath, event *filer_pb.EventNotification, fileInode uint64, renameNewPath util.FullPath, renameNewPathLock **cluster.LiveLock, tsNs int64) {
+	stored := event.GetNewEntry()
+	wfs.inodeToPath.CatchUp(oldPath, wfs.hardLinkInode(stored.GetAttributes().GetInode(), stored.GetHardLinkId()))
 	// Noted before the new name leads to the file: the late event of an earlier
 	// one there finds it from then on.
-	stamp := event.GetNewEntry().GetCommitTsNs()
+	stamp := stored.GetCommitTsNs()
 	var stamped *FileHandle
 	var stampBefore int64
 	if inode, found := wfs.inodeToPath.GetInode(oldPath); found && (fileInode == 0 || inode == fileInode) {
+		wfs.inodeToPath.NoteStored(inode, stored.GetAttributes().GetInode(), stamp)
 		if fh, open := wfs.fhMap.FindFileHandle(inode); open {
 			stamped, stampBefore = fh, fh.renamedTsNs.Swap(stamp)
 		}

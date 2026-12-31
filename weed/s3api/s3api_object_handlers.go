@@ -780,6 +780,17 @@ func (s3a *S3ApiServer) handleDirectoryObjectRequest(w http.ResponseWriter, r *h
 		s3err.WriteErrorResponse(w, r, s3err.ErrInternalError)
 		return true // Request was handled (with error)
 	} else if dirEntry != nil {
+		// A body too large for a marker is a version of the key, which reads like
+		// any other object's.
+		holdsVersion, err := s3a.directoryKeyReadsVersion(bucket, object, r.URL.Query().Get("versionId"), dirEntry)
+		if err != nil {
+			glog.Errorf("%s: error checking the versions of %s/%s: %v", handlerName, bucket, object, err)
+			s3err.WriteErrorResponse(w, r, failedLookupCode(err))
+			return true // Request was handled (with error)
+		}
+		if holdsVersion {
+			return false
+		}
 		if !isDirectoryMarkerEntry(dirEntry) {
 			// The entry holds the object "dir" (a prefix object, a promoted file
 			// or data kept remotely); "dir/" is the directory its other keys
@@ -1017,6 +1028,10 @@ func (s3a *S3ApiServer) GetObjectHandler(w http.ResponseWriter, r *http.Request)
 	versionId := r.URL.Query().Get("versionId")
 	if errCode := s3a.checkVersionIdConfigured(bucket, versionId); errCode != s3err.ErrNone {
 		s3err.WriteErrorResponse(w, r, errCode)
+		return
+	}
+
+	if s3a.serveArchiveMember(w, r, bucket, object) {
 		return
 	}
 
@@ -2627,6 +2642,12 @@ func setStoredChecksumHeaders(w http.ResponseWriter, r *http.Request, entry *fil
 		return
 	}
 	w.Header().Set(string(algoName), string(checksumVal))
+	setChecksumType(w, entry)
+}
+
+// setChecksumType names the type of the object's checksum, which AWS answers
+// with the checksum of a part as well.
+func setChecksumType(w http.ResponseWriter, entry *filer_pb.Entry) {
 	if checksumType := entry.Extended[s3_constants.ExtChecksumType]; len(checksumType) > 0 {
 		w.Header().Set(s3_constants.AmzChecksumType, string(checksumType))
 	}
@@ -2681,6 +2702,7 @@ func (s3a *S3ApiServer) setResponseHeaders(w http.ResponseWriter, r *http.Reques
 			if algoName, ok := entry.Extended[s3_constants.ExtChecksumAlgorithm]; ok {
 				if _, part, _ := s3a.getMultipartInfo(entry, partNumber); part != nil && part.Checksum != "" {
 					w.Header().Set(string(algoName), part.Checksum)
+					setChecksumType(w, entry)
 				}
 			}
 		}
@@ -2755,6 +2777,10 @@ func (s3a *S3ApiServer) HeadObjectHandler(w http.ResponseWriter, r *http.Request
 	versionId := r.URL.Query().Get("versionId")
 	if errCode := s3a.checkVersionIdConfigured(bucket, versionId); errCode != s3err.ErrNone {
 		s3err.WriteErrorResponse(w, r, errCode)
+		return
+	}
+
+	if s3a.serveArchiveMember(w, r, bucket, object) {
 		return
 	}
 

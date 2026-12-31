@@ -78,8 +78,16 @@ func (wfs *WFS) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut)
 	var openFh FileHandleId
 	ctx, cancelFunc := ctxFromCancel(cancel)
 	defer cancelFunc()
-	fileHandle, openFh, status = wfs.AcquireHandle(ctx, in.NodeId, in.Flags, in.Uid, in.Gid)
 	writes := in.Flags&fuse.O_ANYWRITE != 0
+	if writes {
+		wfs.awaitMove(cancel, in.NodeId)
+	}
+	fileHandle, openFh, status = wfs.AcquireHandle(ctx, in.NodeId, in.Flags, in.Uid, in.Gid)
+	if status == fuse.Status(syscall.ESTALE) {
+		// The kernel looks the path up again only once: an event that takes the
+		// name from the inode it finds then would fail the open.
+		wfs.awaitMove(cancel, in.NodeId)
+	}
 	// An open told so by AcquireHandle has the thread told as well.
 	if (status == fuse.OK || status == fuse.Status(syscall.ESTALE)) && writes && wfs.resolvedLostName(&in.InHeader) {
 		if status == fuse.OK {
@@ -102,6 +110,8 @@ func (wfs *WFS) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut)
 				return status
 			}
 		}
+		// Else the kernel would drop the reply when it asks for the size next.
+		fileHandle.formerEnd.await(cancel)
 		out.Fh = uint64(openFh)
 		openFlags |= wfs.appendDirectIOFlag(in.Flags)
 		out.OpenFlags = openFlags
@@ -359,6 +369,13 @@ func (wfs *WFS) kernelAttrTrusted(sentAt, now time.Time) bool {
 func (wfs *WFS) noteKernelAttr(inode uint64, out *fuse.Attr) {
 	if out.Mode&syscall.S_IFMT != syscall.S_IFREG {
 		return
+	}
+	if fh, found := wfs.fhMap.FindFileHandle(inode); found {
+		// Held until the reply is recorded: once the page is gone, the kernel
+		// is told to ask again if the record is of the former size.
+		fh.formerEnd.mu.Lock()
+		defer fh.formerEnd.mu.Unlock()
+		out.Size = fh.formerEnd.told(out.Size)
 	}
 	// After the record is written and unlocked: a handle that is being made takes
 	// the size from there, or is found.

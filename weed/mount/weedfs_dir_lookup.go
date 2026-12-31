@@ -34,8 +34,9 @@ func (wfs *WFS) Lookup(cancel <-chan struct{}, header *fuse.InHeader, name strin
 	if name == "." || name == ".." {
 		defer func() { code = handleStatus(code) }()
 	}
+	moves := wfs.inodeToPath.DirMoves()
 	var fullFilePath, dirPath util.FullPath
-	var possibleInode uint64
+	var dirInode, possibleInode uint64
 	if name == "." || name == ".." {
 		if fullFilePath, possibleInode, code = wfs.resolveDotName(ctx, header.NodeId, name); code != fuse.OK {
 			return code
@@ -46,9 +47,9 @@ func (wfs *WFS) Lookup(cancel <-chan struct{}, header *fuse.InHeader, name strin
 		}
 	} else {
 		if dirPath, code = wfs.inodeToPath.GetPath(header.NodeId); code != fuse.OK {
-			return code
+			return wfs.pathlessDirStatus(header.NodeId, code)
 		}
-		fullFilePath = dirPath.Child(name)
+		dirInode, fullFilePath = header.NodeId, dirPath.Child(name)
 	}
 
 	// Use shared lookup logic that checks cache first, then filer if needed
@@ -87,21 +88,25 @@ func (wfs *WFS) Lookup(cancel <-chan struct{}, header *fuse.InHeader, name strin
 			return fuse.Status(syscall.ESTALE)
 		}
 		wfs.inodeToPath.RememberForgotten(inode, fullFilePath, stale)
-		if !wfs.inodeToPath.LookupHandle(fullFilePath, inode, localEntry.IsDirectory()) {
+		if !wfs.inodeToPath.LookupHandle(fullFilePath, inode, localEntry.IsDirectory(), localEntry.CommitTsNs, moves) {
 			return fuse.Status(syscall.ESTALE)
 		}
 	} else {
-		inode = wfs.inodeToPath.Lookup(fullFilePath, localEntry.Crtime.Unix(), localEntry.IsDirectory(), len(localEntry.HardLinkId) > 0, wfs.hardLinkInode(localEntry.Inode, localEntry.HardLinkId), true)
+		inode = wfs.inodeToPath.LookupStored(dirInode, fullFilePath, localEntry.Crtime.Unix(), localEntry.IsDirectory(), len(localEntry.HardLinkId) > 0, wfs.hardLinkInode(localEntry.Inode, localEntry.HardLinkId), true, localEntry.CommitTsNs, moves)
+		if inode == 0 {
+			// The directory was renamed while the answer was on the way.
+			return wfs.Lookup(cancel, header, name, out)
+		}
 		wfs.indexInode(ctx, fullFilePath, localEntry)
 	}
 
 	fh, open := wfs.fhMap.FindFileHandle(inode)
 	if open {
 		fh.entryLock.RLock()
-		if entry := fh.GetEntry().GetEntry(); entry != nil {
-			glog.V(4).Infof("lookup opened file %s size %d", fullFilePath, filer.FileSize(entry))
-			dir, _ := fullFilePath.DirAndName()
-			localEntry = filer.FromPbEntry(dir, entry)
+		dir, _ := fullFilePath.DirAndName()
+		if entry := fh.GetEntry().filerEntry(dir); entry != nil {
+			glog.V(4).Infof("lookup opened file %s size %d", fullFilePath, entry.FileSize)
+			localEntry = entry
 		}
 		fh.entryLock.RUnlock()
 	}

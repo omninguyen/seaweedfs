@@ -40,6 +40,10 @@ TestDoubleFailoverLegacyLeavesTheOldPrimaryDegraded
 TestFencingRoundHealContinuesThePrimary  # nongating=#920
 TestFencingRoundSurvivorRejoins  # nongating=#920
 TestFencingRoundLegacyRejoinLeavesTheSurvivorDegraded  # nongating=#920 - gating when #920 closes
+TestG8B_L2PrimaryKill_ReassignsAuthorityToReplica  # nongating=#920
+TestG8B_L2PrimaryKill_NewPrimaryReadsAcknowledgedISCSIWrite  # nongating=#920
+TestG8C_L2OldPrimaryReturn_RemainsStaleAfterFailover  # nongating=#920
+TestG9A_L2SyncQuorumWriteFailsWhenReplicaDown
 TestAVolumeThatServedBeforeItsFirstGateTickFailsOver
 
 # Many volumes on one host (F1_RUN=1).
@@ -115,7 +119,8 @@ TestMiniLockProofRequiresContention
 #   TestBlock12Named_ShortSessionsAreCleanedThroughTheProcess: 752 s on a quiet machine, 84 percent of
 #     TEST_TIMEOUT; a loaded runner would cut it.
 #   TestBlock12Named_P24_FailedUploadResends, TestBlock12Named_P25_TheOnlyWallIsLocalSpace,
-#   TestBlock12Named_TheCostOfAClaimOnAFreshRoot: each needs a setting this job does not give and skips without
+#   TestBlock12Named_TheCostOfAClaimOnAFreshRoot, TestBlock12Named_AnHourlyVolumeSavesSoonAfterAKill (46 minutes):
+#     each needs a setting this job does not give and skips without
 #     it; a skip fails this job.
 
 # Acknowledged writes and restart.

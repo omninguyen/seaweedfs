@@ -65,7 +65,7 @@ func (fs *FilerServer) fencedFindEntry(ctx context.Context, path util.FullPath) 
 func (fs *FilerServer) committedThroughTsNs() int64 {
 	tsNs := fs.filer.LocalDeliveredThroughTsNs(fs.filer.LogFenceTsNs())
 	if ma := fs.filer.MetaAggregator; ma != nil {
-		tsNs = ma.ClaimThrough(min(tsNs, resolveAggReadHoldTsNs(ma.RemoteLowWatermarkTsNs(), time.Now().UnixNano(), metadataGapSettledHorizon)))
+		tsNs = ma.ClaimThrough(min(tsNs, resolveAggReadHoldTsNs(ma.RemoteLowWatermarkTsNs(), fs.filer.Now().UnixNano(), metadataGapSettledHorizon)))
 	}
 	return tsNs
 }
@@ -142,7 +142,7 @@ func (fs *FilerServer) ListEntries(req *filer_pb.ListEntriesRequest, stream file
 		listCtx = filer.WithPrimaryRead(listCtx)
 	} else if !fs.filer.ReadsReplicas(listCtx, util.FullPath(req.Directory)+"/") {
 		// a listing off a replica, which may lag, gets no position
-		snapshotTsNs = fs.listSnapshotTsNs(time.Now().UnixNano())
+		snapshotTsNs = fs.listSnapshotTsNs(fs.filer.Now().UnixNano())
 	}
 	sentSnapshot := false
 	var listErr error
@@ -462,6 +462,9 @@ func (fs *FilerServer) applyCreateEntry(ctx context.Context, req *filer_pb.Creat
 		// has, so of those sent none is folded and none is garbage. A caller
 		// that demands something of the entry it sends has that one stored.
 		ctx = filer.WithAddedLink(ctx, req.LinkMustExist)
+		if req.LinkMustExist && req.LinkCountSignature == fs.filer.Signature {
+			ctx = filer.WithLinkCountRead(ctx, req.Entry.HardLinkCounter) // LinkEntry on this store
+		}
 	} else {
 		chunks, garbage, err2 = fs.cleanupChunks(ctx, string(fullpath), nil, replaced, req.Entry, req.ExpectedCollection)
 	}
@@ -940,7 +943,8 @@ func failedMutation(i int, err error) *filer_pb.ObjectTransactionResponse {
 // transactedMutation returns the transaction's mutation when it is the only one
 // and writes lock_key, the entry the request's condition is checked on: a PUT
 // or DELETE under the request's condition, or a PATCH_EXTENDED with or without
-// one. It returns nil otherwise. checked is the entry the condition held on.
+// one. A DELETE or PATCH_EXTENDED may have its own on the same entry. It returns
+// nil otherwise. checked is the entry the condition held on.
 // A delete of a directory lists or deletes its children, and one of a
 // remote-backed file or under a remote mount deletes the remote object unless it
 // keeps it, so those keep their path, as does a patch under a remote mount,
@@ -950,10 +954,10 @@ func (fs *FilerServer) transactedMutation(req *filer_pb.ObjectTransactionRequest
 		return nil
 	}
 	m := req.Mutations[0]
-	if conditionIsSet(m.Condition) {
+	lockPath := util.FullPath(req.LockKey)
+	if conditionIsSet(m.Condition) && (m.Type == filer_pb.ObjectMutation_PUT || (m.ConditionKey != "" && m.ConditionKey != req.LockKey)) {
 		return nil
 	}
-	lockPath := util.FullPath(req.LockKey)
 	switch m.Type {
 	case filer_pb.ObjectMutation_PUT:
 		if conditionIsSet(req.Condition) && m.Entry != nil && util.NewFullPath(m.Directory, m.Entry.Name) == lockPath {
@@ -1021,25 +1025,27 @@ func (fs *FilerServer) putInTransaction(ctx context.Context, req *filer_pb.Objec
 // deleteInTransaction applies the DELETE of the file the request's condition
 // held on in one store transaction with the condition's check, retried while
 // the store refuses the commit for a concurrent write, so a file another filer
-// wrote or replaced since the check fails the condition instead of being
-// deleted. Nothing there is nothing to delete, as before. The event and the
-// chunk deletion wait for the commit. A remote-backed file is deleted here only
-// when the delete keeps its remote object.
+// wrote or replaced since the check fails the condition, or the delete's own,
+// instead of being deleted. Nothing there is nothing to delete, as before. The
+// event and the chunk deletion wait for the commit. A remote-backed file is
+// deleted here only when the delete keeps its remote object.
 func (fs *FilerServer) deleteInTransaction(ctx context.Context, req *filer_pb.ObjectTransactionRequest, m *filer_pb.ObjectMutation) (*filer_pb.ObjectTransactionResponse, error) {
 	fullpath := util.NewFullPath(m.Directory, m.Name)
 	if m.KeepRemoteObject {
 		ctx = filer.WithKeepRemoteObject(ctx)
 	}
 	var deleted *filer.Entry
+	var deleteRefused bool
 	uncertain, err := fs.runEntryTransaction(ctx, fullpath, func(ctx context.Context) error {
-		deleted = nil
+		deleted, deleteRefused = nil, false
 		entry, err := fs.filer.FindEntryWithoutRemoteFetch(ctx, fullpath)
 		if errors.Is(err, filer_pb.ErrNotFound) {
 			entry = nil
 		} else if err != nil {
 			return fmt.Errorf("find entry %s: %w", fullpath, err)
 		}
-		if entry != nil && writeConditionSatisfied(req.Condition, entry) {
+		if entry != nil && writeConditionSatisfied(req.Condition, entry) &&
+			(!conditionIsSet(m.Condition) || writeConditionSatisfied(m.Condition, entry)) {
 			if entry.IsDirectory() || entry.Remote != nil && !m.KeepRemoteObject {
 				// Answered as an error that is not recorded: a retry finds the
 				// directory or the remote-backed file and takes its path.
@@ -1060,8 +1066,15 @@ func (fs *FilerServer) deleteInTransaction(ctx context.Context, req *filer_pb.Ob
 		if !writeConditionSatisfied(req.Condition, entry) {
 			return fmt.Errorf("%s: %w", fullpath, filer_pb.ErrPreconditionFailed)
 		}
+		if conditionIsSet(m.Condition) && !writeConditionSatisfied(m.Condition, entry) {
+			deleteRefused = true
+			return filer_pb.ErrPreconditionFailed
+		}
 		return nil
 	})
+	if deleteRefused {
+		return failedMutation(0, err), nil
+	}
 	if err == nil && deleted != nil {
 		fs.filer.AnnounceDeletedEntry(ctx, deleted, m.IsDeleteData, req.IsFromOtherCluster, req.Signatures)
 	} else if err == nil {
@@ -1076,15 +1089,16 @@ func (fs *FilerServer) deleteInTransaction(ctx context.Context, req *filer_pb.Ob
 // transaction with the read it merges into, retried while the store refuses
 // the commit for a concurrent write, so another filer's write committed since
 // the read is merged into instead of being reverted, and fails the request's
-// condition, if any, that no longer holds. Nothing there is nothing to patch,
-// as before. The event waits for the commit.
+// condition, or its own, that no longer holds. Nothing there is nothing to
+// patch, as before. The event waits for the commit.
 func (fs *FilerServer) patchInTransaction(ctx context.Context, req *filer_pb.ObjectTransactionRequest, m *filer_pb.ObjectMutation) (*filer_pb.ObjectTransactionResponse, error) {
 	fullpath := util.NewFullPath(m.Directory, m.Name)
 	var oldEntry, newEntry *filer.Entry
 	var stamp int64
+	var patchRefused bool
 	uncertain, err := fs.runEntryTransaction(ctx, fullpath, func(ctx context.Context) error {
 		fs.filer.ReleaseEntryCommitTsNs(stamp)
-		stamp, oldEntry, newEntry = 0, nil, nil
+		stamp, oldEntry, newEntry, patchRefused = 0, nil, nil, false
 		entry, err := fs.filer.FindEntryWithoutRemoteFetch(ctx, fullpath)
 		if errors.Is(err, filer_pb.ErrNotFound) {
 			entry = nil
@@ -1093,6 +1107,10 @@ func (fs *FilerServer) patchInTransaction(ctx context.Context, req *filer_pb.Obj
 		}
 		if conditionIsSet(req.Condition) && !writeConditionSatisfied(req.Condition, entry) {
 			return fmt.Errorf("%s: %w", fullpath, filer_pb.ErrPreconditionFailed)
+		}
+		if conditionIsSet(m.Condition) && !writeConditionSatisfied(m.Condition, entry) {
+			patchRefused = true
+			return filer_pb.ErrPreconditionFailed
 		}
 		if entry == nil {
 			return nil
@@ -1113,6 +1131,9 @@ func (fs *FilerServer) patchInTransaction(ctx context.Context, req *filer_pb.Obj
 		// The transaction's lookup keeps an expired S3 entry; this one removes
 		// it, as the lookup of a patch outside a transaction does.
 		fs.filer.FindEntryWithoutRemoteFetch(ctx, fullpath)
+	}
+	if patchRefused {
+		return failedMutation(0, err), nil
 	}
 	return fs.transactionAnswer(ctx, req, uncertain, err)
 }
@@ -1631,8 +1652,8 @@ func (fs *FilerServer) applyRecomputeLatest(ctx context.Context, m *filer_pb.Obj
 			return true, nil
 		}
 		if s3Versions {
-			id, ok := strings.CutPrefix(entry.Name(), "v_")
-			if !ok || id == "" || entry.IsDirectory() {
+			id := s3lifecycle.VersionIDOfFile(entry.Name(), entry.Extended)
+			if id == "" || entry.IsDirectory() {
 				return true, nil
 			}
 			if chosen == nil || s3lifecycle.CompareVersionIds(id, chosenID) < 0 {
@@ -1665,6 +1686,24 @@ func (fs *FilerServer) applyRecomputeLatest(ctx context.Context, m *filer_pb.Obj
 		}
 	}
 
+	// The scan does not find the null version for the one that follows when the
+	// latest goes. Its object is stored at the key's own path, and its delete marker
+	// has a name that sorts last, whenever it was written. The times are in seconds:
+	// at a tie the other version counts, as in the gateway's listings.
+	nullIsLatest := false
+	if s3Versions && rc.OnlyIfCurrentName != "" {
+		object, marker, err := fs.findNullVersion(ctx, dir)
+		if err != nil {
+			return nil, err
+		}
+		if marker != nil && marker.Name() != rc.ExcludeName && (chosen == nil || marker.Mtime.Unix() > chosen.Mtime.Unix()) {
+			chosen = marker
+		}
+		if object != nil && (chosen == nil || chosenID == "null" || object.Mtime.Unix() > chosen.Mtime.Unix()) {
+			chosen, nullIsLatest = nil, true
+		}
+	}
+
 	cleared := []string{rc.NameToKey, rc.SizeToKey, rc.MtimeToKey}
 	if chosen == nil {
 		for pointerKey := range rc.CopyExtended {
@@ -1674,6 +1713,9 @@ func (fs *FilerServer) applyRecomputeLatest(ctx context.Context, m *filer_pb.Obj
 			if k != "" {
 				delete(pointer.Extended, k)
 			}
+		}
+		if nullIsLatest {
+			pointer.Extended[s3_constants.ExtNullVersionIsLatestKey] = []byte("true")
 		}
 	} else {
 		for pointerKey, sourceKey := range rc.CopyExtended {
@@ -1738,6 +1780,37 @@ func (fs *FilerServer) applyRecomputeLatest(ctx context.Context, m *filer_pb.Obj
 			}
 		}
 	}, stampErr
+}
+
+// findNullVersion returns the null version of the key whose versions are in
+// versionsDir: the object stored at the key's own path, or else the delete marker
+// that a delete in a suspended bucket leaves among the versions. Both are nil for a
+// key without one.
+func (fs *FilerServer) findNullVersion(ctx context.Context, versionsDir util.FullPath) (object, marker *filer.Entry, err error) {
+	key, found := strings.CutSuffix(string(versionsDir), s3_constants.VersionsFolder)
+	if !found {
+		return nil, nil, nil
+	}
+	object, err = fs.filer.FindEntryWithoutRemoteFetch(ctx, util.FullPath(strings.TrimSuffix(key, "/")))
+	if err == nil {
+		// A directory stores the object of the key "dir", that of the key "dir/", or none.
+		if entry := object.ToProtoEntry(); !entry.IsDirectory || entry.IsDirectoryKeyObject() && entry.IsPrefixObject() != strings.HasSuffix(key, "/") {
+			return object, nil, nil
+		}
+	} else if !errors.Is(err, filer_pb.ErrNotFound) {
+		return nil, nil, err
+	}
+	marker, err = fs.filer.FindEntryWithoutRemoteFetch(ctx, versionsDir.Child("v_null"))
+	if err != nil {
+		if errors.Is(err, filer_pb.ErrNotFound) {
+			err = nil
+		}
+		return nil, nil, err
+	}
+	if s3lifecycle.VersionIDOfFile(marker.Name(), marker.Extended) == "" {
+		return nil, nil, nil
+	}
+	return nil, marker, nil
 }
 
 // tryLockEntry takes the entry lock that writers of path hold, only if it is
@@ -2613,6 +2686,16 @@ func (fs *FilerServer) applyDeleteEntry(ctx context.Context, req *filer_pb.Delet
 	var checked *filer.Entry
 	if len(req.ExpectedExtended) > 0 {
 		entry, err := fs.filer.FindEntry(ctx, fullpath)
+		if err == nil {
+			var release func()
+			if ctx, entry, release, err = fs.filer.HoldLinkOfName(ctx, fullpath, entry); err != nil {
+				return &filer_pb.DeleteEntryResponse{}, status.Errorf(codes.Unavailable, "DeleteEntry %s: %v", fullpath, err)
+			}
+			defer release()
+			if entry == nil {
+				err = filer_pb.ErrNotFound
+			}
+		}
 		if err != nil {
 			return &filer_pb.DeleteEntryResponse{}, status.Errorf(codes.FailedPrecondition, "extended attribute precondition %s: %v", fullpath, err)
 		}

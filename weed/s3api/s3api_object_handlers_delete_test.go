@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -203,7 +204,7 @@ func TestVersionedConditionalDeleteRechecksUnderLock(t *testing.T) {
 				s3a.newObjectWriteLock = func(bucket, object string) (objectWriteLock, error) {
 					if raced && !locked {
 						other := httptest.NewRequest(http.MethodDelete, "/b/k", nil)
-						if _, code := s3a.deleteVersionedObject(other, bucket, object, "", state, ""); code != s3err.ErrNone {
+						if _, code := s3a.deleteVersionedObject(other, bucket, object, "", state, nil); code != s3err.ErrNone {
 							t.Fatalf("competing delete: %v", code)
 						}
 					}
@@ -809,6 +810,170 @@ func TestDeleteLatestVersionOffRingClearsPromotedNoncurrentStamp(t *testing.T) {
 	require.False(t, stale, "promoted version kept its NoncurrentSinceNs")
 }
 
+// Where the gateway repoints, for DeleteObjects or off the ring, the null version
+// is the next one too if it was written after the versions that stay.
+func TestDeleteLatestVersionMakesANewerNullVersionCurrent(t *testing.T) {
+	version := func(id string, mtime int64, key, value string) *filer_pb.Entry {
+		return &filer_pb.Entry{Name: "v_" + id, Attributes: &filer_pb.FuseAttributes{Mtime: mtime},
+			Extended: map[string][]byte{s3_constants.ExtVersionIdKey: []byte(id), key: []byte(value)}}
+	}
+	marker := func(mtime int64) *filer_pb.Entry {
+		return version("null", mtime, s3_constants.ExtDeleteMarkerKey, "true")
+	}
+	object := func(mtime int64) *filer_pb.Entry {
+		return &filer_pb.Entry{Name: "key", Attributes: &filer_pb.FuseAttributes{Mtime: mtime}}
+	}
+	for _, tc := range []struct {
+		name           string
+		object, marker *filer_pb.Entry
+		want           string // "null" for the object
+	}{
+		{"null version written in between", object(150), nil, "null"},
+		{"older null version", object(50), nil, "v_100"},
+		{"directory of other keys", &filer_pb.Entry{Name: "key", IsDirectory: true, Attributes: &filer_pb.FuseAttributes{Mtime: 150, FileMode: uint32(0755) | 1<<31}}, nil, "v_100"},
+		{"no null version", nil, nil, "v_100"},
+		{"null delete marker written in between", nil, marker(150), "v_null"},
+		{"older null delete marker", nil, marker(50), "v_100"},
+		{"null delete marker of the same second", nil, marker(100), "v_100"},
+		{"null delete marker the null version replaced", object(150), marker(150), "null"},
+	} {
+		for _, step := range []string{"before the delete", "after the delete"} {
+			t.Run(tc.name+", repointed "+step, func(t *testing.T) {
+				filer := &ambiguousPutFiler{apply: true, entries: map[string]*filer_pb.Entry{
+					"/buckets/bucket/key.versions": {
+						Name:        "key.versions",
+						IsDirectory: true,
+						Attributes:  &filer_pb.FuseAttributes{FileMode: uint32(0755) | 1<<31},
+						Extended: map[string][]byte{
+							s3_constants.ExtLatestVersionIdKey:       []byte("200"),
+							s3_constants.ExtLatestVersionFileNameKey: []byte("v_200"),
+						},
+					},
+					"/buckets/bucket/key.versions/v_100": version("100", 100, s3_constants.ExtNoncurrentSinceNsKey, "5"),
+				}}
+				if tc.object != nil {
+					filer.entries["/buckets/bucket/key"] = tc.object
+				}
+				if tc.marker != nil {
+					filer.entries["/buckets/bucket/key.versions/v_null"] = tc.marker
+				}
+				s3a := newPutTestServer(t, startFakeFiler(t, filer))
+
+				if step == "before the delete" {
+					filer.entries["/buckets/bucket/key.versions/v_200"] = version("200", 200, s3_constants.ExtETagKey, "x")
+					require.NoError(t, s3a.deleteVersionFile(context.Background(), "bucket", "key", "200", false))
+				} else {
+					require.NoError(t, s3a.updateLatestVersionAfterDeletion(context.Background(), "bucket", "key"))
+				}
+
+				filer.mu.Lock()
+				defer filer.mu.Unlock()
+				require.NotContains(t, filer.entries, "/buckets/bucket/key.versions/v_200")
+				pointer := filer.entries["/buckets/bucket/key.versions"].Extended
+				_, noncurrent := filer.entries["/buckets/bucket/key.versions/v_100"].Extended[s3_constants.ExtNoncurrentSinceNsKey]
+				require.Equal(t, tc.want != "v_100", noncurrent, "the older version stays noncurrent unless it is the latest")
+				if tc.want == "null" {
+					require.Equal(t, map[string][]byte{s3_constants.ExtNullVersionIsLatestKey: []byte("true")}, pointer)
+					return
+				}
+				require.Equal(t, tc.want, string(pointer[s3_constants.ExtLatestVersionFileNameKey]))
+				require.Equal(t, tc.want, "v_"+string(pointer[s3_constants.ExtLatestVersionIdKey]))
+				require.Equal(t, tc.want == "v_null", string(pointer[s3_constants.ExtLatestVersionIsDeleteMarker]) == "true")
+				require.NotContains(t, pointer, s3_constants.ExtNullVersionIsLatestKey)
+			})
+		}
+	}
+}
+
+// A rescan takes the null delete marker by its time, in whatever order the store
+// lists the versions: Elasticsearch does by a hash.
+func TestScanLatestVersionPlacesTheNullDeleteMarkerByTime(t *testing.T) {
+	version := func(id string, mtime int64) *filer_pb.Entry {
+		entry := &filer_pb.Entry{Name: "v_" + id, Attributes: &filer_pb.FuseAttributes{Mtime: mtime}, Extended: map[string][]byte{s3_constants.ExtVersionIdKey: []byte(id)}}
+		if id == "null" {
+			entry.Extended[s3_constants.ExtDeleteMarkerKey] = []byte("true")
+		}
+		return entry
+	}
+	for _, tc := range []struct {
+		name   string
+		newest int64
+		null   int64
+		want   string
+	}{
+		{"newer", 200, 250, "null"},
+		{"of the same second", 200, 200, "200"},
+		{"between two versions", 200, 150, "200"},
+		{"older", 200, 50, "200"},
+		// A slow copy has the time of its start, and the id of its end.
+		{"newer than a copy that started before the other versions", 20, 30, "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old, mid, newest, null := version("050", 50), version("100", 100), version("200", tc.newest), version("null", tc.null)
+			for _, entries := range [][]*filer_pb.Entry{
+				{old, mid, newest, null},
+				{old, newest, null, mid},
+				{mid, null, old, newest},
+				{newest, null, mid, old},
+				{null, newest, mid, old},
+				{null, old, mid, newest},
+			} {
+				for _, pageSize := range []int{4, 3, 2, 1} {
+					_, latest, _, _, err := scanLatestVersionEntry(func(_, _, startFrom string, _ bool, _ uint32) ([]*filer_pb.Entry, bool, error) {
+						from := 1 + slices.IndexFunc(entries, func(entry *filer_pb.Entry) bool { return entry.Name == startFrom })
+						to := min(from+pageSize, len(entries))
+						return entries[from:to], to == len(entries), nil
+					}, "/buckets/bucket/key.versions")
+					require.NoError(t, err)
+					require.Equal(t, tc.want, latest, "%d entries a page of %v", pageSize, entries)
+				}
+			}
+		})
+	}
+}
+
+// Both repoints take it by its time too.
+func TestDeleteLatestVersionMindsTheNullDeleteMarkerInAnyListOrder(t *testing.T) {
+	version := func(id string, mtime int64) *filer_pb.Entry {
+		entry := &filer_pb.Entry{Name: "v_" + id, Attributes: &filer_pb.FuseAttributes{Mtime: mtime}, Extended: map[string][]byte{s3_constants.ExtVersionIdKey: []byte(id)}}
+		if id == "null" {
+			entry.Extended[s3_constants.ExtDeleteMarkerKey] = []byte("true")
+		}
+		return entry
+	}
+	for _, step := range []string{"before the delete", "after the delete"} {
+		t.Run("repointed "+step, func(t *testing.T) {
+			for range 20 {
+				filer := &ambiguousPutFiler{apply: true, listsShuffled: true, entries: map[string]*filer_pb.Entry{
+					"/buckets/bucket/key.versions": {
+						Name:        "key.versions",
+						IsDirectory: true,
+						Attributes:  &filer_pb.FuseAttributes{FileMode: uint32(0755) | 1<<31},
+						Extended: map[string][]byte{
+							s3_constants.ExtLatestVersionIdKey:       []byte("300"),
+							s3_constants.ExtLatestVersionFileNameKey: []byte("v_300"),
+						},
+					},
+					"/buckets/bucket/key.versions/v_100":  version("100", 100),
+					"/buckets/bucket/key.versions/v_200":  version("200", 20),
+					"/buckets/bucket/key.versions/v_null": version("null", 30),
+				}}
+				s3a := newPutTestServer(t, startFakeFiler(t, filer))
+				if step == "before the delete" {
+					filer.entries["/buckets/bucket/key.versions/v_300"] = version("300", 300)
+					require.NoError(t, s3a.deleteVersionFile(context.Background(), "bucket", "key", "300", false))
+				} else {
+					require.NoError(t, s3a.updateLatestVersionAfterDeletion(context.Background(), "bucket", "key"))
+				}
+				filer.mu.Lock()
+				latest := string(filer.entries["/buckets/bucket/key.versions"].Extended[s3_constants.ExtLatestVersionFileNameKey])
+				filer.mu.Unlock()
+				require.Equal(t, "v_null", latest)
+			}
+		})
+	}
+}
+
 // A tagging write that lands between the clear's read and its write must not be
 // rolled back by it.
 func TestClearVersionNoncurrentKeepsConcurrentUpdate(t *testing.T) {
@@ -877,7 +1042,7 @@ func suspendedDeleteServer(t *testing.T) (s3a *S3ApiServer, atOwner, atDefault *
 func TestSuspendedDeleteCommitsOnTheWriteOwner(t *testing.T) {
 	s3a, atOwner, atDefault := suspendedDeleteServer(t)
 	r := httptest.NewRequest(http.MethodDelete, "/b/k", nil)
-	result, code := s3a.deleteVersionedObject(r, "b", "k", "", s3_constants.VersioningSuspended, "")
+	result, code := s3a.deleteVersionedObject(r, "b", "k", "", s3_constants.VersioningSuspended, nil)
 	if code != s3err.ErrNone || !result.deleteMarker || result.versionId != "null" {
 		t.Fatalf("delete = %+v, %v, want the null delete marker", result, code)
 	}
@@ -904,7 +1069,7 @@ func TestSuspendedDeleteIsNotRepeatedOnTheWriteOwner(t *testing.T) {
 	atOwner.supersede, atOwner.txnErr = later, errors.New("the answer is lost")
 
 	r := httptest.NewRequest(http.MethodDelete, "/b/k", nil)
-	result, code := s3a.deleteVersionedObject(r, "b", "k", "", s3_constants.VersioningSuspended, "")
+	result, code := s3a.deleteVersionedObject(r, "b", "k", "", s3_constants.VersioningSuspended, nil)
 	if code != s3err.ErrNone || !result.deleteMarker || result.versionId != "null" {
 		t.Fatalf("delete = %+v, %v, want the null delete marker", result, code)
 	}
@@ -929,7 +1094,7 @@ func TestSuspendedDeleteFailsOnceTheNullVersionIsGone(t *testing.T) {
 	atOwner.txnResp = &filer_pb.ObjectTransactionResponse{Error: "mutation 1: store unavailable", FailedMutation: &failed}
 
 	r := httptest.NewRequest(http.MethodDelete, "/b/k", nil)
-	if _, code := s3a.deleteVersionedObject(r, "b", "k", "", s3_constants.VersioningSuspended, ""); code != s3err.ErrInternalError {
+	if _, code := s3a.deleteVersionedObject(r, "b", "k", "", s3_constants.VersioningSuspended, nil); code != s3err.ErrInternalError {
 		t.Errorf("delete = %v, want InternalError", code)
 	}
 	if atDefault.entries["/buckets/b/k"] == nil {
