@@ -2,7 +2,7 @@
 
 Phạm vi: `weed/s3api/s3tables`, gồm cả row ingestion (`rowchannel`, `rowingest`). Đây là nơi giữ record của bucket, namespace, bảng và view, và là lớp quyết định quyền. Iceberg REST, Lance, S3 Vectors và worker đều đi qua đây.
 
-- Code đã đối chiếu ở commit `f77631dce9`. Tám commit sau đó của ba module Iceberg đã đọc tới `35ccd279af`, và test của ba module chạy lại ở commit này. Đọc lại ở `8abc24894`: thêm S3T-31.
+- Code đã đối chiếu ở commit `f77631dce9`. Tám commit sau đó của ba module Iceberg đã đọc tới `35ccd279af`, và test của ba module chạy lại ở commit này. Đọc lại ở `8abc24894`: thêm S3T-31. Đọc lại ở `6d3ffdcbf`: sửa S3T-16 và S3T-31.
 - Nghĩa của "Mức tin cậy": xem [README](../README.md#mức-tin-cậy).
 
 ## Mô hình dữ liệu
@@ -152,11 +152,12 @@ Phạm vi: `weed/s3api/s3tables`, gồm cả row ingestion (`rowchannel`, `rowin
 - **Quy tắc:** từ chối khi lưu policy có condition không dùng được. Policy đã lưu sẵn mà không hiểu được thì Allow không cấp quyền, Deny vẫn chặn.
 - **Lý do:** condition trên khoá không bao giờ có giá trị thì Deny không bao giờ chạy. `NaN` qua được `ParseFloat` nhưng mọi phép so với nó đều sai.
 - **Cũng áp dụng cho trường `Not*`:** PR 92 của fork (`15b6d48b03`, tạm đóng, chưa vào master) từ chối `NotPrincipal`, `NotAction`, `NotResource` khi lưu. Commit đầu chỉ chặn lúc lưu nên policy có sẵn vẫn mở quyền, commit sau mới xử lý theo quy tắc này. Bài học: chặn ở nơi lưu thì phải hỏi luôn dữ liệu đã nằm sẵn, xem S3T-10.
-- **Còn hở trên master:** ba trường `Not*` vẫn bị bỏ qua lặng lẽ khi lưu. `Allow` + `NotResource` cấp quyền cho cả resource cần loại trừ, `Deny` + `NotPrincipal` không chặn ai. Đừng dùng ba trường này trong policy của table bucket và table.
+- **Đã sửa khi lưu, từ `1bdd649f1` (#15073):** `CheckPolicyElements` từ chối mọi phần tử mà code không đọc, gồm `NotPrincipal`, `NotAction`, `NotResource` và chữ viết sai như `Conditions`. `db1830c0b` (#15108) từ chối thêm policy có hai `Statement`, vì trước đó cái đầu bị bỏ.
+- **Còn hở với policy đã lưu từ trước:** chúng vẫn được đọc như cũ, nên `Allow` + `NotResource` cấp quyền cho cả resource cần loại trừ và `Deny` + `NotPrincipal` không chặn ai. Sau khi nâng cấp, gửi lại các policy của table bucket và table: policy nào bị từ chối là policy đang mở rộng hơn người viết nghĩ.
 - **Chưa rõ so với AWS (tra ngày 28/12/2026):** [ngữ pháp IAM](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html) có cả ba trường, nhưng [trang resource policy của S3 Tables](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-resource-based-policies.html) không nhắc tới chúng. Muốn chắc phải thử trên AWS thật. PR tạm đóng vì điểm này.
 - **Không có cách viết tương đương cho `Deny` + `NotPrincipal`:** AWS khuyên dùng `aws:PrincipalArn`, nhưng `getConditionContextValues` không có khoá này nên policy bị từ chối khi lưu.
 - **Nguồn:** `15ff5c113a` (#12389).
-- **Test canh giữ:** `TestPutPolicyRejectsUnusableCondition`, `TestStoredKeylessAllowDoesNotGrant`.
+- **Test canh giữ:** `TestPutPolicyRejectsUnusableCondition`, `TestStoredKeylessAllowDoesNotGrant`, `TestValidatePolicyDocumentRejectsUnknownElements`.
 - **Mức tin cậy:** đã chạy test.
 
 ### S3T-17: Giá trị do token khai không được đóng vai giá trị của hệ thống
@@ -196,9 +197,10 @@ Phạm vi: `weed/s3api/s3tables`, gồm cả row ingestion (`rowchannel`, `rowin
 - **Quy tắc:** policy nêu người dùng bằng ARN chỉ cấp quyền khi ARN đó giống từng chữ với ARN mà server biết về người gọi (`PrincipalArn`). Thao tác mới phải truyền `PrincipalArn` vào bước xét quyền.
 - **Lý do:** tài liệu hướng dẫn viết Principal bằng ARN, nhưng trước đây chỉ tên trần mới khớp Allow, nên policy viết đúng tài liệu không cấp gì. Khớp theo đoạn cuối của ARN thì người trùng tên ở account khác được cấp quyền.
 - **Deny khớp rộng hơn Allow:** Deny vẫn so cả đoạn cuối của ARN, theo hướng an toàn của [S3T-16](#s3t-16-policy-không-hiểu-được-thì-nghiêng-về-phía-an-toàn).
-- **Chỗ tương tự:** S3 Vectors lấy ngữ cảnh quyền từ S3 Tables manager, và bản sửa đầu đã sót chỗ này.
-- **Nguồn:** Yip Leo, `ee54992c5c` (#14866).
-- **Test canh giữ:** `TestPrincipalNamingTheCallersArnGrants`, `TestBucketPolicyNamingTheUserArnGrants`, `TestVectorBucketPolicyNamingTheUserArnGrants`.
+- **Phiên làm việc của một role hoặc user:** ARN của người gọi khi đó là `assumed-role/<role>/<phiên>`, nên policy nêu ARN của role từng không áp cho ai: Allow không cấp gì và Deny không chặn được. Từ `8c63b4acf` (#15144), policy được hỏi thêm với ARN của role hoặc user sở hữu phiên. Chủ sở hữu lấy từ phiên đã xác minh, không suy từ tên ([PAT-32](../patterns.md)).
+- **Chỗ tương tự:** S3 Vectors lấy ngữ cảnh quyền từ S3 Tables manager, và bản sửa đầu đã sót chỗ này. Lần sau cũng vậy: `a9fc666e8` (#15118) sửa bucket policy của S3 và để lại table bucket, vá ở #15144.
+- **Nguồn:** Yip Leo, `ee54992c5c` (#14866), `8c63b4acf` (#15144).
+- **Test canh giữ:** `TestPrincipalNamingTheCallersArnGrants`, `TestBucketPolicyNamingTheUserArnGrants`, `TestVectorBucketPolicyNamingTheUserArnGrants`, `TestPrincipalNamingTheOwnerOfASession`, `TestBucketPolicyNamingTheRoleOfASessionGrants`, `TestTablePolicyForARoleKeepsTheSessionPolicy`.
 - **Mức tin cậy:** đã chạy test.
 
 ## HTTP và log

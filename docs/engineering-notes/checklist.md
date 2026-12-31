@@ -32,6 +32,9 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - Soát các cặp hay bị quên: bảng và view; commit và transaction; create, stage-create và create-on-commit; REST và S3 Tables; bảng và bucket; worker và gateway.
 - Với S3 gateway: GET, HEAD, attributes, copy và listing; có điều kiện và không điều kiện; có filer chủ và không có; đường đọc và đường ghi của cùng dữ liệu.
 - Với bảng hoặc hàng đợi dùng chung: liệt kê **mọi** nơi xoá khỏi nó, gồm huỷ, hoàn tất, dọn khi đầy và dọn theo tuổi ([REG-21](fix-regressions.md)).
+- Với việc đọc chunk từ volume server: GET qua filer, S3 gateway, copy phía server, manifest, log metadata, mount ([REG-29](fix-regressions.md)).
+- Với policy: bucket policy, policy của user, group và role, trust policy, session policy, table bucket, vector bucket, trang admin, lệnh shell ([PAT-29](patterns.md)).
+- Với key của S3, thử cả các key **dùng chung chỗ** trên filer: `key` và `key/` là một đường dẫn, `key.versions/x` nằm chung thư mục với các version của `key` ([VER-25, VER-26](modules/s3-versioned-read.md)).
 - Phải thêm cùng một nhánh `if` vào từ ba chỗ trở lên thì dừng lại: gộp các bản chép thường là bản sửa đúng hơn ([REG-17](fix-regressions.md)).
 - Đây là thiếu sót hay gặp nhất trong lịch sử của ba module Iceberg: xem [REG-01 đến REG-05](fix-regressions.md).
 
@@ -42,6 +45,8 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - Trạng thái và dashboard, log cảnh báo, mã HTTP mà client dùng để quyết định thử lại, code gọi hàm này ở module khác.
 - Bản sửa làm một thất bại thành thành công thì lỗi cũ có còn được báo ở đâu không? ([ICE-32](modules/iceberg-worker.md))
 - Đổi **nghĩa** của một trường đã lưu thì soát mọi nơi **ghi** nó, không chỉ nơi đọc ([REG-22](fix-regressions.md)).
+- Client gửi header, tham số hoặc trường mà code không đọc thì có được báo không? Bỏ qua rồi trả 200 là để client hành động theo một điều sai ([PAT-30](patterns.md)).
+- Siết việc nhận dữ liệu mới thì dữ liệu **đã lưu** có còn đọc được như trước không? ([PAT-29](patterns.md))
 
 ## 4. Đồng thời
 
@@ -54,6 +59,11 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - Hỏng giữa chừng rồi làm lại: lần làm lại có xoá thứ người khác vừa ghi không? ([PAT-17](patterns.md))
 - Lần thử lại có gửi lại **đủ dữ liệu** không? Reader đã bị lần đầu đọc hết thì lần sau gửi 0 byte và vẫn báo thành công ([PAT-24](patterns.md)).
 - Mất câu trả lời của một lần ghi: có gửi lại ngay không, và có xoá thứ vừa upload không? ([PAT-21](patterns.md))
+- Lần ghi **trả lỗi** thì có chắc là chưa ghi gì không? Store không có transaction có thể đã lưu rồi mới lỗi. Ai được báo về phần đã đổi? ([PAT-27](patterns.md))
+- Giá trị sắp ghi được đọc trước hay sau khi có khoá? Bộ đếm đi qua những bên nào? ([PAT-31](patterns.md))
+- Thay đổi **cũ hơn** tới sau lần xoá thì có làm thứ đã xoá sống lại không? ([PAT-28](patterns.md))
+- Thứ mình vừa ghi có quay lại dưới dạng sự kiện và đè bản mới hơn đang giữ trong RAM không? `filer.remote.gateway` từng mất mount của một bucket vì vậy: `fd9f44c67` (#14979), test `TestMountOfANewBucketOutlastsAnOlderTable` (đã chạy test).
+- Việc chạy lâu mà trạng thái đổi ở giữa: bỏ hết, hay kiểm lại rồi dùng tiếp phần đã làm? Dùng tiếp thì so đủ danh tính, không chỉ đường dẫn ([ICE-36](modules/iceberg-worker.md)).
 - Bước dọn và bước lùi lại chỉ được xoá thứ do chính lần chạy đó tạo ra ([PAT-04](patterns.md)).
 - Đường **đọc** có ghi gì không? Tự sửa trong lúc đọc phải có điều kiện, và phải chắc chắn dữ liệu sai thật chứ không phải chưa tới ([VER-09, VER-10](modules/s3-versioned-read.md)).
 
@@ -62,6 +72,9 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 > Rỗng, thiếu, 0, giá trị rất lớn, và dữ liệu do bản cũ hoặc engine khác ghi?
 
 - "Thiếu" khác "bằng 0". "Không đọc được" khác "không có".
+- Số đếm không bắt buộc mà vắng mặt thì không phải là 0 ([ICE-40](modules/iceberg-worker.md)). `null`, danh sách rỗng và danh sách có một chuỗi rỗng là ba thứ khác nhau, và có thể biến thành nhau khi ghi ra rồi đọc lại ([PAT-29](patterns.md)).
+- Nhận theo **vị trí** hay theo **tên hoặc số cột**? Vị trí lệch khi có list, map hoặc cột mới ([ICE-37](modules/iceberg-worker.md)).
+- Chọn "cái mới nhất" theo hai tiêu chí (id và thời gian) thì thử mọi thứ tự đầu vào. Không phải store nào cũng liệt kê theo tên: Elasticsearch xếp theo hash ([VER-23](modules/s3-versioned-read.md)).
 - Dữ liệu ghi bởi bản SeaweedFS trước đó, DuckDB, Spark, Trino, PyIceberg.
 - Bảng có **lịch sử thay đổi**: đã đổi cách chia partition, đã xoá, thêm lại, đổi tên hoặc đổi kiểu cột, trong khi các file cũ vẫn theo schema cũ. Thử từng thay đổi và thử **kết hợp** chúng.
 - Bản sửa cho phép xử lý tự động một loại bảng trước đây bị bỏ qua thì chạy lại các bước phía sau (đọc, gộp, ghi manifest) trên loại bảng đó với đủ các thay đổi ở dòng trên. Việc bỏ qua có thể đang che một lỗi có sẵn ([REG-26](fix-regressions.md)).
@@ -81,6 +94,10 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - **Chi phí:** số lần gọi filer, RAM, thời gian giữ khoá trên bucket lớn.
 - **Đĩa đầy, một máy tắt:** hàng đợi đầy thì ai phải chờ? Có chặn luôn việc xoá để lấy lại chỗ không? ([PAT-20](patterns.md))
 - **Một máy treo mà không tắt:** không có lỗi nào để chuyển sang máy khác. Ai phát hiện, và chờ bao lâu? ([PAT-22](patterns.md))
+- **Một bản sao hỏng:** dữ liệu nhận được trước khi kết nối bị cắt đi đâu? Có nối với bản sao khác không? ([PAT-26](patterns.md))
+- **Đồng hồ của một máy sai:** thời điểm có quyết định ai thắng không? ([PAT-33](patterns.md))
+- **Job bị cắt vì hết giờ:** phần đã làm có được giữ không, hay lần sau làm lại từ đầu? Có việc nào đứng sau mà chờ mãi không? ([ICE-38](modules/iceberg-worker.md))
+- **Nhiều luồng hơn số chỗ dùng chung:** luồng mới có đẩy luồng đang chạy ra rồi bắt nó làm lại không? Hơn 256 GET cùng lúc từng làm mỗi chunk bị tải tới 16 lần: `0197477e9` (#14989), test `TestChunkReadAtMoreStreamsThanSlots` (đã chạy test).
 - Mọi thay đổi vận hành phải được ghi trong mô tả PR.
 
 ## 7. Test
@@ -95,6 +112,9 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - Test dựa vào nội dung lỗi mạng thì có đúng trên Windows không? Windows ghi "actively refused it" thay cho "connection refused", nên `util.IsTransientError` không nhận ra khi lỗi chỉ còn dạng chữ (review PR 105 ở fork).
 - Filer giả phải trả đúng lỗi như filer thật ([ICE-10](modules/iceberg-worker.md)).
 - Test đồng thời phải **tự chứng minh hai việc đã chồng lên nhau**, và cả hai có kết quả rõ. Không thì nó pass vì chẳng có gì xảy ra. Dữ liệu phải đủ lớn để việc này còn chạy khi việc kia tới ([REG-21](fix-regressions.md)).
+- Test về máy treo phải có giới hạn thời gian. Không có thì nó vẫn pass trên bản cũ, chỉ là sau một phút (`d067a4b6a`, #15096).
+- Chờ bằng sự kiện, không chờ bằng `sleep`. Máy chạy chậm thì `sleep` cố định làm test bỏ qua đúng khe hở cần thử, và pass mà không cần bản sửa (`1a7719be8`, #15012).
+- Hai kết quả giống nhau trong dữ liệu mẫu thì test không phân biệt được code đúng với code sai: bảng chỉ có cột phẳng ([ICE-37](modules/iceberg-worker.md)), snapshot ID trùng sequence number (#13132).
 - Bản sửa làm một hàm trả về **trước khi việc bên trong xong** thì tìm mọi test cũ gọi hàm đó. Test kiểm tra "không có gì xảy ra" sẽ luôn pass vì nó đo quá sớm; phải chờ việc đó xong rồi mới đo. Nguồn: PR 86 ở fork, `TestRunLaneSchedulerIterationLockBehavior` pass 100/100 lần dù đã cố tình cài lỗi lấy khoá, và fail 100/100 lần sau khi thêm bước chờ.
 - Bản sửa có nhiều phần thì chạy với **từng phần một**. Phần nào bỏ ra mà test vẫn pass thì phần đó chưa có test canh.
 - Lỗi mất dữ liệu thì chạy lại trên cụm thật, nhiều lần, và ghi số lần chạy.
@@ -129,7 +149,7 @@ Với mỗi kết quả, ghi ra `Cipher` là gì và vì sao. Lệnh này không
 4. Code tương tự ở chỗ khác làm thế nào?
 5. Đã tái hiện được hậu quả chưa? Test cho thấy code đi vào nhánh đáng ngờ chưa phải là bằng chứng có hại, và ghi chú trong code có thể đã cũ. PR 102 ở fork đóng vì lý do này: ghi chú nói hai lượt chuyển shard của một volume tranh nhau file `.ecx`, nhưng volume server đã có khoá theo volume từ `862913d199` (#12718). 566 lượt chuyển song song trên ba server thật (bản Go) không hỏng lượt nào.
 6. Là lỗi vận hành thì báo cài đặt cần đổi và dừng. Là bug thì sửa với ít thay đổi vận hành nhất.
-7. Là bug thì **nêu cách tránh bằng vận hành trước**, rồi mới đề xuất sửa code. Tránh được thì xem là hạn chế của hệ thống và ghi vào wiki: mỗi thay đổi đều có thể sinh thêm bug. Nguồn: quy tắc của chủ repo, 31-12-2026; PR 86 ở fork sửa đúng lỗi chính nhưng làm trạng thái tổng báo sai và làm một test cũ mất tác dụng.
+7. Là bug thì **nêu cách tránh bằng vận hành trước**, rồi mới đề xuất sửa code. Tránh được thì xem là hạn chế của hệ thống và ghi vào wiki: mỗi thay đổi đều có thể sinh thêm bug. Nguồn: quy tắc của chủ repo, 31-12-2026; PR 86 ở fork (đã merge trên upstream là `918c40aff`, #15058) sửa đúng lỗi chính nhưng làm trạng thái tổng báo sai và làm một test cũ mất tác dụng.
 
 ## Khi viết mô tả PR
 

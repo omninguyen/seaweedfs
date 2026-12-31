@@ -25,10 +25,10 @@ Knowledge graph trả lời "file này làm gì". Ghi chú này trả lời "s�
 
 | File | Phạm vi | Số mục |
 | --- | --- | --- |
-| [modules/iceberg-worker.md](modules/iceberg-worker.md) | `weed/worker/tasks/iceberg` | 35 |
+| [modules/iceberg-worker.md](modules/iceberg-worker.md) | `weed/worker/tasks/iceberg` | 41 |
 | [modules/iceberg-catalog.md](modules/iceberg-catalog.md) | `weed/s3api/iceberg` | 24 |
 | [modules/s3tables.md](modules/s3tables.md) | `weed/s3api/s3tables`, gồm row ingestion | 31 |
-| [modules/s3-versioned-read.md](modules/s3-versioned-read.md) | đọc object trong bucket có versioning, một phần của `weed/s3api` | 22 |
+| [modules/s3-versioned-read.md](modules/s3-versioned-read.md) | đọc object trong bucket có versioning, một phần của `weed/s3api` | 26 |
 
 ## Đã đọc tới đâu
 
@@ -45,6 +45,8 @@ Knowledge graph trả lời "file này làm gì". Ghi chú này trả lời "s�
 - Lần cập nhật graph tới `85724ac40f`: ba thư mục trên không có commit mới. Thêm VER-19, VER-20, PAT-17 đến PAT-20 và REG-21 đến REG-24, sửa VER-05, VER-06, VER-07, VER-12, VER-17 và REG-17, và bổ sung checklist theo những gì PR 85 ở fork đã sót. Đã chạy lại 201 trên 206 test được dẫn ở commit này, tất cả pass. Năm test còn lại là test tích hợp trong `test/s3tables`, chỉ kiểm là vẫn còn.
 - Lần cập nhật graph tới `8abc24894`: ba thư mục trên có thêm ba commit, đọc đủ cả ba: `dcce38b4b5` (#14983), `ee54992c5c` (#14866), và `a44500f81` (#14946) chỉ sửa test. Thêm ICE-35, S3T-31, VER-21, VER-22, PAT-21, PAT-22, và sửa ICE-14, ICE-29, VER-06, VER-18, REG-26 cùng checklist. Đã chạy 223 test được dẫn ở commit này, tất cả pass. Năm test tích hợp trong `test/s3tables` chỉ kiểm là vẫn còn. 11 test còn lại chỉ có trên các nhánh PR ở fork.
 - Mã hoá dữ liệu trên volume server: xem tiêu đề của 94 PR upstream đã đóng có chữ `cipher`, đọc mô tả của khoảng 30 PR liên quan, và soát mọi bên ghi trong `weed/` ở `8abc24894`. Thêm PAT-23, REG-27 và một mục trong checklist. Đã chạy 14 test được dẫn, tất cả pass.
+- Lần cập nhật graph tới `6d3ffdcbf` (169 commit của upstream, 66 PR đụng vào các file có trong graph, đọc đủ cả 66): ba thư mục trên có thêm 13 commit, trong đó `weed/s3api/iceberg` không có commit nào. Thêm ICE-36 đến ICE-41, VER-23 đến VER-26, PAT-26 đến PAT-33, REG-29 và REG-30. Sửa ICE-03, ICE-16, ICE-29, ICE-31, CAT-02, S3T-16, S3T-31, VER-14, VER-18, PAT-14, PAT-16, PAT-22, REG-05, REG-27 cùng checklist. Đã chạy 337 test được dẫn ở commit này, tất cả pass. Năm test tích hợp trong `test/s3tables` chỉ kiểm là vẫn còn. 10 test còn lại chỉ có trên các nhánh PR ở fork.
+- Các mục PAT-27 đến PAT-33 rút ra từ filer, khoá, IAM và S3 gateway, nhưng **chưa phải** ghi chú module của những phần đó. Giai đoạn 3 và 4 vẫn chưa làm.
 - Tài liệu thiết kế đã đọc: `weed/s3api/s3tables/docs/row-ingestion.md` và phần an toàn commit của `design-lance-catalog.md`.
 - **Chưa đọc trọn được:** trao đổi review trên PR của upstream. Phiên làm việc này chỉ có quyền tìm kiếm trên upstream, nên đọc được mô tả PR và **đoạn trích** bình luận khớp từ khoá. Nguồn chính vẫn là commit, code, chú thích trong code và tài liệu thiết kế. Cũng không có người thứ hai kiểm lại các mục này.
 

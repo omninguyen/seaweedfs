@@ -2,7 +2,7 @@
 
 Phạm vi: `weed/worker/tasks/iceberg`. Đây là code ghi lại và **xoá** file dữ liệu của người dùng, nên lỗi ở đây thường là mất dữ liệu, không chỉ là job hỏng.
 
-- Code đã đối chiếu ở commit `f77631dce9`. Tám commit sau đó của ba module Iceberg đã đọc tới `35ccd279af`, và test của ba module chạy lại ở commit này. Đọc lại ở `8abc24894`: thêm ICE-35, sửa ICE-14 và ICE-29.
+- Code đã đối chiếu ở commit `f77631dce9`. Tám commit sau đó của ba module Iceberg đã đọc tới `35ccd279af`, và test của ba module chạy lại ở commit này. Đọc lại ở `8abc24894`: thêm ICE-35, sửa ICE-14 và ICE-29. Đọc lại ở `6d3ffdcbf`: thêm ICE-36 đến ICE-41, sửa ICE-03, ICE-16, ICE-29 và ICE-31.
 - Vai trò từng file: xem knowledge graph, nhánh `claude/brave-carson-13bjg1`, thư mục `docs/code-graph/s3api/`.
 - Nghĩa của "Mức tin cậy": xem [README](../README.md#mức-tin-cậy).
 
@@ -35,7 +35,7 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 
 ### ICE-03: Kế hoạch cũ phải bị từ chối, không được áp lên bảng mới
 
-- **Quy tắc:** trong hàm `mutate` của commit, kiểm tra lại mọi giả định của kế hoạch: head, ref, `next-row-id`, format version. Sai thì trả `errStalePlan`, không tự sửa kế hoạch.
+- **Quy tắc:** trong hàm `mutate` của commit, kiểm tra lại mọi giả định của kế hoạch: head, ref, `next-row-id`, format version. Sai thì trả `errStalePlan`, không tự sửa kế hoạch. Ngoại lệ duy nhất là compaction gặp head mới chỉ có thêm file: xem [ICE-36](#ice-36-gộp-xong-mà-bảng-có-commit-mới-thì-dựng-lại-commit-trên-head-mới).
 - **Lý do:** head không đổi không có nghĩa là bảng không đổi. Một tag tạo sau lúc lập kế hoạch có thể ghim đúng snapshot sắp xoá. Một commit vào nhánh khác làm `next-row-id` tăng mà head của main đứng yên.
 - **Nguồn:** Chris Lu, `5f6dd4d3e5` (#10774), `50a9312e1e` (#11653).
 - **Test canh giữ:** `TestExpireSnapshotsRejectsPlanWhenARefAppears`.
@@ -88,6 +88,15 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 - **Lý do:** iceberg-go từ chối snapshot cũ hơn `last-updated-ms` quá một phút. Job chạy hơn một phút mà trong lúc đó chỉ metadata của bảng đổi (expire snapshot, đổi property) thì kế hoạch vẫn đúng, nhưng commit thất bại và mọi việc đã làm bị bỏ. Lấy số lớn hơn còn che cả trường hợp đồng hồ của worker chạy chậm.
 - **Nguồn:** Javier de la Torre, `335cb5a4ed` (#14631). Rewrite manifest vốn đã lấy giờ lúc commit, hai đường kia thì chưa: thêm một ví dụ của câu 2 trong checklist.
 - **Test canh giữ:** `TestMaintenanceCommitsAfterMain`, trường hợp "metadata changed two minutes into the run". Đã thử bỏ phần so với `last-updated-ms`: test fail ở cả ba operation.
+- **Mức tin cậy:** đã chạy test.
+
+### ICE-36: Gộp xong mà bảng có commit mới thì dựng lại commit trên head mới
+
+- **Quy tắc:** compaction gặp head mới thì kiểm lại từng file đã gộp trên head đó. Mọi file còn nguyên và không có file delete nào được thêm, xoá hoặc ghi lại, thì viết lại manifest và snapshot trên head mới rồi commit. Mọi trường hợp khác vẫn trả `errStalePlan`.
+- **Lý do:** trước đây chỉ cần một lần ghi nối xen vào là toàn bộ file đã gộp bị bỏ. Bảng được ghi thường xuyên hơn thời gian một lần gộp thì không bao giờ được gộp.
+- **So đường dẫn là chưa đủ, phải so cả sequence number và first row id:** file bị gỡ rồi thêm lại cùng đường dẫn có sequence number mới, nên các equality delete mà lần gộp đã áp không còn áp cho nó, và dòng còn sống sẽ mất. Commit đầu tiên sau khi nâng bảng lên v3 gán row id cho các dòng cũ, còn file đã gộp thì không có, nên dòng nhận id khác. Bản đầu của PR chỉ so đường dẫn.
+- **Nguồn:** Javier de la Torre, `f46999038` (#15024), `compact_rebase.go`.
+- **Test canh giữ:** `TestCompactCommitsOverAppendsOnly`, `TestCompactCommitsOverAnAppendWithEqualityDeletes`, `TestCompactIsRefusedWhenAMergedFileWasAddedAgain`, `TestCompactIsRefusedWhenItsFilesGotRowIDs`.
 - **Mức tin cậy:** đã chạy test.
 
 ## Xoá file
@@ -154,10 +163,12 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 
 ### ICE-16: Ghép cột theo field ID, không theo tên
 
-- **Quy tắc:** hai schema khớp khi field ID khớp. Đổi tên, đổi kiểu, cột lồng nhau hoặc file không có field ID thì từ chối gộp.
+- **Quy tắc:** ghép cột của các file theo field ID, rồi ghi ra theo tên và thứ tự hiện tại của bảng. Cột đổi tên, đổi chỗ, bị xoá hoặc mới thêm đều gộp được.
+- **Vẫn từ chối khi giá trị có thể đổi:** kiểu của cột khác nhau giữa các file, cột không có field ID, một cột lồng nhau được viết theo hai cách, và trường hợp phải ghi null thay cho giá trị mặc định ban đầu của cột (`initial-default`) hoặc giá trị của partition kiểu identity.
+- **Trước `41034a27d` (#15026):** file có cột đổi tên, đổi chỗ, hoặc bị xoá rồi có cột khác lấy lại tên thì bị từ chối (bảng v3 thì cả cột mới thêm), nên nhóm file như vậy thất bại ở mọi lần chạy và không bao giờ được gộp.
 - **Lý do:** cột bị xoá rồi thêm lại cùng tên cùng kiểu là một cột khác. `parquet.EqualNodes` bỏ qua field ID nên từng coi chúng là một.
-- **Nguồn:** Chris Lu, `222e96d6ab` (#11875).
-- **Test canh giữ:** `TestMergeParquetFilesReaddedColumn`, `TestMergeParquetFilesSchemaRefusals`.
+- **Nguồn:** Chris Lu, `222e96d6ab` (#11875); Javier de la Torre, `41034a27d` (#15026).
+- **Test canh giữ:** `TestMergeParquetFilesByFieldID`, `TestMergeParquetFilesNestedFieldIDs`, `TestEqualityDeleteOnColumnLeftToTheReader`, `TestMergeParquetFilesReaddedColumn`, `TestMergeParquetFilesSchemaRefusals`.
 - **Mức tin cậy:** đã chạy test.
 
 ### ICE-17: Thống kê sai nguy hiểm hơn không có thống kê
@@ -192,6 +203,26 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 - **Ngoại lệ:** trường partition kiểu `void` của bảng v1 vốn luôn là null, không phải giá trị bị mất.
 - **Nguồn:** Javier de la Torre, `dcce38b4b5` (#14983). Vì sao lỗi dễ xảy ra hơn từ #14320: xem [REG-26](../fix-regressions.md).
 - **Test canh giữ:** `TestMaintenanceAfterThePartitionColumnWasDroppedKeepsTheLiveRows`, `TestCompactionLeavesPartitionsThatWereLostAlone`, `TestAVoidPartitionFieldIsNotALostPartition`.
+- **Mức tin cậy:** đã chạy test.
+
+### ICE-37: Lấy giá trị theo số cột ghi trên giá trị, không theo vị trí trong dòng
+
+- **Quy tắc:** với một dòng Parquet, tìm giá trị có `Column()` bằng cột cần đọc. Không dùng `row[i]` với `i` là số cột.
+- **Lý do:** một dòng chứa một giá trị cho **mỗi phần tử** của list hoặc map, nên mọi giá trị đứng sau cột kiểu list bị lệch vị trí. Khoá của equality delete từng được đọc lệch: dòng đã xoá nằm lại vĩnh viễn trong file gộp, hoặc dòng còn sống bị xoá vì list của nó chứa đúng giá trị đó.
+- **Vì sao lọt:** test cũ chỉ dùng bảng có cột phẳng, nơi vị trí luôn trùng với số cột.
+- **Nguồn:** Javier de la Torre, `d75204d82` (#14996).
+- **Test canh giữ:** `TestMergeParquetFilesEqualityDeleteAfterList`.
+- **Mức tin cậy:** đã chạy test.
+
+### ICE-38: Job dài phải giữ được phần đã làm, và làm phần cũ nhất trước
+
+- **Quy tắc:** khối lượng việc của một job phải có giới hạn, để job commit được phần đã xong trước khi hết giờ. Job sau làm tiếp. Trong một job có giới hạn, nhóm file có dữ liệu cũ nhất được làm trước.
+- **Lý do:** mọi nhóm file của một bảng nằm trong một job với một commit duy nhất. Job chạm `execution_timeout` bị huỷ và mất hết, nên bảng tồn đọng nhiều bị làm lại từ đầu ở mỗi lần quét, không bao giờ xong, và các bảng khác phải chờ. Không xếp theo tuổi thì nhóm đứng sau một partition bận sẽ chờ mãi.
+- **Cách bật:** `compact_max_input_mb`, mặc định 0 là không giới hạn. `compact_full_bins`, mặc định tắt, cho gộp nhóm đã gần đầy nhưng có ít hơn `min_input_files` file; thiếu nó thì file từ khoảng 13 MB trở lên không bao giờ được gộp với cấu hình mặc định.
+- **Chỗ đã sót trong lúc làm:** bảng v1 có mọi sequence number bằng 0 nên phải xếp theo giờ của snapshot; nhóm có nhiều dòng đã xoá được đo theo phần còn lại, nên có thể đọc gấp nhiều lần giới hạn; detection không biết giới hạn nên lập kế hoạch khác với job (xem ICE-28).
+- **Nhóm không đọc được không tính vào giới hạn**, nếu không một file hỏng dùng hết cả job.
+- **Nguồn:** Javier de la Torre, `6e8a80899` (#15028), `3be0a5c95` (#15027).
+- **Test canh giữ:** `TestCompactMaxInput`, `TestCompactMaxInputTakesTheOldestFilesOfAV1Table`, `TestCompactMaxInputIsSeenByDetection`, `TestCompactFullBins`.
 - **Mức tin cậy:** đã chạy test.
 
 ## Đọc file
@@ -262,6 +293,23 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 - **Test canh giữ:** `TestRewriteManifestsInEachFormatVersion`, `TestRewriteManifestsAddsNoFile`.
 - **Mức tin cậy:** đã chạy test.
 
+### ICE-39: Không ghi thứ mà engine khác không đọc được
+
+- **Quy tắc:** spec có hai trường partition cùng kiểu `decimal`, `uuid` hoặc `fixed` thì để nguyên manifest, không ghi lại (`checkSpecSources`).
+- **Lý do:** iceberg-go đặt cùng một tên Avro cho hai kiểu đó, nên kiểu thứ hai được ghi thành tham chiếu tới tên của kiểu thứ nhất. PyIceberg 0.12 không đọc được, và một lần bảo trì làm cả bảng không mở được bằng PyIceberg. Hai `decimal` khác kích thước thì làm job thất bại.
+- **Bài học:** đọc lại được bằng chính thư viện đã ghi không chứng minh gì. Đổi định dạng file ghi ra thì phải thử với PyIceberg, Spark hoặc Trino. Cùng loại với ICE-23 và ICE-25.
+- **Nguồn:** Javier de la Torre, `916c272d7` (#15025).
+- **Test canh giữ:** `TestCheckSpecSourcesRefusesTwoFixedPartitionFieldsOfOneName`. Test này kiểm bước từ chối, không chạy PyIceberg.
+- **Mức tin cậy:** đã chạy test. Phần PyIceberg: chỉ là lời tác giả.
+
+### ICE-40: Manifest không còn file sống thì bỏ đi, nhưng phải chứng minh là nó rỗng
+
+- **Quy tắc:** manifest chỉ còn liệt kê file đã rời bảng thì được bỏ khi ghi lại, và không ghi manifest rỗng thay cho nó. Muốn kết luận là "không còn file sống", phải có số đếm nói vậy, hoặc manifest liệt kê ít nhất một file đã rời bảng.
+- **Lý do:** thư viện từ chối ghi manifest không có mục nào, nên job thất bại ở mọi lần quét. Nhưng số đếm trong manifest list là **không bắt buộc** ở bảng v1: manifest bị cắt cụt ngay sau phần đầu trông giống hệt manifest rỗng, và bỏ nó đi là mất mọi file nó từng liệt kê.
+- **Nguồn:** Javier de la Torre, `d63a600bc` (#15156). Phần số đếm được thêm trong commit thứ hai của PR.
+- **Test canh giữ:** `TestRewriteManifestsDropsAManifestWithoutLiveFiles`, `TestRewriteManifestsRefusesAManifestThatLostItsEntries`, `TestCheckNoLiveFilesWithoutCounts`.
+- **Mức tin cậy:** đã chạy test.
+
 ## Detection và cấu hình
 
 ### ICE-28: Detection và Execute hỏi cùng một hàm
@@ -277,7 +325,8 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 - **Quy tắc:** cài đặt hoặc luật mới ảnh hưởng tới kế hoạch phải nằm trong `compactionPlanningConfigHash`. Khi cùng một bảng và cùng cài đặt mà câu trả lời đổi vì code mới, tăng `planningIndexVersion`.
 - **Lý do:** `planningIndex` nằm trong record và sống qua cả lần nâng cấp. Bảng từng bị trả lời "không cần" sẽ không bao giờ được xét lại nếu hash không đổi. Chiều ngược lại cũng hỏng: câu trả lời cũ nói "cần gộp" cho một bảng nay bị bỏ qua, nên job được đề xuất lại mãi.
 - **Chỉ lưu câu trả lời lên đúng record đã đọc:** `persistPlanningIndex` so `VersionToken`. Một commit chỉ đổi schema giữ nguyên snapshot, nên so snapshot là chưa đủ.
-- **Nguồn:** `4294030c56` (#14320), và Javier de la Torre, `dcce38b4b5` (#14983).
+- **Hai lần tăng gần đây:** `916c272d7` (#15025) và `d63a600bc` (#15156) đều đổi câu trả lời cho cùng một bảng, nên mỗi PR tăng `planningIndexVersion` một lần, nay là 3. Giới hạn của `compact_max_input_mb` chỉ vào hash khi được đặt, để cụm không dùng nó không phải tính lại.
+- **Nguồn:** `4294030c56` (#14320), và Javier de la Torre, `dcce38b4b5` (#14983), `6e8a80899` (#15028).
 - **Test canh giữ:** `TestDetectionIgnoresMixedSpecAnswerFromOlderVersion`, `TestCompactionPlanningConfigHashCoversApplyDeletes`, `TestDetectionIgnoresEligibleAnswerFromOlderVersion`, `TestPlanningIndexOfAnOlderRecordIsNotStored`.
 - **Mức tin cậy:** đã chạy test.
 
@@ -294,7 +343,7 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 - **Quy tắc:** cài đặt mới có giá trị mặc định giữ nguyên hành vi cũ, và tăng version của descriptor.
 - **Lý do:** khi nâng cấp cuốn chiếu, worker cũ gửi lại form cũ. Nếu version bằng nhau, admin lấy form cũ và cài đặt mới biến mất.
 - **Nguồn:** Javier de la Torre, `3da9c41404` (#13128).
-- **Test canh giữ:** `TestDescriptorWithRowGroupSizeIsNotReplacedByAnOlderWorkersForm`.
+- **Test canh giữ:** `TestDescriptorIsNotReplacedByAnOlderWorkersForm` (trước `3be0a5c95` mang tên `TestDescriptorWithRowGroupSize...`).
 - **Mức tin cậy:** đã chạy test.
 
 ### ICE-32: Một bảng hỏng không được chặn các bảng khác
@@ -313,6 +362,14 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 - **Test canh giữ:** `TestPartitionPredicateMatchesOlderSpec`, `TestInvalidDateWhere`.
 - **Mức tin cậy:** đã chạy test.
 
+### ICE-41: Lần chạy không làm bảng tốt hơn thì không commit và không đề xuất
+
+- **Quy tắc:** trước khi đề xuất và trước khi commit, hỏi kết quả có ít file hoặc ít manifest hơn không. Không ít hơn thì dừng.
+- **Lý do:** bảng có số spec bằng `min_manifests_to_rewrite` đủ điều kiện để ghi lại manifest, nhưng mỗi spec chỉ có một manifest nên ghi lại vẫn ra chừng ấy cái. Mỗi lần quét tạo thêm một snapshot mới mà không được gì, và cứ thế mãi.
+- **Nguồn:** Javier de la Torre, `d63a600bc` (#15156).
+- **Test canh giữ:** `TestManifestsInScopeCountOnlyWhenTheyMerge`.
+- **Mức tin cậy:** đã chạy test.
+
 ## Tối ưu đã làm, và điều phải giữ
 
 | Tối ưu | Điều không được mất | Nguồn |
@@ -323,6 +380,7 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 | Gộp file theo thứ tự bound để reader bỏ qua được nhiều hơn | Không dùng cột geometry để xếp thứ tự; file không có bound giữ cách cũ | `0305e837fd` (#11654), `763e2a2090` (#11898) |
 | Gom geometry theo đường cong Hilbert, mặc định tắt | Khoá chỉ dùng để xếp thứ tự, không dùng để lọc: khoá tệ chỉ làm chậm, không làm sai | `81f9231e2f` (#13135) |
 | Tra cứu file một lần, trả luôn entry | Vẫn thử nguyên văn trước, giải mã sau (ICE-10) | `0d00e92178` (#11978) |
+| Một lần gộp có thể ghi ra nhiều file, mỗi lúc giữ một file trong RAM | Nhóm hỏng giữa chừng thì gỡ mọi file nó đã ghi. Chưa cấu hình nào dùng tới, nên file ghi ra vẫn như trước | `47648e60c` (#15153) |
 
 ## Cách viết test cho module này
 

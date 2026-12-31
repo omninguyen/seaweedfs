@@ -2,7 +2,7 @@
 
 Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, và những gì đường đọc được phép ghi lại. Code chính: `weed/s3api/s3api_object_versioning.go`, `s3api_object_handlers.go`, `s3api_object_versioned_finalize.go`.
 
-- Code và test đã đối chiếu ở commit `2918769d7d`. Đọc lại ở `85724ac40f`: sửa VER-05, VER-06, VER-07, VER-12 và VER-17, thêm VER-19 và VER-20. Đọc lại ở `8abc24894`: sửa VER-06, thêm VER-21 và VER-22, và các lỗi còn hở (VER-13, VER-14, VER-15, VER-18) vẫn còn. Các mục còn lại không đổi, kể cả các lỗi còn hở. Mọi test được dẫn trên master đã chạy lại và pass ở commit này.
+- Code và test đã đối chiếu ở commit `2918769d7d`. Đọc lại ở `85724ac40f`: sửa VER-05, VER-06, VER-07, VER-12 và VER-17, thêm VER-19 và VER-20. Đọc lại ở `8abc24894`: sửa VER-06, thêm VER-21 và VER-22, và các lỗi còn hở (VER-13, VER-14, VER-15, VER-18) vẫn còn. Đọc lại ở `6d3ffdcbf`: VER-14 và VER-18 đã được sửa trên upstream, thêm VER-23 đến VER-26, còn VER-13, VER-15 và VER-16 vẫn hở. Mọi test được dẫn trên master đã chạy lại và pass ở commit này.
 - Đã đọc 26 commit và 18 mô tả PR (9 cái chỉ đọc phần đầu). Trao đổi review chỉ đọc được **đoạn trích** qua tìm kiếm của GitHub, chưa đọc trọn.
 - Phần còn lại của S3 gateway chưa có ghi chú.
 - Nghĩa của "Mức tin cậy": xem [README](../README.md#mức-tin-cậy).
@@ -135,7 +135,7 @@ Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, v�
 - **Quy tắc:** `If-Match` và `If-None-Match` của lệnh ghi phải xét trên version hiện hành, cả trong bucket suspended. Có con trỏ thì theo con trỏ. Không có con trỏ mà có bản null thì bản null là hiện hành.
 - **Lý do:** object có từ trước versioning vẫn nằm ở đường dẫn của key, dù đã có version mới hơn. Xét trên nó thì `CompleteMultipartUpload` gửi đúng ETag hiện hành vẫn bị từ chối 412.
 - **Nguồn:** Yip Leo, `8bedce9679` (#14780). Điều kiện được xét ở filer chủ, nên cả filer cũng phải biết quy tắc này (`condition_prefer_alt`).
-- **Chỗ tương tự còn sót:** nguồn của copy, xem [VER-18](#ver-18-copy-từ-bucket-suspended-lấy-nhầm-bản-null-cũ).
+- **Chỗ tương tự từng bị sót:** nguồn của copy, sửa sau đó ở #14997, xem [VER-18](#ver-18-copy-từ-bucket-suspended-lấy-nhầm-bản-null-cũ).
 - **Test canh giữ:** `TestSuspendedConditionalWriteIsCheckedOnTheCurrentVersion`, `TestObjectTransactionConditionPreferAltWithoutAPointer`.
 - **Mức tin cậy:** đã chạy test.
 
@@ -169,9 +169,46 @@ Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, v�
 - **Test canh giữ:** `TestDeletingTheNullVersionMakesTheNextOneLatest`, `TestNullVersionDeleteAndRepointAreSeparate`, `TestHealVersionsPointerRepairsAnEmptyPointer`, `TestGuardedRecomputeLatestHoldsThePointer`.
 - **Mức tin cậy:** đã chạy test.
 
+### VER-23: Id của version và thời gian của bản null không so được với nhau theo từng cặp
+
+- **Quy tắc:** các version xếp theo id, còn bản null (object hoặc delete marker) chỉ so được bằng thời gian. Khi quét, giữ riêng bản null, tìm xong version mới nhất theo id rồi mới so hai bên một lần.
+- **Lý do:** xoá version mới nhất từng bỏ qua bản null, nên GET trả dữ liệu cũ hơn hoặc một object đã xoá. So lẫn hai kiểu trong lúc quét thì phép so không bắc cầu: kết quả tuỳ vào thứ tự liệt kê. Elasticsearch liệt kê theo hash, và một lần copy chậm cũng làm id và thời gian ngược thứ tự nhau.
+- **Ba lần sửa trong một PR:** lần đầu so trong từng trang, lần hai so giữa các trang, lần ba mới tách hẳn bản null ra.
+- **Bài học:** hàm "chọn cái mới nhất" có hai tiêu chí thì phải thử với mọi thứ tự đầu vào.
+- **Nguồn:** Yip Leo và Chris Lu, `b2c8914ae` (#15004).
+- **Test canh giữ:** `TestDeleteLatestVersionMakesANewerNullVersionCurrent`, `TestScanLatestVersionPlacesTheNullDeleteMarkerByTime`, `TestDeleteLatestVersionMindsTheNullDeleteMarkerInAnyListOrder`.
+- **Mức tin cậy:** đã chạy test.
+
+### VER-24: Key `dir/` cũng có version, và mọi đường đọc phải biết điều đó
+
+- **Quy tắc:** bucket bật versioning lưu nội dung trên 1 KB của key `dir/` thành version trong `dir/.versions`. GET, HEAD, listing, copy và delete phải theo con trỏ của thư mục đó, không dừng ở entry của thư mục `dir`.
+- **Lý do:** PUT trả 200 kèm version id, nhưng GET và HEAD trả entry của thư mục, tức là rỗng hoặc nội dung cũ hơn. Listing bỏ sót key hoặc ghi sai kích thước.
+- **Copy `dir/` lên chính nó** (cách s3fs đổi quyền của thư mục): từng trả NoSuchKey trong mọi bucket đã bật versioning. PUT của version không lấy khoá mà copy đang giữ, nên copy chỉ được gỡ đúng con trỏ nó đã thấy.
+- **Thư mục tên `.versions` trong bucket chưa từng bật versioning** không phải lịch sử của ai. Không đọc được trạng thái versioning thì không được coi là "chưa từng bật".
+- **Nguồn:** Yip Leo, `848ffdd4d` (#15001), `9a180bf18` (#15090).
+- **Test canh giữ:** `TestDirectoryKeyStoredAsAVersionReadsBack`, `TestDirectoryKeyHasOneLatestVersion`, `TestDirectoryKeyVersionsAreListedAcrossPages`, `TestCopyOfADirectoryKeyOntoItselfLeavesAVersionStoredMeanwhile`.
+- **Mức tin cậy:** đã chạy test.
+
+### VER-25: `key` và `key/` dùng chung một đường dẫn trên filer
+
+- **Quy tắc:** trước khi xoá bản null, đọc entry và kiểm nó là object của key nào (`isNullVersionObject`), rồi xoá kèm điều kiện "entry vẫn như lúc đọc". Đọc và xoá ở filer chủ. Filer khác nói "không có" thì chưa phải là đã xoá xong.
+- **Lý do:** `DELETE key/?versionId=null` từng xoá object `key`, và `DELETE dir` trong bucket suspended từng xoá cả object `dir/` cùng nội dung. Filer chậm trả lời "không có" thì client nhận 204 trong khi object vẫn còn ở filer chủ.
+- **Ba PR mới đủ:** `063b1d213` (#15067) sửa xoá bản null theo `versionId`; `7a0ad3834` (#15095) sửa trường hợp lần đọc hỏng rồi lần đọc sau nói "không có"; `703aba15b` (#15113) sửa lệnh xoá thường trong bucket suspended, đường mà PR đầu không đụng tới.
+- **Nguồn:** Chris Lu, ba commit trên.
+- **Test canh giữ:** `TestDeleteNullVersionLeavesTheOtherKeysEntry`, `TestDeleteNullVersionAsksTheOwner`, `TestDeleteNullVersionTheOwnerDidNotCommit`, `TestSuspendedDeleteLeavesTheDirectoryMarkerBesideIt`, `TestSuspendedDeleteCommitsOnTheEntryAsRead`. `7a0ad3834` không kèm test.
+- **Mức tin cậy:** đã chạy test, trừ phần của #15095 mới đọc commit.
+
+### VER-26: Object `key.versions/x` nằm chung thư mục với các version của `key`
+
+- **Quy tắc:** file trong `key.versions` chỉ là version khi tên là `v_<id>` đúng với id của nó, và chỉ là bản null khi nó là delete marker. Áp cho gateway, cho bước tính lại version hiện hành trên filer, và cho lifecycle.
+- **Lý do:** tên key do client chọn, nên client có thể ghi object vào đúng thư mục đó. Object ấy từng được đếm là version của `key`. Trong bucket chưa bật versioning, listing còn giấu luôn các key này.
+- **Nguồn:** Chris Lu, `c49185ac0` (#15115), `e822fd121` (#15131).
+- **Test canh giữ:** `TestObjectsInAVersionsFolderAreNoVersions`, `TestRecomputeLatestPassesOverObjectsOfOtherKeys`, `TestUnversionedBucketListsKeysBelowVersionsNamedFolders`.
+- **Mức tin cậy:** đã chạy test.
+
 ## Còn hở trên master
 
-VER-13, VER-14 và VER-18 là phát hiện riêng, chưa có PR và chưa có ai xác nhận. VER-15 đã có PR ở fork, chưa merge.
+VER-13 là phát hiện riêng, chưa có PR và chưa có ai xác nhận. VER-15 từng có PR 99 ở fork, đã đóng ngày 29/12/2026 và chưa đưa lên upstream. VER-14 và VER-18 đã được sửa trên upstream, giữ lại đây vì mã của mục không đổi.
 
 ### VER-13: Cờ null tới trước object null
 
@@ -183,6 +220,7 @@ VER-13, VER-14 và VER-18 là phát hiện riêng, chưa có PR và chưa có ai
 
 ### VER-14: Ghi vào bucket suspended che lỗi đọc `.versions`
 
+- **Đã sửa ở `848ffdd4d` (#15001):** cả hai lần đọc trong hàm này trả lỗi khi lỗi không phải là "không có". Test: `TestSuspendedPointerUpdateReportsAFailedLookup` (đã chạy test). Phần dưới mô tả tình trạng trước đó.
 - **Quy tắc:** `updateIsLatestFlagsForSuspendedVersioning` phải phân biệt "không có thư mục" với "không đọc được".
 - **Lý do:** hiện mọi lỗi đều thành "không có gì để làm" và hàm báo thành công. Con trỏ cũ còn nguyên, nên client ghi xong mà đọc ra bản cũ. Multipart cố ý trả lỗi khi bước này hỏng, nhưng lỗi đã bị che nên nó vẫn trả 200.
 - **Nguồn:** đọc code, và chạy thử trên `2918769d7d`: lỗi đọc cho kết quả thành công với con trỏ cũ.
@@ -192,6 +230,7 @@ VER-13, VER-14 và VER-18 là phát hiện riêng, chưa có PR và chưa có ai
 
 ### VER-18: Copy từ bucket suspended lấy nhầm bản null cũ
 
+- **Đã sửa ở `63b63efdb` (#14997), của Yip Leo:** nguồn của `CopyObject` và `UploadPartCopy` nay là version mà GET trả về. PR còn nêu hai hậu quả khác: copy key lên chính nó để đổi metadata làm dữ liệu cũ thành hiện hành, và key có key khác nằm bên dưới bị trả NoSuchKey. Test: `TestCopyFromASuspendedBucketReadsTheCurrentVersion` (đã chạy test). Phần dưới mô tả tình trạng trước đó.
 - **Quy tắc:** nguồn của copy phải là đúng bản mà GET trả về.
 - **Lý do:** `resolveSuspendedCopySourceEntry` lấy object ở đường dẫn thường trước, không xem con trỏ. Bucket có object từ trước versioning, bật versioning, ghi đè, rồi suspended: GET trả bản mới, CopyObject chép bản cũ và báo thành công.
 - **Nguồn:** chạy trên server thật với code `2918769d7d` và nhánh PR 93, cả hai cùng kết quả. Đọc lại ở `35ccd279af`: `1ba941f1f5` (#14773) chỉ đổi bước ghi ở đích, phần chọn nguồn giữ nguyên từng chữ. Ở `85724ac40f` và `8abc24894` cũng không đổi. Chưa có PR.
@@ -206,7 +245,7 @@ VER-13, VER-14 và VER-18 là phát hiện riêng, chưa có PR và chưa có ai
   - `versionId=null` với `If-Match`, `If-Unmodified-Since`: client nhận 200 kèm nội dung không khớp, thay vì 412. Không có `versionId` thì hai điều kiện này trả 404 ngay nên không dính.
 - **Đo trên server thật (code `e3b82733e0`, 2 luồng đọc):** xoá rồi ghi lại mỗi 100 ms thì sai 0,19% đến 0,43% số lần đọc, xoá rồi ghi lại liên tục thì 4,5% đến 8,2%. Có bản sửa thì 0. Ghi đè không xoá trước thì 0 trên 33.085 lần (đo ở `2918769d7d`).
 - **Cách né:** ghi đè thay vì xoá rồi ghi lại.
-- **Cách sửa (PR 99 ở fork, chưa merge):** lần đầu không thấy key mà lần sau thấy thì xét điều kiện trên object sắp trả. Không thêm lần đọc nào.
+- **Cách sửa (PR 99 ở fork, đã đóng, không merge):** lần đầu không thấy key mà lần sau thấy thì xét điều kiện trên object sắp trả. Không thêm lần đọc nào.
 - **Khi sửa, chú ý:** xét lại **sau** bước kiểm tra quyền, vì 304 và 412 làm lộ ETag và kết quả của điều kiện. Trả 404 ngay từ lần đầu thì ngắn hơn, nhưng đổi câu trả lời 200 đúng thành 404 và vẫn sót `versionId=null`.
 - **Bài học:** lần đầu chỉ xét `If-None-Match` nên kết luận là vô hại. Phải thử đủ bốn điều kiện với từng loại bucket và cả `versionId` thì mới thấy nhánh `If-Match`.
 - **Nguồn:** CodeRabbit nêu khi review PR 93 ở fork. Nhánh `versionId=null` tìm ra khi viết test cho PR 99.

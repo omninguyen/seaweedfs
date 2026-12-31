@@ -2,7 +2,7 @@
 
 Phạm vi: `weed/s3api/iceberg`. Đây là lớp HTTP theo chuẩn Iceberg REST, đứng trước S3 Tables. Nó dựng metadata, ghi file metadata, rồi nhờ S3 Tables đổi con trỏ.
 
-- Code đã đối chiếu ở commit `f77631dce9`. Tám commit sau đó của ba module Iceberg đã đọc tới `35ccd279af`, và test của ba module chạy lại ở commit này.
+- Code đã đối chiếu ở commit `f77631dce9`. Tám commit sau đó của ba module Iceberg đã đọc tới `35ccd279af`, và test của ba module chạy lại ở commit này. Từ `8abc24894` tới `6d3ffdcbf` thư mục này không có commit nào; chỉ thêm phần "Còn hở" ở CAT-02.
 - Phần lưu record, quyền và khoá: xem [s3tables.md](s3tables.md).
 - Nghĩa của "Mức tin cậy": xem [README](../README.md#mức-tin-cậy).
 
@@ -35,6 +35,7 @@ Phạm vi: `weed/s3api/iceberg`. Đây là lớp HTTP theo chuẩn Iceberg REST,
 - **Nguồn:** `195f8156de` (#12474). Token được thêm ở commit thứ ba của PR, sau khi hai cách trước vẫn còn khe hở.
 - **Test canh giữ:** `TestConcurrentCreateTableHasOneWinner`, `TestOverlappingCreatesStageApart`, `TestCreateTableKeepsUnregisteredMetadataFile`.
 - **Mức tin cậy:** đã chạy test.
+- **Còn hở, hiếm, chưa đề xuất sửa:** commit và transaction vẫn xoá file vừa ghi sau **mọi** lỗi không phải xung đột, kể cả khi mất câu trả lời. Bảng chỉ thành không load được khi đủ ba điều kiện: filer chết giữa lúc đã đổi con trỏ và lúc trả lời, record không giữ bản sao metadata (request cập nhật lớn hơn 10 MB), và lệnh xoá ngay sau đó lại thành công. Client bỏ đi thì lệnh xoá cũng bị huỷ. Với transaction còn một hậu quả không cần điều kiện về kích thước: bảng mất câu trả lời có thể đã commit trong khi các bảng khác bị hoàn tác. Nguồn: đọc code ở `2fb0e6c0c` và `6d3ffdcbf`, chưa thấy báo cáo nào trên upstream. Phần xoá file của commit đã tái hiện bằng filer giả, phần transaction mới đọc code.
 
 ### CAT-03: Rollback của transaction không được đè commit đến sau
 

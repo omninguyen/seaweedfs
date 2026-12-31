@@ -98,6 +98,8 @@ Dẫn: [S3T-25, S3T-26](modules/s3tables.md), [ICE-29, ICE-31](modules/iceberg-w
 
 Khoá cache tìm ứng viên, còn so nội dung hoặc so phiên bản mới quyết định dùng. Cache sống qua nâng cấp thì khoá phải chứa phiên bản của luật tính.
 
+Câu trả lời kiểu "đã nhận đủ mọi thay đổi tới thời điểm X" cũng là cache, và nó chỉ đúng khi **nhóm máy không đổi**. Một filer quay lại có thể mang thay đổi cũ hơn X, nên phải bỏ câu trả lời đã giữ khi có filer vào lại (`1a7719be8`, #15012). Chiều ngược lại cũng vậy: filer cuối cùng rời đi không có nghĩa là không còn gì của nó để phát, nên filer còn lại vẫn phát log gộp trong một giờ (`578418113`, #15049). Test: `TestSubscribeLoop_AggregatedLaggingClientWaitsForAPeerThatJoins`, `TestSubscribeMetadataAfterTheLastPeerLeft` (đã chạy test).
+
 Dẫn: [CAT-09](modules/iceberg-catalog.md), [ICE-29](modules/iceberg-worker.md).
 
 ### PAT-15: Kiểm tra xoá trên filer bằng câu trả lời, không chỉ bằng lỗi mạng
@@ -112,7 +114,7 @@ Filer trả `ErrNotFound` thô qua gRPC, nên phía gọi nhận mã `Unknown` k
 
 Filer giả trong test phải trả đúng thứ filer thật trả. Filer giả trả `NotFound` làm test xanh trong khi code hỏng trên cụm thật.
 
-Ví dụ còn trên master: `isNotFoundPolicyStoreError` của kho policy IAM, nên policy còn ở tên file cũ không đọc được. Đang sửa ở omninguyen/seaweedfs#82, chưa merge.
+Ví dụ còn trên master: `isNotFoundPolicyStoreError` của kho policy IAM, nên policy còn ở tên file cũ không đọc được. Từng có omninguyen/seaweedfs#82, đã đóng ngày 29/12/2026 và chưa đưa lên upstream.
 
 Nguồn: `1939a6fa82` (#14107) thêm hàm này; đối chiếu `LookupDirectoryEntry` của filer và một filer thật. Mức tin cậy: đã đọc code, không có test riêng cho hàm này.
 
@@ -161,7 +163,9 @@ Filer treo vẫn giữ kết nối và không từ chối gì. Vòng chuyển fi
 - Hỏi bằng ping, không đặt hạn chờ cho lời gọi: một listing lớn trên filer khoẻ có thể lâu một cách chính đáng.
 - Chỉ bỏ dở những lời gọi không thay đổi gì. Lần ghi phải được chờ tới cùng, vì lý do ở PAT-21.
 
-Nguồn: Yip Leo, `e9a16cbc6c` (#14835), `weed/s3api/s3api_filer_silence.go`. Test: `TestSilentFilerIsLeftForTheNext`, `TestSilentFilerKeepsAChange`. Mức tin cậy: đã chạy test.
+**Volume server treo** cũng vậy: bên đọc từng chờ 30 giây để có phần đầu của câu trả lời, và chờ không giới hạn khi nó dừng giữa chunk. Nay sau 200 ms không có gì thì hỏi thêm bản sao kế tiếp, lấy bên trả lời trước, và hỏi máy im lặng sau cùng trong một thời gian. Số lần hỏi thêm có ngân sách chung, để cụm đang quá tải không bị nhân đôi số request. Việc này phải làm ở **mọi** đường đọc chunk, xem [REG-29](fix-regressions.md).
+
+Nguồn: Yip Leo, `e9a16cbc6c` (#14835), `weed/s3api/s3api_filer_silence.go`; `df686b43b` (#15057), `weed/util/http/chunk_stream_hedge.go`. Test: `TestSilentFilerIsLeftForTheNext`, `TestSilentFilerKeepsAChange`, `TestReadOfAFileWhileAVolumeServerHangs`, `TestStreamChunkPassesALocationThatDoesNotAnswer`. Mức tin cậy: đã chạy test.
 
 ### PAT-23: Mọi bên ghi lên volume server phải theo cài đặt mã hoá của filer
 
@@ -202,3 +206,95 @@ Nguồn: PR 105 ở fork, đã merge trên upstream là `21a9d80e08` (#15009), s
   Ghi thêm liên tục 200 giây, qua mốc bộ dọn bắt đầu chạy: v2 150 lần, magic 143 lần, versioning 102 lần, không mất dòng nào. Versioning giữ lại bản cũ của file tạm (gấp đôi dung lượng dữ liệu sống trong phép thử này). Committer v2 không nguyên tử: job hỏng giữa chừng có thể để lại một phần dữ liệu.
 - **Đừng giảm `s3.empty_folder_cleanup_delay`:** mặc định từng là 5 giây và làm hỏng việc ghi của Spark (#8963), nên #8970 tăng lên 2 phút. Chú thích trong `filer.toml` cũng khuyên tăng khi dùng Spark.
 - **Nguồn:** mô tả và số đo của PR 81, `weed/filer/empty_folder_cleanup/empty_folder_cleaner.go` và `weed/command/scaffold/filer.toml` ở `9c0e4cf644`. Mức tin cậy: hiện tượng đã chạy với Spark 3.5.7.
+
+### PAT-26: Dữ liệu chỉ được tin khi cả câu trả lời đã kết thúc đúng
+
+Volume server gửi chunk trước, tính checksum sau, và cắt kết nối trước 4 MB cuối nếu checksum sai. Vì vậy phần đã nhận từ một câu trả lời bị cắt **có thể là dữ liệu hỏng**. Nối phần đó với phần còn lại lấy từ bản sao khác cho ra file đủ độ dài, mã 200, nhưng sai nội dung.
+
+- Cần cả chunk (manifest, log metadata, chunk đem gộp): chỉ giữ câu trả lời đã kết thúc đúng, bỏ hết phần đã nhận từ bên bị cắt.
+- Phải chuyển tiếp ngay cho client: giữ checksum của phần đã chuyển. Hỏi bản sao kế tiếp **cả** chunk, và chỉ đi tiếp khi phần đầu của nó giống hệt. Không có bản sao nào khớp thì cắt câu trả lời, không đoán.
+- Chunk ngắn hơn kích thước ghi trong entry là lỗi, không phải hết file.
+- Danh sách vị trí rỗng là lỗi, không phải nội dung rỗng.
+
+Nguồn: Chris Lu, `2b9755260` (#15089); MapleWhiteZZZ, `68dc47a52` (#15085); Yip Leo, `74544877f` (#15122). Test: `TestFetchWholeChunkDropsWhatADamagedReplicaSent`, `TestChunkStreamReaderDropsWhatADamagedReplicaSent`, `TestStreamChunkDoesNotGoOnBehindDamagedData`, `TestLogReadersFailOnAChunkThatEndsEarly`, `TestFetchWholeChunkWithoutLocationsFails`. Mức tin cậy: đã chạy test.
+
+### PAT-27: Lần ghi báo lỗi vẫn có thể đã có tác dụng
+
+Store không có transaction (Redis, Cassandra, etcd) ghi từng bước. Redis lưu entry rồi mới thêm nó vào danh sách của thư mục, nên lỗi ở bước hai trả về "thất bại" trong khi entry đã được lưu. Thao tác nhiều bước hỏng giữa chừng thì phải làm đủ ba việc:
+
+1. **Xem store đang giữ gì**, không suy từ lỗi nhận được. Không ghi lại lần nữa: filer khác có thể đã ghi thứ mới hơn vào đúng tên đó.
+2. **Kết thúc phần đang dở**, để file không nằm dưới hai tên cùng dùng chung chunk. Xoá một tên khi đó là mất dữ liệu của tên kia. Tên cũ chỉ được gỡ khi tên mới đã lưu và đã hiện trong danh sách.
+3. **Báo đúng phần đã đổi** cho mount, `filer.sync` và `filer.backup`. Rename bị cắt ngang từng không báo gì, nên các bên đó giữ mọi file đã chuyển ở chỗ cũ.
+
+Client bỏ đi cũng là một cách bị cắt ngang. Rename thư mục trên store không có transaction, một khi đã ghi, thì chạy tới hết. Chưa ghi gì, hoặc có transaction bao cả thao tác, thì lùi lại như trước.
+
+Nguồn: Yip Leo, `a07ad1354` (#14909); MapleWhiteZZZ, `8ccf7932b` (#14972). Test: `TestRenameThatTheStoreFailsTellsFollowersWhatMoved`, `TestFailedRenameKeepsTheOldNameUntilTheNewOneIsListed`, `TestFailedRenameLeavesWhatTookTheOldName`, `TestStreamRenameEndsWithoutItsClient`. Mức tin cậy: đã chạy test. Cùng họ với PAT-08, PAT-17 và PAT-21.
+
+### PAT-28: Lần xoá phải để lại dấu cho tới khi không ai còn mang thay đổi cũ hơn
+
+Ghi đè để lại entry có thời điểm, nên thay đổi cũ tới sau bị nhận ra. Xoá thì không để lại gì. Filer có store riêng đọc log của nhiều filer song song, nên lệnh tạo **cũ hơn** của filer A có thể tới sau lệnh xoá của filer B và làm file sống lại.
+
+- Giữ thời điểm của lần xoá trong RAM cho tới khi mọi filer khác đã gửi hết phần cũ hơn, và có giới hạn số mục.
+- Lưu vị trí đã đọc **sau mỗi thay đổi**. Lưu mỗi phút một lần thì sau khi sập, các thay đổi trong phút đó được áp lại, kể cả lệnh tạo của một file đã xoá.
+- Giữ một dấu cho mỗi đường dẫn là chưa đủ: lần xoá mới hơn của một filer từng đè mất lần xoá cũ của filer khác, và kết quả tuỳ vào bên nào tới trước.
+
+Nguồn: Chris Lu, `ce0c53d88` (#14957), `weed/filer/meta_replay_deletes.go`. Test: `TestReplayOfChangeOlderThanPeersDelete`, `TestReplayOfMoveOlderThanAnotherPeersDelete`, `TestBusyPeerOffsetSavedAfterEachMessage`, `TestReplayedDeletesAreBounded`. Mức tin cậy: đã chạy test.
+
+### PAT-29: Policy gửi lên thì đọc chặt, policy đã lưu thì đọc như cũ
+
+Go bỏ qua trường lạ khi đọc JSON, và khi một trường xuất hiện hai lần thì chỉ giữ lần sau. Với policy, cả hai đều làm **mất giới hạn**: viết nhầm `Condition` thành `Conditions` biến bucket chỉ mở cho mạng nội bộ thành bucket mở cho mọi người, và `Statement` thứ hai làm mất cái đầu.
+
+- Policy do người gọi gửi lên: từ chối trường lạ và trường lặp, trả lý do. Áp cho **mọi** cửa nhận: bucket policy, policy của user, group và role, trust policy, session policy, trang admin, lệnh shell, table bucket và vector bucket.
+- Policy đã lưu: đọc như trước, nếu không thì nâng cấp làm mất quyền đang có.
+- Ghi ra rồi đọc lại phải ra đúng như cũ. `Resource` không có được ghi thành `null`, đọc lại thành danh sách có một chuỗi rỗng, và `Deny` kèm `NotResource` trong session policy thành không chặn gì.
+- Danh sách rỗng trong điều kiện phủ định (`StringNotEquals`) phải tính như không có khoá.
+
+Nguồn: Yip Leo, `1bdd649f1` (#15073), `7d3fadccb` (#15112), `d88d219df` (#15116); Chris Lu, `db1830c0b` (#15108). Test: `TestSubmittedPolicyRefusesUnknownElements`, `TestUpdateBucketPolicyRefusesUnknownElements`, `TestSessionPolicyWithAMisspeltConditionIsRefused`, `TestSessionPolicyWithNotResource`, `TestNotResourceSurvivesStorage`, `TestConditionsOnAnEmptyList`. Mức tin cậy: đã chạy test.
+
+### PAT-30: Header hoặc tham số chưa làm được thì từ chối, không lặng lẽ bỏ qua
+
+Trả 200 cho một yêu cầu mà code không đọc tới là nói dối client, và client hành động theo câu trả lời đó.
+
+| Thứ bị bỏ qua | Hậu quả | Nguồn |
+| --- | --- | --- |
+| `PathPrefix` của `ListUsers` | Công cụ dọn dẹp xoá mọi user vì tưởng chúng nằm dưới đường dẫn riêng của nó | `67b524b65` (#15102) |
+| `x-amz-object-ownership` của `CreateBucket` | Bucket yêu cầu tắt ACL vẫn nhận `public-read` | `8f081491d` (#15083) |
+| `x-amz-if-match-size`, `x-amz-if-match-last-modified-time` khi xoá | Xoá bất kể object đang có là gì | `2c3aad899` (#15075) |
+| `x-amz-checksum-algorithm` của `CopyObject` | Bản copy giữ checksum của nguồn | `d29b85563` (#15119) |
+| Tên không tồn tại khi xoá access key hoặc policy | Người gõ nhầm khoá cần thu hồi được báo là đã thu hồi | `e50f3ef69` (#15104) |
+
+Hai điều phải kiểm khi thêm phần còn thiếu:
+
+- **Thiết lập đặt kèm lúc tạo cần đúng quyền của thiết lập đó.** `CreateBucket` kèm ACL, Object Lock hoặc ownership phải hỏi thêm quyền đặt từng thứ (`8f081491d`, `52747ab3b`, #15125).
+- **Điều kiện phải đi tới tận lần ghi.** Kiểm kích thước xong rồi xoá theo ETag vẫn sót: cùng nội dung được ghi lại có cùng ETag nhưng khác thời gian.
+
+Test: `TestListsUnderAnotherPathAreEmpty`, `TestPutBucketKeepsTheObjectOwnership`, `TestPutBucketSettingsNeedTheirPermissions`, `TestDeleteChecksSizeAndTimeOfItsObject`, `TestDeleteKeepsWhatReplacedItsTarget`, `TestCopyObjectChecksumAlgorithmReadsSource`, `TestDeleteOfWhatIsNotThere`. Mức tin cậy: đã chạy test.
+
+### PAT-31: Lấy khoá trước, rồi đọc lại thứ sắp sửa
+
+Giá trị đọc trước khi có khoá là giá trị cũ, dù nó vừa được đọc xong. Áp dụng rõ nhất cho **bộ đếm**: số liên kết của file hard link đọc trước khi một tên khác bị gỡ, ghi lại sau đó, thì thừa một. File không bao giờ được giải phóng. Chiều ngược lại tệ hơn: thiếu một thì xoá file trong khi vẫn còn tên trỏ tới.
+
+- Không ghi lại cả con số đã đọc. Trừ đi những lần gỡ xảy ra từ lúc đọc, giữ phần bên gọi cộng thêm.
+- Khi không chắc con số có được đọc từ chính store này không, giữ số lớn hơn: thừa chỉ tốn chỗ, thiếu là mất dữ liệu.
+- Bên gọi phải nhận con số mới từ câu trả lời, nếu không lần ghi sau lại gửi số cũ.
+
+Nguồn: Chris Lu, `499239251` (#15055), `d63f17657` (#15072), `f1384ace6` (#15148). Vì sao cần ba PR: [REG-30](fix-regressions.md). Test: `TestWriteOverACountFromBeforeAnUnlink`, `TestNameMovedBeforeItsFileIsLocked`, `TestFlushKeepsTheLinkCountTheFilerAnswered`. Mức tin cậy: đã chạy test.
+
+### PAT-32: Quyền gắn với chủ của phiên, và chủ lấy từ phiên đã xác minh
+
+Request của một role mang ARN của **phiên**, không phải ARN của role. Policy nêu ARN của role, như tài liệu của AWS hướng dẫn, từng được nhận mà không có tác dụng: `Deny` không chặn ai.
+
+- So policy với cả ARN của phiên lẫn ARN của role hoặc user sở hữu phiên.
+- Chủ sở hữu do STS nói ra từ phiên đã xác minh. Không cắt tên từ ARN: user tự tạo phiên cho mình có ARN giống hệt phiên của một role trùng tên.
+- Quyền tắt (action `Admin` suy từ `s3:*`) không mang theo điều kiện của policy, nên phải để chính policy quyết định khi có `Condition` (`895c1ea7d`, #15081).
+
+Nguồn: Yip Leo, `a9fc666e8` (#15118), `8c63b4acf` (#15144); Chris Lu, `895c1ea7d` (#15081). Test: `TestPoliciesAreForTheSessionsOfWhomTheyName`, `TestSessionOwnersAreNotTakenFromTheToken`, `TestConditionOfPolicyOnEveryBucketHolds`. Mức tin cậy: đã chạy test. Phần của table bucket: [S3T-31](modules/s3tables.md).
+
+### PAT-33: Thời điểm quyết định ai thắng thì phải theo giờ của số đông
+
+Filer dùng thời điểm để biết thay đổi nào tới sau. Đồng hồ của một máy sai quá 500 ms thì thay đổi của các máy khác bị coi là cũ hơn và bị bỏ, không có lỗi nào. Nay filer hỏi giờ của master và các filer khác trước lần ghi đầu tiên và mỗi phút, rồi theo giờ của số đông khi đồng hồ của mình sai. Số đông không trả lời hoặc không thống nhất thì không đổi gì.
+
+- Đổi nguồn giờ thì phải tìm **mọi** nơi so với nó: giờ của chunk log, vị trí đọc tiếp, thời hạn của file log, giờ khôi phục lúc khởi động. PR này phải sửa thêm cả bốn chỗ.
+- Bước kiểm tra đồng hồ không được phụ thuộc vào đồng hồ: token hỏi giờ có hạn 10 giây bị từ chối ngay khi máy chạy chậm.
+
+Nguồn: MapleWhiteZZZ, `cc1d0cba1` (#14873). Test: `TestAFilerFarOffGoesByTheTimeOfMost`, `TestLogChunkIsNotOlderThanItsStamps`, `TestPeerPingTokenOutlastsAWrongClock`. Mức tin cậy: đã chạy test. Người vận hành vẫn nên chạy NTP trên mọi máy.

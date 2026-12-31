@@ -8,7 +8,7 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 
 | Kiểu sót | Mục | Câu trong checklist |
 | --- | --- | --- |
-| Vá một chỗ, sót chỗ làm cùng việc | REG-01 đến REG-05, REG-16, REG-27 | 2. Chỗ tương tự |
+| Vá một chỗ, sót chỗ làm cùng việc | REG-01 đến REG-05, REG-16, REG-27, REG-29, REG-30 | 2. Chỗ tương tự |
 | Vá nơi lộ lỗi, chưa tới gốc | REG-06, REG-07, REG-13, REG-15 | 1. Gốc |
 | Siết kiểm tra làm hỏng cụm thật | REG-08 | 6. Production |
 | Đổi hành vi mà bên khác đang dựa vào | REG-09 đến REG-12, REG-22, REG-24, REG-26, REG-28 | 3. Bên phụ thuộc, 5. Đầu vào biên |
@@ -54,7 +54,10 @@ Trong 12 tháng gần đây, `weed/` có khoảng 3.970 commit, và khoảng 90 
 | `ab6b9bbaee` (#14562) | Một bảng hỏng không chặn job của bảng khác | `DeletedChannels` cũng dừng ở channel hỏng. Lượt chạy thành công một phần xoá mất lỗi đang báo. Nút Run không báo phần bị bỏ qua |
 | `205850c9d0` (#14321) | Worker không động vào bảng bị claim | `PutRows` vẫn nhận row mà worker không còn công bố nữa |
 | `e896481de2` (#14943), PR 101 ở fork | Job còn nằm trong hàng đợi không bị đánh dấu canceled rồi tạo lại | `7ba237fb77`: job bị worker trả lại vì hết chỗ, hoặc thất bại và sắp chạy lại, có trạng thái "failed" nhưng vẫn sẽ chạy, nên việc của nó cũng không được tạo lại. `2bc4d7a85f` (#14963): job đã bị huỷ hẳn phải ra khỏi danh sách đang giao ngay, và bản ghi của job sắp chạy lại không bị xoá khi có hơn 1000 job |
+| `918c40aff` (#15058), PR 86 ở fork | Lane không chờ job type chậm nhất | Lane không có worker quay không nghỉ khi giờ quét đã qua. Lane đang ngủ được đánh thức khi worker nối vào hoặc gửi lại heartbeat. Việc "heartbeat này có đưa worker trở lại không" được quyết định trong một lần giữ khoá |
+| `70c60f8a2` (#15130), PR 103 ở fork | Chép file trên filer mã hoá manifest | `fs.mergeVolumes` có cùng lỗi, Chris Lu sửa ở `00029a01d` (#15135) |
 
+- **Hàng của #15058:** ba commit thêm đều quanh cùng một câu hỏi: khi bớt một chỗ chờ thì vòng lặp dừng ở đâu, và cái gì đánh thức nó.
 - **Vì sao lọt:** bản sửa dừng ở nơi báo cáo lỗi chỉ tới. Hàng 2 và 3 còn là **hệ quả của chính bản sửa**: khi A đổi hành vi, B đang dựa vào A thành sai.
 
 ### REG-16: Bản copy đảo thứ tự các chunk chồng nhau
@@ -106,7 +109,7 @@ Nhóm thứ hai có mã hoá nhưng làm mất hoặc dùng sai thông tin đi k
 
 - **Vì sao lọt:** đọc lại vẫn đúng, nên test đọc ghi thông thường luôn pass. Nhóm thứ hai được báo vì file hỏng. Nhóm thứ nhất chỉ lộ ra khi có người đọc thẳng volume server.
 - **Bản sửa để lại hệ quả mới:** trước #13392, chép file đã mã hoá trên filer trả lỗi 500. Từ #13392 việc chép thành công, và đường ghi manifest có sẵn (`createManifestChunk`, không mã hoá) bắt đầu ghi khoá thật lên volume server. Khi một việc từng thất bại nay chạy được, phải đọc lại mọi bước phía sau nó.
-- **Còn hở ở `8abc24894`, manifest:** chép trên filer (`weed/server/filer_server_handlers_copy.go`, `createManifestChunk`), `fs.distributeChunks` (`newShellSaveAsChunk`) và `fs.mergeVolumes` (`uploadManifestChunk`). Trên cụm thật, cả ba để lộ đủ 256 trên 256 khoá của file thử. Bản sửa: PR 103 ở fork (chép trên filer, `3e59e0b447`, upstream #15130), PR 104 ở fork (`fs.distributeChunks`, `06230311b2`), và #15135 của Chris Lu (`fs.mergeVolumes`, trước đó nằm trong PR 104): manifest được mã hoá khi chunk bên trong hoặc manifest cũ có khoá, không chỉ dựa vào cờ. Test: `TestCopiedManifestKeepsKeysEncrypted` (PR 103), `TestDistributedManifestKeepsKeysEncrypted` (PR 104), `TestRewrittenManifestKeepsKeysEncrypted` (#15135). PR 104 từng dùng trùng tên với #15135 trong cùng package: hai PR như vậy đều xanh khi đứng riêng nhưng không biên dịch được khi cả hai được merge. Manifest đã ghi trước bản sửa vẫn còn lộ.
+- **Còn hở ở `8abc24894`, manifest:** chép trên filer (`weed/server/filer_server_handlers_copy.go`, `createManifestChunk`), `fs.distributeChunks` (`newShellSaveAsChunk`) và `fs.mergeVolumes` (`uploadManifestChunk`). Trên cụm thật, cả ba để lộ đủ 256 trên 256 khoá của file thử. **Ở `6d3ffdcbf` chỉ còn `fs.distributeChunks`.** Bản sửa: `70c60f8a2` (#15130, PR 103 ở fork, chép trên filer) và `00029a01d` (#15135 của Chris Lu, `fs.mergeVolumes`, trước đó nằm trong PR 104) đã merge ngày 31/12/2026; PR 104 ở fork (`fs.distributeChunks`, `06230311b2`) chưa đưa lên upstream: manifest được mã hoá khi chunk bên trong hoặc manifest cũ có khoá, không chỉ dựa vào cờ. Test: `TestCopiedManifestKeepsKeysEncrypted` (#15130), `TestDistributedManifestKeepsKeysEncrypted` (PR 104), `TestRewrittenManifestKeepsKeysEncrypted` (#15135). PR 104 từng dùng trùng tên với #15135 trong cùng package: hai PR như vậy đều xanh khi đứng riêng nhưng không biên dịch được khi cả hai được merge. Manifest đã ghi trước bản sửa vẫn còn lộ.
   - **Thao tác nào để lộ khoá qua chép trên filer, đã chạy ở `9c0e4cf644`:** file 600 đoạn nhỏ ghi nối kèm `fsync` qua mount, có hai manifest. `cp.from`, và cả `cp` lẫn `cat a > b` của coreutils 9.4 trên mount, để lộ 512 khoá. Mount tự chuyển `copy_file_range` của cả file (tới 4 GB) cho filer, và không có cờ riêng để tắt. `cp --reflink=never`, `cp --sparse=always`, `dd`, `shutil.copyfile` của Python và `CopyObject` của S3 không lộ khoá nào. Vì `cp` thường cũng gặp nên không thể trông vào vận hành: đây là lý do cần PR 103.
 - **Còn hở ở `8abc24894`, log metadata:** log được mã hoá theo cờ của **filer ghi log**. S3 gateway bật cờ riêng còn filer không bật là cấu hình wiki cho phép, và khi đó khoá của mọi chunk nằm trong log ở dạng rõ, kể cả file nhỏ. Đã chạy `weed server -s3 -s3.encryptVolumeData` và tìm thấy khoá trong file `.dat`. Với `-filer.encryptVolumeData` thì không thấy. Đọc code thì cụm có filer không bật cờ cũng vậy, chưa chạy thử. Cách tránh: bật cờ trên **mọi** filer.
 - **Còn hở, filer không bật cờ gộp chunk đã mã hoá:** `saveAsChunk` chỉ theo cờ của filer, nên manifest nằm không mã hoá (review sau PR 105 ở fork nêu, đã tái hiện ở `9b2b08cedb`). Bốn nơi gộp dùng hàm này: `CreateEntry`/`UpdateEntry`, `AppendToEntry`, ghi qua HTTP và giải nén. Đo với 300 chunk mã hoá, ghi nối ba lần qua filer không có cờ: 244 khoá đọc được trong log metadata, và 300 khoá khi tính cả manifest. Sửa riêng manifest thì còn 244, nên muốn hết hẳn phải mã hoá cả log. Bật cờ trên filer thì không lộ khoá nào.
@@ -127,6 +130,27 @@ Nhóm thứ hai có mã hoá nhưng làm mất hoặc dùng sai thông tin đi k
 - **Chưa rõ ý định:** chép một file có từ trước khi bật cờ thì bản chép vẫn không mã hoá, ở cả filer và S3 gateway. #14660 chọn mã hoá khi chép sang cụm khác, còn chép trong cùng cụm chưa có PR nào nói tới.
 - **Bài học:** bản sửa về mã hoá phải kèm danh sách mọi bên ghi và câu trả lời cho từng bên. Câu hỏi cụ thể nằm ở mục "Câu hỏi thêm khi bản sửa ghi, chép hoặc chuyển chunk" của [checklist](checklist.md).
 - **Test canh giữ:** `TestSaveFilerFileFollowsTheFilersSettings`, `TestUploadFollowsTheFilersCipher`, `TestReplicateChunksFollowsTheTargetsEncryption`, `TestCopyChunkKeepsEncryption`, `TestFilerServer_tusUpload_KeepsChunkMetadata`, `TestCipherUploadKeepsPlaintextETag`, `TestSourceEntryIsEncryptedForVolumeCipher`, `TestDecryptChunkVolumeCipher`. Mức tin cậy: đã chạy test. Trừ phần manifest, các mục "còn hở" chưa có test.
+
+### REG-29: Volume server treo hoặc giữ bản hỏng, vá từng đường đọc một
+
+- **Lần đầu:** `df686b43b` (#15057) cho đường đọc qua filer bỏ qua volume server không trả lời sau 200 ms.
+- **Sót đường đọc log metadata:** `68dc47a52` (#15085). Mount và filer đọc file log bằng một hàm khác, và không có ai ở đó để bỏ cuộc, nên mount không thấy thay đổi của máy khác nữa.
+- **Sót copy phía server:** `d067a4b6a` (#15096). `CopyObject` và `UploadPartCopy` tự hỏi từng bản sao theo thứ tự, mỗi chunk chờ lại 30 giây.
+- **Nối dữ liệu của hai bản sao:** khi bản đầu bị cắt giữa chừng, đường đọc lấy phần còn lại từ bản khác. Cách này có từ trước #15057, và #15057 giữ nguyên. Volume server cắt kết nối chính vì checksum sai, nên phần đã nhận là phần hỏng. Sửa ba lần: log ở #15085, manifest và chunk log ở `2b9755260` (#15089), tải file ở `74544877f` (#15122).
+- **Lộ thêm khi sửa:** một token đọc dùng chung cho cả lượt hỏi các bản sao. Bản đầu treo tới lúc token hết hạn thì bản lành cũng từ chối. #15089 cấp token riêng cho từng bản.
+- **Vì sao lọt:** cùng việc "lấy một chunk" có bốn cách viết: `StreamChunk`, `ChunkStreamReader`, `fetchWholeChunk`, và phần đọc riêng của copy.
+- **Cách tìm lần sau:** liệt kê mọi nơi gửi GET tới volume server, rồi hỏi hai câu cho từng nơi: bên kia im lặng thì sao, bên kia cắt giữa chừng thì phần đã nhận đi đâu ([PAT-22, PAT-26](patterns.md)).
+- **Test canh giữ:** `TestReadOfAFileWhileAVolumeServerHangs`, `TestChunkStreamReaderWhileAVolumeServerHangs`, `TestOpenChunkPassesALocationThatDoesNotAnswer`, `TestFetchWholeChunkSelectsATokenForEachReplica`, `TestStreamChunkDoesNotGoOnBehindDamagedData`. Mức tin cậy: đã chạy test.
+
+### REG-30: Số liên kết của file hard link thừa một, vá bốn lần
+
+- **Lần đầu:** `fd9f5e707` (#14708) cho mỗi lúc chỉ một filer sửa một file hard link.
+- **Sót con số đọc từ trước:** rename và update ghi lại số đã đọc, trong khi một tên khác vừa bị gỡ. Rename đè lên một tên khác của **chính file đó** thì lần nào cũng thừa một. Vá ở `499239251` (#15055).
+- **Sót thứ tự khoá:** đổi dòng của tên trước rồi mới lấy khoá của file, nên filer đang giữ khoá chuyển mất tên đó ở giữa. Vá ở `d63f17657` (#15072).
+- **Sót hai bên gọi:** mount giữ con số nó đã gửi thay vì con số filer trả về, và `LinkEntry` không cho biết con số được đọc từ store nào. Vá ở `f1384ace6` (#15148).
+- **Vì sao lọt:** khoá bảo vệ lần **ghi**, nhưng con số đi một vòng qua nhiều bên trước khi tới đó.
+- **Bài học:** với bộ đếm, lần theo con số từ lúc đọc tới lúc ghi, qua mọi bên cầm nó ([PAT-31](patterns.md)).
+- **Test canh giữ:** `TestWriteOverACountFromBeforeAnUnlink`, `TestLinkCountAfterChangesAtOnce`, `TestNameMovedBeforeItsFileIsLocked`, `TestConditionalDeleteWaitsForAWriteOfALinkedName`, `TestLinkEntryWhileOtherNamesGo`, `TestFlushKeepsTheLinkCountTheFilerAnswered`. Mức tin cậy: đã chạy test.
 
 ## Vá nơi lộ lỗi, chưa tới gốc
 
