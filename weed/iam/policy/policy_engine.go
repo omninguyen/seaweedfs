@@ -14,8 +14,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/seaweedfs/seaweedfs/weed/glog"
 	"github.com/seaweedfs/seaweedfs/weed/iam/utils"
 	"github.com/seaweedfs/seaweedfs/weed/s3api/policy_engine"
+	"github.com/seaweedfs/seaweedfs/weed/security"
+	"github.com/seaweedfs/seaweedfs/weed/util"
 	"github.com/seaweedfs/seaweedfs/weed/util/wildcard"
 )
 
@@ -380,6 +383,9 @@ func (e *PolicyEngine) InitializeWithProvider(config *PolicyEngineConfig, filerA
 	if err != nil {
 		return fmt.Errorf("failed to create policy store: %w", err)
 	}
+	if filerStore := filerPolicyStoreOf(store); filerStore != nil {
+		filerStore.grpcDialOption = security.LoadClientTLS(util.GetViper(), "grpc.client")
+	}
 	e.store = store
 
 	e.initialized = true
@@ -439,6 +445,15 @@ func (e *PolicyEngine) createPolicyStoreWithProvider(config *PolicyEngineConfig,
 	default:
 		return nil, fmt.Errorf("unsupported store type: %s", config.StoreType)
 	}
+}
+
+// filerPolicyStoreOf returns the filer store behind store, or nil.
+func filerPolicyStoreOf(store PolicyStore) *FilerPolicyStore {
+	if cached, ok := store.(*GenericCachedPolicyStore); ok {
+		store = cached.adapter.store
+	}
+	filerStore, _ := store.(*FilerPolicyStore)
+	return filerStore
 }
 
 // IsInitialized returns whether the engine is initialized
@@ -559,9 +574,17 @@ func (e *PolicyEngine) Evaluate(ctx context.Context, filerAddress string, evalCt
 
 	// Evaluate each policy
 	for _, policyName := range policyNames {
+		if policyName == "" {
+			continue
+		}
 		policy, err := e.store.GetPolicy(ctx, filerAddress, policyName)
+		if errors.Is(err, errPolicyNotFound) || errors.Is(err, errPolicyMalformed) {
+			glog.V(4).Infof("skip policy %s: %v", policyName, err)
+			continue
+		}
 		if err != nil {
-			continue // Skip policies that can't be loaded
+			// The policy may deny the request.
+			return nil, fmt.Errorf("%w: %s: %w", ErrPolicyUnavailable, policyName, err)
 		}
 		evaluate(policyName, policy)
 	}

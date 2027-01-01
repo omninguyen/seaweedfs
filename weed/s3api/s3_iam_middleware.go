@@ -2,6 +2,7 @@ package s3api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/seaweedfs/seaweedfs/weed/glog"
 	"github.com/seaweedfs/seaweedfs/weed/iam/integration"
+	"github.com/seaweedfs/seaweedfs/weed/iam/policy"
 	"github.com/seaweedfs/seaweedfs/weed/iam/providers"
 	"github.com/seaweedfs/seaweedfs/weed/iam/sts"
 	"github.com/seaweedfs/seaweedfs/weed/s3api/policy_engine"
@@ -281,6 +283,10 @@ func (s3iam *S3IAMIntegration) AuthorizeAction(ctx context.Context, identity *IA
 
 	// Check if action is allowed using our policy engine
 	allowed, err := s3iam.iamManager.IsActionAllowed(ctx, actionRequest)
+	if errors.Is(err, policy.ErrPolicyUnavailable) {
+		glog.Warningf("authorize %s on %s for %s: %v", specificAction, resourceArn, identity.Principal, err)
+		return s3err.ErrServiceUnavailable
+	}
 	if err != nil {
 		return s3err.ErrAccessDenied
 	}

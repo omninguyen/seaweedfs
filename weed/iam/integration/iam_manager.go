@@ -23,6 +23,8 @@ import (
 	"github.com/seaweedfs/seaweedfs/weed/iam/utils"
 	"github.com/seaweedfs/seaweedfs/weed/pb/iam_pb"
 	"github.com/seaweedfs/seaweedfs/weed/s3api/policy_engine"
+	"github.com/seaweedfs/seaweedfs/weed/security"
+	"github.com/seaweedfs/seaweedfs/weed/util"
 )
 
 // maxPoliciesForEvaluation defines an upper bound on the number of policies that
@@ -738,6 +740,9 @@ func (m *IAMManager) Initialize(config *IAMConfig, filerAddressProvider func() s
 	if err != nil {
 		return fmt.Errorf("failed to initialize role store: %w", err)
 	}
+	if filerStore := filerRoleStoreOf(roleStore); filerStore != nil {
+		filerStore.grpcDialOption = security.LoadClientTLS(util.GetViper(), "grpc.client")
+	}
 	m.roleStore = roleStore
 
 	// Initialize OIDC provider store and hydrate from static configuration so
@@ -1086,7 +1091,9 @@ func (m *IAMManager) createOIDCProviderStore(cfg *OIDCProviderStoreConfig) (OIDC
 		return NewMemoryOIDCProviderStore(), nil
 	}
 	if cfg.StoreType == "filer" {
-		return NewFilerOIDCProviderStore(cfg.StoreConfig, m.filerAddressProvider), nil
+		store := NewFilerOIDCProviderStore(cfg.StoreConfig, m.filerAddressProvider)
+		store.grpcDialOption = security.LoadClientTLS(util.GetViper(), "grpc.client")
+		return store, nil
 	}
 	return nil, fmt.Errorf("unsupported OIDC provider store type: %s", cfg.StoreType)
 }
@@ -1391,17 +1398,22 @@ func (m *IAMManager) InvalidateRoleCache() {
 // its configured basePath; empty when the store is not filer-backed. S3
 // servers watch it to drop cached roles when a peer changes one.
 func (m *IAMManager) RoleStoreDirectory() string {
-	store := m.roleStore
+	if filerStore := filerRoleStoreOf(m.roleStore); filerStore != nil {
+		return filerStore.basePath
+	}
+	return ""
+}
+
+// filerRoleStoreOf returns the filer store behind store, or nil.
+func filerRoleStoreOf(store RoleStore) *FilerRoleStore {
 	if overlay, ok := store.(*staticRoleOverlay); ok {
 		store = overlay.inner
 	}
 	if cached, ok := store.(*GenericCachedRoleStore); ok {
 		store = cached.adapter.store
 	}
-	if filerStore, ok := store.(*FilerRoleStore); ok {
-		return filerStore.basePath
-	}
-	return ""
+	filerStore, _ := store.(*FilerRoleStore)
+	return filerStore
 }
 
 func (m *IAMManager) GetRole(ctx context.Context, roleName string) (*RoleDefinition, error) {

@@ -20,6 +20,15 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// ErrPolicyUnavailable means a policy could not be read, so whether it denies a
+// request is unknown.
+var ErrPolicyUnavailable = errors.New("policy cannot be read")
+
+var (
+	errPolicyNotFound  = errors.New("policy not found")
+	errPolicyMalformed = errors.New("failed to deserialize policy")
+)
+
 // MemoryPolicyStore implements PolicyStore using in-memory storage
 type MemoryPolicyStore struct {
 	policies map[string]*PolicyDocument
@@ -62,7 +71,7 @@ func (s *MemoryPolicyStore) GetPolicy(ctx context.Context, filerAddress string, 
 
 	policy, exists := s.policies[name]
 	if !exists {
-		return nil, fmt.Errorf("policy not found: %s", name)
+		return nil, fmt.Errorf("%w: %s", errPolicyNotFound, name)
 	}
 
 	// Return a copy to prevent external modifications
@@ -274,7 +283,11 @@ func (s *FilerPolicyStore) GetPolicy(ctx context.Context, filerAddress string, n
 				if isNotFoundPolicyStoreError(err) {
 					continue
 				}
-				return fmt.Errorf("policy lookup failed: %v", err)
+				// A filer can report a missing file with an error text only.
+				if filer_pb.IsLookupMiss(err) {
+					return errPolicyNotFound
+				}
+				return fmt.Errorf("policy lookup failed: %w", err)
 			}
 
 			if response.Entry == nil {
@@ -285,7 +298,7 @@ func (s *FilerPolicyStore) GetPolicy(ctx context.Context, filerAddress string, n
 			return nil
 		}
 
-		return fmt.Errorf("policy not found")
+		return errPolicyNotFound
 	})
 
 	if err != nil {
@@ -295,7 +308,7 @@ func (s *FilerPolicyStore) GetPolicy(ctx context.Context, filerAddress string, n
 	// Deserialize policy from JSON
 	var policy PolicyDocument
 	if err := json.Unmarshal(policyData, &policy); err != nil {
-		return nil, fmt.Errorf("failed to deserialize policy: %v", err)
+		return nil, fmt.Errorf("%w: %v", errPolicyMalformed, err)
 	}
 
 	return &policy, nil

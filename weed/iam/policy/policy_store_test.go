@@ -23,8 +23,9 @@ import (
 
 type policyStoreTestFilerServer struct {
 	filer_pb.UnimplementedSeaweedFilerServer
-	mu      sync.RWMutex
-	entries map[string]*filer_pb.Entry
+	mu           sync.RWMutex
+	entries      map[string]*filer_pb.Entry
+	lookupErrors map[string]error // by file name
 }
 
 func newPolicyStoreTestFilerServer() *policyStoreTestFilerServer {
@@ -37,6 +38,9 @@ func (s *policyStoreTestFilerServer) LookupDirectoryEntry(_ context.Context, req
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	if err := s.lookupErrors[req.Name]; err != nil {
+		return nil, err
+	}
 	entry, found := s.entries[policyStoreTestEntryKey(req.Directory, req.Name)]
 	if !found {
 		return nil, status.Error(codes.NotFound, filer_pb.ErrNotFound.Error())
