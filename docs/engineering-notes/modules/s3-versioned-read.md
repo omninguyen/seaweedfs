@@ -145,8 +145,8 @@ Phạm vi: cách S3 gateway tìm **version hiện hành** của một object, v�
 - **Lý do:** hai lần sửa cùng lúc, lần sau ghi đè lần trước, cả hai đều báo thành công. Legal hold cũng mất theo cách này.
 - **Chú ý:** retention còn đặt `worm_enforced_at_ts_ns` nằm **ngoài** map attribute. Bản sửa đầu chỉ gửi map, nên thiếu dấu này. Khi đổi cách ghi từ "cả entry" sang "phần thay đổi", liệt kê mọi trường mà bên gọi từng sửa.
 - **Nguồn:** Yip Leo, `f073415dee` (#14793).
-- **Còn hở:** gateway chưa biết filer chủ thì vẫn ghi không điều kiện, và có test giữ hành vi này: `TestObjectMetadataUpdateOfAVersionFileWithoutAnOwnerStaysUnconditioned`.
-- **Test canh giữ:** `TestMetadataUpdatesOfAVersionKeepEachOther`.
+- **Hết hở từ `b324f638f` (#15375):** gateway chưa biết filer chủ cũng ghi có điều kiện, và dấu "không còn là bản mới nhất" của version cũng vậy. Chỉ filer trước 4.29, không có `ObjectTransaction`, mới còn ghi kiểu cũ.
+- **Test canh giữ:** `TestMetadataUpdatesOfAVersionKeepEachOther`, `TestMetadataUpdateOfAVersionOnAFilerWithoutTransactions`, `TestNoncurrentStampKeepsARetentionSetMeanwhile`.
 - **Mức tin cậy:** đã chạy test.
 
 ### VER-21: Chỉ sửa theo lời của filer chủ

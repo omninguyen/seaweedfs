@@ -8,10 +8,11 @@ Bảy câu chỉ hỏi hướng đang chọn **có đủ không**. Chúng không
 
 ## Trước khi chọn hướng sửa
 
-1. **Đọc quyết định đã có.** Tìm PR đã viết và đã sửa đoạn code này (`git log -S`, `git log -L`). Đọc cả phần review, không chỉ commit và mô tả: thiết kế hay đổi giữa chừng mà mô tả không được cập nhật ([VER-01](modules/s3-versioned-read.md)).
-2. **Hỏi lý do của code sắp sửa còn đúng không.** Đoạn né một vấn đề cũ có thể đã thừa từ khi vấn đề đó được sửa ở nơi khác ([VER-07](modules/s3-versioned-read.md)).
-3. **Viết ra ít nhất hai hướng**, trong đó một hướng **bớt code** thay vì thêm. So: sửa ở mấy chỗ, còn bản chép nào không, số lần gọi filer, thay đổi vận hành.
-4. **Tạm gác checklist một lúc.** Nếu được viết lại đoạn này từ đầu thì sẽ viết thế nào? Hướng đó khác hướng đang chọn ở đâu, và vì sao không chọn nó?
+1. **Xem upstream đang làm gì.** Fetch upstream và tìm PR đang mở lẫn đã merge về đúng đoạn code này, lúc bắt đầu và **một lần nữa ngay trước khi mở PR**. PR 106 và PR 107 ở fork mở ngày 01-01-2027, hai giờ trước và bảy giờ trước khi upstream merge bản sửa của chính hai lỗi đó (`fbeddf5b9`, #15340 và `c60d8d8ad`, #15448), nên cả hai đã được đóng.
+2. **Đọc quyết định đã có.** Tìm PR đã viết và đã sửa đoạn code này (`git log -S`, `git log -L`). Đọc cả phần review, không chỉ commit và mô tả: thiết kế hay đổi giữa chừng mà mô tả không được cập nhật ([VER-01](modules/s3-versioned-read.md)).
+3. **Hỏi lý do của code sắp sửa còn đúng không.** Đoạn né một vấn đề cũ có thể đã thừa từ khi vấn đề đó được sửa ở nơi khác ([VER-07](modules/s3-versioned-read.md)).
+4. **Viết ra ít nhất hai hướng**, trong đó một hướng **bớt code** thay vì thêm. So: sửa ở mấy chỗ, còn bản chép nào không, số lần gọi filer, thay đổi vận hành.
+5. **Tạm gác checklist một lúc.** Nếu được viết lại đoạn này từ đầu thì sẽ viết thế nào? Hướng đó khác hướng đang chọn ở đâu, và vì sao không chọn nó?
 
 Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn là đã cân nhắc và ghi lại lý do.
 
@@ -65,13 +66,17 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - Thứ mình vừa ghi có quay lại dưới dạng sự kiện và đè bản mới hơn đang giữ trong RAM không? `filer.remote.gateway` từng mất mount của một bucket vì vậy: `fd9f44c67` (#14979), test `TestMountOfANewBucketOutlastsAnOlderTable` (đã chạy test).
 - Việc chạy lâu mà trạng thái đổi ở giữa: bỏ hết, hay kiểm lại rồi dùng tiếp phần đã làm? Dùng tiếp thì so đủ danh tính, không chỉ đường dẫn ([ICE-36](modules/iceberg-worker.md)).
 - Bước dọn và bước lùi lại chỉ được xoá thứ do chính lần chạy đó tạo ra ([PAT-04](patterns.md)).
+- Quyền được hỏi lúc nào, và lần ghi xảy ra lúc nào? Body tới chậm hoặc request phải xếp hàng thì hỏi lại ngay trước khi ghi ([PAT-36](patterns.md)).
+- Client bỏ đi giữa lúc ghi thì bước hoàn tác có hiểu nhầm là chưa ghi không? ([PAT-37](patterns.md))
+- Lần đọc bắt đầu trước một thay đổi có đặt bản cũ trở lại cache không? ([PAT-14](patterns.md))
 - Đường **đọc** có ghi gì không? Tự sửa trong lúc đọc phải có điều kiện, và phải chắc chắn dữ liệu sai thật chứ không phải chưa tới ([VER-09, VER-10](modules/s3-versioned-read.md)).
 
 ## 5. Đầu vào biên
 
 > Rỗng, thiếu, 0, giá trị rất lớn, và dữ liệu do bản cũ hoặc engine khác ghi?
 
-- "Thiếu" khác "bằng 0". "Không đọc được" khác "không có".
+- "Thiếu" khác "bằng 0". "Không đọc được" khác "không có". Với policy, bỏ qua thứ không đọc được là bỏ luôn Deny của nó ([PAT-35](patterns.md)).
+- Kích thước, số phần tử và độ sâu ghi trong dữ liệu có được tin để cấp bộ nhớ không? ([PAT-34](patterns.md))
 - Số đếm không bắt buộc mà vắng mặt thì không phải là 0 ([ICE-40](modules/iceberg-worker.md)). `null`, danh sách rỗng và danh sách có một chuỗi rỗng là ba thứ khác nhau, và có thể biến thành nhau khi ghi ra rồi đọc lại ([PAT-29](patterns.md)).
 - Nhận theo **vị trí** hay theo **tên hoặc số cột**? Vị trí lệch khi có list, map hoặc cột mới ([ICE-37](modules/iceberg-worker.md)).
 - Chọn "cái mới nhất" theo hai tiêu chí (id và thời gian) thì thử mọi thứ tự đầu vào. Không phải store nào cũng liệt kê theo tên: Elasticsearch xếp theo hash ([VER-23](modules/s3-versioned-read.md)).
@@ -93,6 +98,7 @@ Chọn hướng ít thay đổi hơn vẫn là câu trả lời tốt, miễn l�
 - **Hạ cấp:** bản cũ đọc được dữ liệu bản mới ghi không?
 - **Cấu hình mặc định:** người không đổi gì có thấy hành vi khác không? Cài đặt mới phải mặc định giữ hành vi cũ.
 - **Chi phí:** số lần gọi filer, RAM, thời gian giữ khoá trên bucket lớn.
+- **Object Lock:** code này xoá hoặc ghi thẳng trên filer, không qua S3 gateway, thì có tôn trọng retention và legal hold không? ([S3T-34](modules/s3tables.md), [ICE-43](modules/iceberg-worker.md))
 - **Dòng log ở mức cao:** nội dung của nó có bị dựng trước khi biết log có được ghi không? Master từng tốn 2 ms cho mỗi heartbeat của 1.000 volume vì một dòng log mức 4, trong lúc giữ khoá (`49997cb19`, #15157). Truyền thẳng giá trị cho `Infof`, hoặc bọc trong `if glog.V(n)`.
 - **Đĩa đầy, một máy tắt:** hàng đợi đầy thì ai phải chờ? Có chặn luôn việc xoá để lấy lại chỗ không? ([PAT-20](patterns.md))
 - **Một máy treo mà không tắt:** không có lỗi nào để chuyển sang máy khác. Ai phát hiện, và chờ bao lâu? ([PAT-22](patterns.md))

@@ -2,7 +2,7 @@
 
 Phạm vi: `weed/s3api/s3tables`, gồm cả row ingestion (`rowchannel`, `rowingest`). Đây là nơi giữ record của bucket, namespace, bảng và view, và là lớp quyết định quyền. Iceberg REST, Lance, S3 Vectors và worker đều đi qua đây.
 
-- Code đã đối chiếu ở commit `f77631dce9`. Tám commit sau đó của ba module Iceberg đã đọc tới `35ccd279af`, và test của ba module chạy lại ở commit này. Đọc lại ở `8abc24894`: thêm S3T-31. Đọc lại ở `6d3ffdcbf`: sửa S3T-16 và S3T-31.
+- Code đã đối chiếu ở commit `f77631dce9`. Tám commit sau đó của ba module Iceberg đã đọc tới `35ccd279af`, và test của ba module chạy lại ở commit này. Đọc lại ở `8abc24894`: thêm S3T-31. Đọc lại ở `6d3ffdcbf`: sửa S3T-16 và S3T-31. Từ `732758e71` tới `6d1da2b35` thư mục này có 45 commit: sửa S3T-02, S3T-08, S3T-11, S3T-13, S3T-15, S3T-16, S3T-31, và thêm S3T-32 đến S3T-35.
 - Nghĩa của "Mức tin cậy": xem [README](../README.md#mức-tin-cậy).
 
 ## Mô hình dữ liệu
@@ -25,8 +25,9 @@ Phạm vi: `weed/s3api/s3tables`, gồm cả row ingestion (`rowchannel`, `rowin
 
 - **Quy tắc:** điều kiện của lần ghi gồm mọi attribute đã đọc (`snapshotExtended`).
 - **Lý do:** lần ghi thay cả entry. Chỉ so metadata thì policy hoặc tag vừa được ghi xen vào bị trả về giá trị cũ mà không ai biết.
-- **Nguồn:** Chris Lu, `d044839ab2` (#10775), bổ sung trong lúc review.
-- **Test canh giữ:** `TestUpdateTableRejectsLostUpdate`, `TestUpdateTableRejectsWhenTheAuthorizingPolicyChanges`.
+- **So attribute vẫn chưa đủ cho bucket:** từ `795142917` (#15569), entry của bucket được sửa qua `filer_pb.MutateEntry`, so cả entry. So attribute đã đọc thì sót policy đầu tiên vừa được đặt, quota và tag, vì chúng chưa có lúc đọc hoặc không nằm trong attribute.
+- **Nguồn:** Chris Lu, `d044839ab2` (#10775), bổ sung trong lúc review; `795142917` (#15569).
+- **Test canh giữ:** `TestUpdateTableRejectsLostUpdate`, `TestUpdateTableRejectsWhenTheAuthorizingPolicyChanges`, `TestTableBucketPolicyKeepsTheSettingsMadeMeanwhile`.
 - **Mức tin cậy:** đã chạy test.
 
 ### S3T-03: Ghi lên đúng record đã được cấp quyền
@@ -76,7 +77,8 @@ Phạm vi: `weed/s3api/s3tables`, gồm cả row ingestion (`rowchannel`, `rowin
 - **Quy tắc:** trước khi xoá đệ quy, kiểm tra thư mục dữ liệu không phải là record khác, không nằm trong record khác, không phải thư mục cha, và giữ lại file có trước khi bảng được tạo (`DirHoldsFiles`).
 - **Lý do:** vị trí do người gọi khai. Trỏ nó sang bảng của người khác rồi drop là xoá được dữ liệu của họ.
 - **Nguồn:** bốn lần vá: `1c5f8244a4` (#10091) chặn thư mục cha, `ab8b34720a` (#10986) chặn record khác, `85f04b54fd` chặn thư mục nằm bên trong record khác, `763c3d1bdf` (#12953) giữ file có trước. Đều của Chris Lu.
-- **Test canh giữ:** `TestDeleteTableRefusesAncestorDataPath`, `TestDeleteTableRefusesLiveSiblingDataPath`, `TestDeleteTableRefusesNestedSiblingDataPath`.
+- **Kiểm một lần trước khi xoá là chưa đủ:** từ `4c1def8a9` (#15489) mỗi lần drop có claim riêng, kiểm lại record của mình và các record khác dưới claim đó, rồi mới xoá (`purgeRecordRoot`). Trước đó hai lần drop chồng nhau, hoặc một rename tới đúng thư mục đó, làm mất file của bảng khác. `65c1a8852` (#15487): vị trí không được cấp trong lúc một rename hoặc một lần dọn đang giữ nó.
+- **Test canh giữ:** `TestOverlappingDropsKeepTheNextOwnersFiles`, `TestDropKeepsARecordWrittenOntoItsLocation`, `TestRenameRefusesAnotherRecordsDirectory`, `TestDeleteTableRefusesAncestorDataPath`, `TestDeleteTableRefusesLiveSiblingDataPath`, `TestDeleteTableRefusesNestedSiblingDataPath`.
 - **Mức tin cậy:** đã chạy test.
 
 ### S3T-09: Một thư mục thuộc về một record
@@ -98,10 +100,11 @@ Phạm vi: `weed/s3api/s3tables`, gồm cả row ingestion (`rowchannel`, `rowin
 
 ### S3T-11: Xoá namespace không được xoá dữ liệu của bảng đã đổi tên
 
-- **Quy tắc:** còn file dưới namespace thì giữ thư mục, chỉ gỡ record. Tạo lại namespace thì nhận lại thư mục đó.
-- **Lý do:** bảng đổi tên sang nơi khác để file lại dưới namespace cũ.
-- **Nguồn:** `a94edebf00` (#12276).
-- **Test canh giữ:** `TestDeleteNamespaceKeepsRenamedTableData`, `TestDeleteTableBucketRefusesOrphanData`.
+- **Quy tắc:** còn file dưới namespace thì giữ thư mục, chỉ gỡ record. Tạo lại namespace thì nhận lại thư mục đó. Không xoá đệ quy: gỡ từng thư mục, và chỉ khi nó rỗng và còn như lúc quét.
+- **Lý do:** bảng đổi tên sang nơi khác để file lại dưới namespace cũ. File cũng có thể tới **sau** lần quét: một lần upload, hoặc một rename vừa xong.
+- **Chỗ đã sót:** record chưa làm xong bị bỏ qua khi quét, nên file nằm dưới nó bị xoá theo (`8251d0efd`, #15336).
+- **Nguồn:** `a94edebf00` (#12276); Chris Lu, `e92d17e5e` (#15488).
+- **Test canh giữ:** `TestDeleteNamespaceKeepsAFileUploadedAfterTheScan`, `TestDeleteNamespaceKeepsDataUnderAnUnfinishedRecord`, `TestDeleteNamespaceKeepsRenamedTableData`, `TestDeleteTableBucketRefusesOrphanData`.
 - **Mức tin cậy:** đã chạy test.
 
 ### S3T-12: Bộ dọn thư mục trống của filer phải nhận ra record
@@ -127,8 +130,8 @@ Phạm vi: `weed/s3api/s3tables`, gồm cả row ingestion (`rowchannel`, `rowin
 
 - **Quy tắc:** xét quyền trước mọi lần ghi file. Người không có quyền nhận cùng một câu trả lời cho mục có thật, mục không có và mục hỏng.
 - **Lý do:** ghi trước rồi mới từ chối thì người không có quyền vẫn khiến server tạo và xoá file. Trả khác nhau thì họ dò được tên.
-- **Nguồn:** `28862c866e` (#10991), `8c3d8fcea0` (#11905), `4bdbfbaaa8` (#11912) của Chris Lu; `917b6f4afd` (#11891) của Javier de la Torre.
-- **Test canh giữ:** `TestCommitDeniedBeforeStagingMetadata`, `TestAbsentListTargetsMatchDeniedAnswers`, `TestAbsentTagTargetDenySurvivesForeignAccountARN`.
+- **Nguồn:** `28862c866e` (#10991), `8c3d8fcea0` (#11905), `4bdbfbaaa8` (#11912) của Chris Lu; `917b6f4afd` (#11891) của Javier de la Torre. Policy, maintenance và sửa view mới theo quy tắc này từ `4ac65ea2b` (#15300).
+- **Test canh giữ:** `TestRefusalIsTheSameInEveryState`, `TestCommitDeniedBeforeStagingMetadata`, `TestAbsentListTargetsMatchDeniedAnswers`, `TestAbsentTagTargetDenySurvivesForeignAccountARN`.
 - **Mức tin cậy:** đã chạy test.
 
 ### S3T-14: Người đọc được thì phải nhận 403, không phải 404
@@ -141,10 +144,11 @@ Phạm vi: `weed/s3api/s3tables`, gồm cả row ingestion (`rowchannel`, `rowin
 
 ### S3T-15: Deny luôn thắng, ở mọi thao tác
 
-- **Quy tắc:** xét Deny ở mọi tầng policy (bảng, namespace, bucket, IAM) trước khi xét owner và Allow. Thao tác mới phải gọi `deniedByPolicy`.
+- **Quy tắc:** xét Deny ở mọi tầng policy (bảng, namespace, bucket, IAM) trước khi xét owner và Allow. Thao tác mới phải gọi `deniedByPolicy`, và so Deny với **cả hai** ARN: của bucket và của bảng (với lệnh tạo hoặc đổi tên là ARN mà mục sẽ có).
 - **Lý do:** các tầng từng được ghép kiểu "một nơi cho là đủ". Allow ở bucket gỡ được Deny đang bảo vệ bảng.
-- **Nguồn:** Chris Lu, `00804b32fa` (#11772), rồi `e7923c14d1` (#11825) cho các thao tác bị bỏ sót: maintenance, policy, tag.
-- **Test canh giữ:** `TestCheckTableOrBucketPermissionDenyVeto`, `TestTablePolicyDenyProtectsPolicyOps`, `TestTablePolicyDenyCoversTagAndMaintenanceOps`.
+- **Nguồn:** Chris Lu, `00804b32fa` (#11772), rồi `e7923c14d1` (#11825) cho các thao tác bị bỏ sót: maintenance, policy, tag. `66a10933d` (#15374): trước đó mỗi thao tác chỉ so với một trong hai ARN, nên cùng một Deny chặn thao tác này mà bỏ qua thao tác kia.
+- **Khi nâng cấp:** Deny đã lưu có thể chặn nhiều thao tác hơn, kể cả của chủ bucket.
+- **Test canh giữ:** `TestBucketPolicyDenyOnEntryARN`, `TestCheckTableOrBucketPermissionDenyVeto`, `TestTablePolicyDenyProtectsPolicyOps`, `TestTablePolicyDenyCoversTagAndMaintenanceOps`.
 - **Mức tin cậy:** đã chạy test.
 
 ### S3T-16: Policy không hiểu được thì nghiêng về phía an toàn
@@ -153,11 +157,12 @@ Phạm vi: `weed/s3api/s3tables`, gồm cả row ingestion (`rowchannel`, `rowin
 - **Lý do:** condition trên khoá không bao giờ có giá trị thì Deny không bao giờ chạy. `NaN` qua được `ParseFloat` nhưng mọi phép so với nó đều sai.
 - **Cũng áp dụng cho trường `Not*`:** PR 92 của fork (`15b6d48b03`, tạm đóng, chưa vào master) từ chối `NotPrincipal`, `NotAction`, `NotResource` khi lưu. Commit đầu chỉ chặn lúc lưu nên policy có sẵn vẫn mở quyền, commit sau mới xử lý theo quy tắc này. Bài học: chặn ở nơi lưu thì phải hỏi luôn dữ liệu đã nằm sẵn, xem S3T-10.
 - **Đã sửa khi lưu, từ `1bdd649f1` (#15073):** `CheckPolicyElements` từ chối mọi phần tử mà code không đọc, gồm `NotPrincipal`, `NotAction`, `NotResource` và chữ viết sai như `Conditions`. `db1830c0b` (#15108) từ chối thêm policy có hai `Statement`, vì trước đó cái đầu bị bỏ.
-- **Còn hở với policy đã lưu từ trước:** chúng vẫn được đọc như cũ, nên `Allow` + `NotResource` cấp quyền cho cả resource cần loại trừ và `Deny` + `NotPrincipal` không chặn ai. Sau khi nâng cấp, gửi lại các policy của table bucket và table: policy nào bị từ chối là policy đang mở rộng hơn người viết nghĩ.
-- **Chưa rõ so với AWS (tra ngày 28/12/2026):** [ngữ pháp IAM](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html) có cả ba trường, nhưng [trang resource policy của S3 Tables](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-resource-based-policies.html) không nhắc tới chúng. Muốn chắc phải thử trên AWS thật. PR tạm đóng vì điểm này.
-- **Không có cách viết tương đương cho `Deny` + `NotPrincipal`:** AWS khuyên dùng `aws:PrincipalArn`, nhưng `getConditionContextValues` không có khoá này nên policy bị từ chối khi lưu.
-- **Nguồn:** `15ff5c113a` (#12389).
-- **Test canh giữ:** `TestPutPolicyRejectsUnusableCondition`, `TestStoredKeylessAllowDoesNotGrant`, `TestValidatePolicyDocumentRejectsUnknownElements`.
+- **Policy đã lưu từ trước, đã sửa ở `1ac39999c` (#15350):** Deny có `NotPrincipal`, `NotAction` hoặc `NotResource` được áp, còn Allow như vậy không cấp quyền. Trước đó chúng được đọc như không có trường đó: Allow cấp cả phần cần loại trừ, và Deny không chặn ai.
+- **Policy không đọc được thì từ chối mọi người trừ admin** cho tới khi được thay (`ad8c55d25`, #15499). Trước đó nó bị bỏ qua cùng với Deny của nó ([PAT-35](../patterns.md)).
+- **Khoá mà request không có giá trị:** coi là vắng, và nhận toán tử có hậu tố `IfExists` (`78e38ab75`, #15490). Biến trong policy bị từ chối khi lưu; với policy đã lưu, Deny có biến khớp mọi chữ, còn Allow có biến không cấp quyền (`c82b844b8`, #15559).
+- **PR 92 của fork không còn cần:** upstream đã sửa cả hai phía, khi lưu và khi đọc.
+- **Nguồn:** `15ff5c113a` (#12389); Chris Lu cho bốn commit ở trên.
+- **Test canh giữ:** `TestStoredPolicyWithNegatedElements`, `TestConditionOnKeyWithoutValue`, `TestTablePolicyVariables`, `TestPutPolicyRejectsUnusableCondition`, `TestStoredKeylessAllowDoesNotGrant`, `TestValidatePolicyDocumentRejectsUnknownElements`.
 - **Mức tin cậy:** đã chạy test.
 
 ### S3T-17: Giá trị do token khai không được đóng vai giá trị của hệ thống
@@ -192,15 +197,50 @@ Phạm vi: `weed/s3api/s3tables`, gồm cả row ingestion (`rowchannel`, `rowin
 - **Test canh giữ:** `TestDefaultAllowForOnlyAppliesWithoutResolvedIdentity`.
 - **Mức tin cậy:** đã chạy test.
 
-### S3T-31: Allow nêu ARN thì phải khớp nguyên văn ARN của người gọi
+### S3T-31: Allow nêu ARN thì phải khớp ARN của người gọi, không khớp theo tên
 
-- **Quy tắc:** policy nêu người dùng bằng ARN chỉ cấp quyền khi ARN đó giống từng chữ với ARN mà server biết về người gọi (`PrincipalArn`). Thao tác mới phải truyền `PrincipalArn` vào bước xét quyền.
+- **Quy tắc:** policy nêu người dùng bằng ARN chỉ cấp quyền khi ARN đó khớp ARN mà server biết về người gọi (`PrincipalArn`). Từ `1d2a33044` (#15491), phép khớp dùng chung hàm với bucket policy của S3, nên nhận cả wildcard, và Deny nêu được cả account. Thao tác mới phải truyền `PrincipalArn` vào bước xét quyền.
 - **Lý do:** tài liệu hướng dẫn viết Principal bằng ARN, nhưng trước đây chỉ tên trần mới khớp Allow, nên policy viết đúng tài liệu không cấp gì. Khớp theo đoạn cuối của ARN thì người trùng tên ở account khác được cấp quyền.
 - **Deny khớp rộng hơn Allow:** Deny vẫn so cả đoạn cuối của ARN, theo hướng an toàn của [S3T-16](#s3t-16-policy-không-hiểu-được-thì-nghiêng-về-phía-an-toàn).
 - **Phiên làm việc của một role hoặc user:** ARN của người gọi khi đó là `assumed-role/<role>/<phiên>`, nên policy nêu ARN của role từng không áp cho ai: Allow không cấp gì và Deny không chặn được. Từ `8c63b4acf` (#15144), policy được hỏi thêm với ARN của role hoặc user sở hữu phiên. Chủ sở hữu lấy từ phiên đã xác minh, không suy từ tên ([PAT-32](../patterns.md)).
 - **Chỗ tương tự:** S3 Vectors lấy ngữ cảnh quyền từ S3 Tables manager, và bản sửa đầu đã sót chỗ này. Lần sau cũng vậy: `a9fc666e8` (#15118) sửa bucket policy của S3 và để lại table bucket, vá ở #15144.
-- **Nguồn:** Yip Leo, `ee54992c5c` (#14866), `8c63b4acf` (#15144).
-- **Test canh giữ:** `TestPrincipalNamingTheCallersArnGrants`, `TestBucketPolicyNamingTheUserArnGrants`, `TestVectorBucketPolicyNamingTheUserArnGrants`, `TestPrincipalNamingTheOwnerOfASession`, `TestBucketPolicyNamingTheRoleOfASessionGrants`, `TestTablePolicyForARoleKeepsTheSessionPolicy`.
+- **Nguồn:** Yip Leo, `ee54992c5c` (#14866), `8c63b4acf` (#15144); Chris Lu, `1d2a33044` (#15491).
+- **Test canh giữ:** `TestPrincipalNamesCallersAsInBucketPolicy`, `TestPrincipalNamingTheCallersArnGrants`, `TestBucketPolicyNamingTheUserArnGrants`, `TestVectorBucketPolicyNamingTheUserArnGrants`, `TestPrincipalNamingTheOwnerOfASession`, `TestBucketPolicyNamingTheRoleOfASessionGrants`, `TestTablePolicyForARoleKeepsTheSessionPolicy`.
+- **Mức tin cậy:** đã chạy test.
+
+### S3T-32: Bucket thuộc về identity đã tạo nó, không thuộc về cả account
+
+- **Quy tắc:** chủ của table bucket là identity ghi trong `OwnerIdentity`. Người khác cùng account phải được cấp quyền.
+- **Lý do:** khi nhiều identity khai cùng `account.id`, mỗi identity từng là chủ của mọi table bucket và vector bucket trong account đó, dù action của nó không cho phép. Identity có account riêng, hoặc không khai account, không bị.
+- **Khi nâng cấp:** bucket tạo trước bản này không ghi người tạo. Account có nhiều identity thì không ai là chủ, **kể cả người đã tạo nó**. Cấp quyền (ví dụ action `s3tables:*:<bucket>`) trước khi nâng cấp để không bị gián đoạn. Đổi tên identity cũng làm mất quyền chủ.
+- **Nguồn:** Chris Lu, `20d73eea8` (#15360).
+- **Test canh giữ:** `TestAccountMemberNeedsGrant`, `TestTableBucketWithoutCreator`, `TestEveryHandlerContextNamesTheOwner`.
+- **Mức tin cậy:** đã chạy test.
+
+### S3T-33: Đổi tên bảng thì luật bảo vệ nó phải đi theo
+
+- **Quy tắc:** ARN của bảng ghép từ namespace và tên. Rename viết lại `Resource` trong policy của chính bảng, và từ chối khi có Deny không đi theo được: 400 nếu Deny nằm trong policy của bảng, 403 nếu nằm trong policy của bucket hoặc của người gọi.
+- **Lý do:** Deny nêu ARN cũ vẫn hiện trong `GetTablePolicy` nhưng không chặn ai. Đổi tên bảng là đủ để Deny đó hết tác dụng.
+- **Khi nâng cấp:** bảng đã đổi tên từ trước vẫn giữ policy với ARN cũ. Phải đặt lại policy.
+- **Nguồn:** Chris Lu, `99360b4ad` (#15367).
+- **Test canh giữ:** `TestRenameTableKeepsItsPolicyDeny`, `TestRenameTableMovesThePolicyARN`, `TestRenameTableUnderABucketPolicyDeny`.
+- **Mức tin cậy:** đã chạy test.
+
+### S3T-34: Mọi lần xoá thư mục phải hỏi Object Lock, và hỏi lại ngay trong filer
+
+- **Quy tắc:** drop bảng, view, namespace và bucket tìm object đang bị khoá trước, rồi đặt `refuse_object_locked` để filer kiểm lại dưới khoá đường dẫn. File do catalog và worker ghi cũng mang retention mặc định của bucket.
+- **Lý do:** các lệnh này ghi thẳng vào filer, không qua S3 gateway, nên bỏ qua Object Lock. Kiểm trước rồi xoá sau vẫn mất object được khoá ở giữa.
+- **Cho người vận hành:** trong bucket có retention mặc định, drop bảng trả 409 cho tới khi retention của mọi file hết.
+- **Nguồn:** Chris Lu, `dd995eb2b` (#15346), `3ca12c541` (#15390), `c23a8fc94` (#15469).
+- **Test canh giữ:** `TestDropPurgeKeepsLockedObjects`, `TestCatalogDeletesKeepObjectLockedMeanwhile`, `TestCatalogFilesGetTheDefaultRetention`.
+- **Mức tin cậy:** đã chạy test.
+
+### S3T-35: UUID và số schema do client chọn, không được làm khoá cache
+
+- **Quy tắc:** cache của row ingestion dùng lần đăng ký do server sinh (`incarnation`) và checksum của metadata. Worker so cả cột của batch với schema của bảng, không chỉ số schema.
+- **Lý do:** hai bảng có thể cùng UUID, và một số schema có thể mang cột khác sau một lần cập nhật. Dòng khi đó được đọc theo định nghĩa của bảng khác.
+- **Nguồn:** Chris Lu, `2da5c7535` (#15465). Cùng ý với [PAT-06](../patterns.md).
+- **Test canh giữ:** `TestRowsIngestTablesSharingAUUID`, `TestRowsIngestSchemaIDWithOtherColumns`, `TestRowIngestKeepsABatchOfOtherColumnsPending`.
 - **Mức tin cậy:** đã chạy test.
 
 ## HTTP và log

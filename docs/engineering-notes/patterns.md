@@ -10,6 +10,8 @@ Những cách làm lặp lại ở nhiều module. Dùng lại chúng trước k
 
 Ghi kèm điều kiện "entry vẫn như lúc tôi đọc". Thua thì **đọc lại từ đầu**, không áp lại thay đổi lên bản cũ. Hàm sửa phải chạy lại được nhiều lần. Áp **thay đổi**, không ghi lại cả map đã đọc. Sửa mỗi metadata cũng vậy: hai lần sửa cùng lúc trên một version từng làm mất legal hold.
 
+Điều kiện phải phủ **cả entry**, không chỉ phần đã đọc: so những attribute đã có thì sót thứ vừa được thêm vào (`795142917`, #15569). Dùng `filer_pb.MutateEntry` cho entry bất kỳ, `filer.UpdateInsideFiler` cho file cấu hình lưu trong filer. Trước đợt này, tag, CORS và mã hoá của bucket đè nhau (`2fd090f18`, #15323), và thay đổi IAM qua hai server cũng vậy (`a1a425fcd`, #15369). Công cụ quản trị cũng phải theo: `s3.policy.attach` từng bật lại một user vừa bị tắt vì nó gửi lại nguyên bản đã đọc (`7328e39fa`, #15528). Test: `TestBucketSettingsChangedAtTheSameTime`, `TestChangesOfAnotherServerAreKept`, `TestUpdateInsideFilerKeepsOtherChanges`, `TestAdminChangesOneBucketSettingOnly` (đã chạy test).
+
 Dẫn: [S3T-01, S3T-02](modules/s3tables.md), [CAT-06](modules/iceberg-catalog.md), [VER-20](modules/s3-versioned-read.md).
 
 ### PAT-02: Ghi file trước, đổi con trỏ sau, dọn cuối cùng
@@ -70,7 +72,7 @@ Dẫn: [CAT-07](modules/iceberg-catalog.md), [CAT-23](modules/iceberg-catalog.md
 
 Không chắc file có được dùng không thì giữ. Không chắc bound đúng không thì bỏ trống. Không chắc policy nghĩa là gì thì không cấp quyền. Nhưng siết quyền phải tính tới cụm nhiều máy: xem [REG-08](fix-regressions.md).
 
-Trường loại trừ (`NotResource`, `NotPrincipal`) hỏng theo chiều ngược: mẫu không khớp ai thì không loại trừ ai, nên `Allow` thành cấp cho tất cả. Vì vậy `Allow` có biến không giải được trong trường loại trừ thì không cấp gì, còn `Deny` vẫn áp dụng. Nguồn: `2535e0d2b2` (#14412) cho `NotResource`, test `TestNotResourceAllowWithUnresolvedVariable` (đã chạy test). PR 83 của fork (chưa merge) làm vậy cho `NotPrincipal` ở `weed/iam/policy`. S3 policy engine chưa làm cho `NotPrincipal`, nhưng bucket policy có trường này bị từ chối khi lưu.
+Trường loại trừ (`NotResource`, `NotPrincipal`) hỏng theo chiều ngược: mẫu không khớp ai thì không loại trừ ai, nên `Allow` thành cấp cho tất cả. Vì vậy `Allow` có biến không giải được trong trường loại trừ thì không cấp gì, còn `Deny` vẫn áp dụng. Nguồn: `2535e0d2b2` (#14412) cho `NotResource`, test `TestNotResourceAllowWithUnresolvedVariable` (đã chạy test). Cả hai engine làm vậy cho `NotPrincipal` và `NotAction` từ `f1e616b71` (#15282) và `c82b844b8` (#15559), test `TestNotActionAndNotPrincipal`, `TestNotPrincipalVariableWithoutValue` (đã chạy test).
 
 Dẫn: [ICE-09, ICE-17](modules/iceberg-worker.md), [S3T-16](modules/s3tables.md).
 
@@ -99,6 +101,13 @@ Dẫn: [S3T-25, S3T-26](modules/s3tables.md), [ICE-29, ICE-31](modules/iceberg-w
 Khoá cache tìm ứng viên, còn so nội dung hoặc so phiên bản mới quyết định dùng. Cache sống qua nâng cấp thì khoá phải chứa phiên bản của luật tính.
 
 Câu trả lời kiểu "đã nhận đủ mọi thay đổi tới thời điểm X" cũng là cache, và nó chỉ đúng khi **nhóm máy không đổi**. Một filer quay lại có thể mang thay đổi cũ hơn X, nên phải bỏ câu trả lời đã giữ khi có filer vào lại (`1a7719be8`, #15012). Chiều ngược lại cũng vậy: filer cuối cùng rời đi không có nghĩa là không còn gì của nó để phát, nên filer còn lại vẫn phát log gộp trong một giờ (`578418113`, #15049). Test: `TestSubscribeLoop_AggregatedLaggingClientWaitsForAPeerThatJoins`, `TestSubscribeMetadataAfterTheLastPeerLeft` (đã chạy test).
+
+Hai lỗi của cache role và policy, cùng ở `weed/iam/util`:
+
+- **Thư viện trả cả mục đã hết hạn.** `Get` của ccache v2 không tự loại mục quá hạn, người gọi phải hỏi `Expired()`. Không hỏi thì thời hạn cài đặt không có tác dụng và policy cũ dùng mãi. Nguồn: PR 107 ở fork, và `fbeddf5b9` (#15340) trên upstream.
+- **Lần đọc bắt đầu trước một thay đổi thì không được đưa vào cache.** Nó xong sau khi cache đã bị xoá, và đặt bản cũ trở lại. Đếm số thay đổi, và chỉ lưu khi số đó chưa đổi từ lúc bắt đầu đọc. Nguồn: `f2b849b5b` (#15620).
+
+Test: `TestCachedStoreReadsExpiredItemsAgain`, `TestCachedStoreKeepsNoReadFromBeforeAChange` (đã chạy test).
 
 Dẫn: [CAT-09](modules/iceberg-catalog.md), [ICE-29](modules/iceberg-worker.md).
 
@@ -204,7 +213,9 @@ Nguồn: PR 105 ở fork, đã merge trên upstream là `21a9d80e08` (#15009), s
   | Xoá thư mục qua filer (`DELETE ...?recursive=true`) trước khi ghi, thử với v2 và magic | không liên quan | được | chưa thử |
 
   Ghi thêm liên tục 200 giây, qua mốc bộ dọn bắt đầu chạy: v2 150 lần, magic 143 lần, versioning 102 lần, không mất dòng nào. Versioning giữ lại bản cũ của file tạm (gấp đôi dung lượng dữ liệu sống trong phép thử này). Committer v2 không nguyên tử: job hỏng giữa chừng có thể để lại một phần dữ liệu.
-- **Đừng giảm `s3.empty_folder_cleanup_delay`:** mặc định từng là 5 giây và làm hỏng việc ghi của Spark (#8963), nên #8970 tăng lên 2 phút. Chú thích trong `filer.toml` cũng khuyên tăng khi dùng Spark.
+- **Đừng giảm `s3.empty_folder_cleanup_delay`:** mặc định từng là 5 giây và làm hỏng việc ghi của Spark (#8963), nên #8970 tăng lên 2 phút. Chú thích trong `filer.toml` cũng khuyên tăng khi dùng Spark. Chủ repo khuyên đặt trên 5 phút (31-12-2026); con số này chưa được đo.
+- **Tăng delay không né được hiện tượng ở mục này:** nó giữ thư mục tạm của Spark khỏi bị dọn khi job còn chạy, nhưng cũng làm thư mục rỗng hiện lâu hơn, nên ghi thêm bằng committer v1 thất bại trong thời gian dài hơn. Tăng delay thì dùng kèm magic committer. Nguồn: đọc code của bộ dọn, chưa chạy riêng.
+- **Knowledge graph:** cờ bug của `s3api_object_handlers_list.go` đã được bỏ ngày 31-12-2026 theo quyết định của chủ repo, chỉ còn là một lưu ý của node.
 - **Nguồn:** mô tả và số đo của PR 81, `weed/filer/empty_folder_cleanup/empty_folder_cleaner.go` và `weed/command/scaffold/filer.toml` ở `9c0e4cf644`. Mức tin cậy: hiện tượng đã chạy với Spark 3.5.7.
 
 ### PAT-26: Dữ liệu chỉ được tin khi cả câu trả lời đã kết thúc đúng
@@ -245,11 +256,11 @@ Nguồn: Chris Lu, `ce0c53d88` (#14957), `weed/filer/meta_replay_deletes.go`. Te
 Go bỏ qua trường lạ khi đọc JSON, và khi một trường xuất hiện hai lần thì chỉ giữ lần sau. Với policy, cả hai đều làm **mất giới hạn**: viết nhầm `Condition` thành `Conditions` biến bucket chỉ mở cho mạng nội bộ thành bucket mở cho mọi người, và `Statement` thứ hai làm mất cái đầu.
 
 - Policy do người gọi gửi lên: từ chối trường lạ và trường lặp, trả lý do. Áp cho **mọi** cửa nhận: bucket policy, policy của user, group và role, trust policy, session policy, trang admin, lệnh shell, table bucket và vector bucket.
-- Policy đã lưu: đọc như trước, nếu không thì nâng cấp làm mất quyền đang có.
+- Policy đã lưu: vẫn nhận, nếu không thì nâng cấp làm mất quyền đang có. Nhưng phần không dùng được trong nó không được làm Deny yếu đi hoặc làm Allow rộng ra ([PAT-35](#pat-35-không-đọc-được-policy-thì-không-quyết-định-được)).
 - Ghi ra rồi đọc lại phải ra đúng như cũ. `Resource` không có được ghi thành `null`, đọc lại thành danh sách có một chuỗi rỗng, và `Deny` kèm `NotResource` trong session policy thành không chặn gì.
 - Danh sách rỗng trong điều kiện phủ định (`StringNotEquals`) phải tính như không có khoá.
 
-Nguồn: Yip Leo, `1bdd649f1` (#15073), `7d3fadccb` (#15112), `d88d219df` (#15116); Chris Lu, `db1830c0b` (#15108). Test: `TestSubmittedPolicyRefusesUnknownElements`, `TestUpdateBucketPolicyRefusesUnknownElements`, `TestSessionPolicyWithAMisspeltConditionIsRefused`, `TestSessionPolicyWithNotResource`, `TestNotResourceSurvivesStorage`, `TestConditionsOnAnEmptyList`. Mức tin cậy: đã chạy test.
+Nguồn: Yip Leo, `1bdd649f1` (#15073), `7d3fadccb` (#15112), `d88d219df` (#15116); Chris Lu, `db1830c0b` (#15108). Test: `TestSubmittedPolicyRefusesUnknownElements`, `TestUpdateBucketPolicyRefusesUnknownElements`, `TestSessionPolicyWithAMisspeltConditionIsRefused`, `TestSessionPolicyWithNotResource`, `TestNotResourceSurvivesStorage`, `TestConditionsOnAKeyWithoutValues`. Mức tin cậy: đã chạy test.
 
 ### PAT-30: Header hoặc tham số chưa làm được thì từ chối, không lặng lẽ bỏ qua
 
@@ -298,3 +309,55 @@ Filer dùng thời điểm để biết thay đổi nào tới sau. Đồng hồ
 - Bước kiểm tra đồng hồ không được phụ thuộc vào đồng hồ: token hỏi giờ có hạn 10 giây bị từ chối ngay khi máy chạy chậm.
 
 Nguồn: MapleWhiteZZZ, `cc1d0cba1` (#14873). Test: `TestAFilerFarOffGoesByTheTimeOfMost`, `TestLogChunkIsNotOlderThanItsStamps`, `TestPeerPingTokenOutlastsAWrongClock`. Mức tin cậy: đã chạy test. Người vận hành vẫn nên chạy NTP trên mọi máy.
+
+### PAT-34: Kiểm thứ dữ liệu khai trước khi cấp bộ nhớ cho nó
+
+Kích thước, số phần tử và độ sâu trong một file là **lời khai** của bên ghi. Cấp bộ nhớ theo lời khai thì một file vài KB làm gateway, admin server hoặc worker hết RAM.
+
+| Lời khai | Cách chặn | Nguồn |
+| --- | --- | --- |
+| Block nén và độ dài mảng trong manifest Avro | Đi qua file một lượt, cộng kích thước mà không dựng record, rồi mới đọc thật | `0903b3c50` (#15271) |
+| Schema lồng nhau trong metadata | Giới hạn độ lồng so với kích thước body, trước khi decode | `f9c3f3be1` (#15541) |
+| Kích thước chunk ghi trong entry | Buffer bắt đầu nhỏ và chỉ lớn theo dữ liệu đã thật sự tới | `1485a7c16` (#15547) |
+| Số bảng trong một transaction | Giới hạn số bảng và tổng metadata đang giữ | `170afc744` (#15542) |
+| Danh sách `$in` trong filter vector | Mỗi giá trị tính là một ràng buộc | `8f3241dab` (#15549) |
+| `Content-Length` của body | Chỉ tính byte đã tới, mỗi địa chỉ client có một phần riêng | `5709c520c` (#15592) |
+
+- **Giới hạn theo tỉ lệ, kèm một khoản cố định:** giới hạn tuyệt đối từ chối nhầm file lớn hợp lệ.
+- **Kiểm và đọc bằng cùng thư viện**, xem [CAT-12](modules/iceberg-catalog.md).
+- **Đừng giữ chỗ trước khi biết người gửi là ai:** S3 Vectors từng lấy slot trước khi kiểm chữ ký, nên vài client gửi chậm, kể cả không có quyền, chặn được mọi người.
+
+Nguồn: Chris Lu, các commit trong bảng. Test: `TestCheckManifestDecodedSizeRefuses`, `TestReadManifestsRefuseRecordFlood`, `TestCheckMetadataNesting`, `TestReadChunkOfWrongSize`, `TestFetchChunkDataOfWrongSize`, `TestVectorRequestsPassBodiesOnTheirWay`, `TestBodyBudgetLeavesRoomForOtherClients`. Mức tin cậy: đã chạy test. Cùng họ với [ICE-19](modules/iceberg-worker.md).
+
+### PAT-35: Không đọc được policy thì không quyết định được
+
+Một policy không đọc được có thể chứa Deny. Bỏ qua nó là cho phép thứ phải chặn, và chỉ xảy ra khi filer đang lỗi, nên rất khó thấy.
+
+- **Policy tồn tại mà không đọc được:** trả 500 để client thử lại, không quyết định bằng phần còn lại. Policy **không tồn tại** thì mới được bỏ qua.
+- **Policy đã lưu mà sai cú pháp:** từ chối, và phải để admin thay hoặc xoá được nó. Nếu không, bucket bị khoá luôn.
+- **Một phần không hiểu được** (toán tử lạ, biến không có giá trị, giá trị sai kiểu, `Resource` không phải ARN): Deny vẫn áp, Allow không cấp quyền.
+- **Nguồn dữ liệu phải có đường thứ hai:** kho policy từng chỉ dùng kết nối do phần khác mở. Nay nó dùng kết nối của S3 server và chuyển sang filer khác được.
+- **Đo trên cụm thật (upstream `6d1da2b35`, filer khởi động lại khi đang có tải, 3 lần):** không lần ghi bị cấm nào lọt qua, request hợp lệ nhận 500 khoảng 6 giây rồi trở lại bình thường.
+
+Nguồn: PR 106 ở fork; Chris Lu, `c60d8d8ad` (#15448), `ad8c55d25` (#15499), `c82b844b8` (#15559), `fdfdb4259` (#15557), `44e5f494a` (#15560). Test: `TestEvaluateNeedsEveryPolicyThatExists`, `TestRequestNeedsThePoliciesOfItsCaller`, `TestUnreadablePolicyDenies`, `TestUnreadableBucketPolicyDenies`. Mức tin cậy: đã chạy test. Là trường hợp về quyền của [PAT-09](#pat-09-thiếu-rỗng-không-đọc-được-là-ba-chuyện-khác-nhau).
+
+### PAT-36: Quyết định lúc nhận request có thể đã cũ lúc ghi
+
+`PutObject` hỏi quyền trước khi body tới. Body tới chậm thì object đang có có thể đã bị khoá, hoặc đã có tag mà policy cấm ghi đè, trong lúc đó.
+
+- Hỏi lại ngay trước khi commit, và **gửi điều đã đọc xuống filer làm điều kiện** của lần ghi. Chỉ hỏi lại mà không có điều kiện thì vẫn còn một khe hở nhỏ hơn.
+- Điều kiện gồm cả thứ **quyết định** dựa vào, không chỉ thứ sắp bị thay. Trong bucket có versioning, đó là version mới nhất, không phải chỗ sắp ghi.
+- Request xếp hàng cũng vậy: API IAM hỏi lại khoá đã ký request ngay trước khi sửa, vì user có thể vừa bị tắt trong lúc chờ.
+
+Nguồn: Chris Lu, `dc0d15ce1` (#15505), `7328e39fa` (#15528). Test: `TestPutObjectKeepsObjectLockedMeanwhile`, `TestPutObjectIsDecidedOnTheTagsItReplaces`, `TestRequestOfAUserThatWasDisabledMeanwhile`. Mức tin cậy: đã chạy test. Nối tiếp [PAT-18](#pat-18-đọc-một-lần-rồi-mang-điều-đã-đọc-làm-điều-kiện-ghi).
+
+### PAT-37: Lần ghi đã gửi thì phải chờ, kể cả khi client đã bỏ đi
+
+Client ngắt kết nối làm context bị huỷ, và lời gọi tới filer trả lỗi dù filer đã áp xong. Code coi đó là "chưa áp" rồi hoàn tác, nên bảng đổi tên từng biến mất khỏi cả tên cũ lẫn tên mới.
+
+- Tách lần ghi khỏi việc client bỏ đi (`context.WithoutCancel`), nhưng giữ hoặc đặt một thời hạn: `s3tables.WriteContext` giữ deadline của request, hoặc 3 phút.
+- Lỗi không kèm câu trả lời thì tra lại trước khi kết luận.
+- Vẫn không biết thì làm theo thứ tự không mất gì: đặt lại record ở tên cũ **trước**, rồi mới gỡ tên mới.
+- Bước hoàn tác không được phụ thuộc vào deadline hoặc phiên của request: cả hai có thể đã hết.
+
+Nguồn: Chris Lu, `d9d3dd7ef` (#15474), `9c5f05fef` (#15246) áp cùng ý cho filer client và mount. Test: `TestRenameTableUnansweredWriteKeepsTheTable`, `TestTransactionFinishesWithoutItsClient`, `TestRollbackRunsPastTheDeadlineOfTheRequest`. Mức tin cậy: đã chạy test. Phần mount: đã đọc mô tả. Cùng họ với PAT-08, PAT-21 và PAT-27.

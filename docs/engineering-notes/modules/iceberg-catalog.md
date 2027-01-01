@@ -2,7 +2,7 @@
 
 Phạm vi: `weed/s3api/iceberg`. Đây là lớp HTTP theo chuẩn Iceberg REST, đứng trước S3 Tables. Nó dựng metadata, ghi file metadata, rồi nhờ S3 Tables đổi con trỏ.
 
-- Code đã đối chiếu ở commit `f77631dce9`. Tám commit sau đó của ba module Iceberg đã đọc tới `35ccd279af`, và test của ba module chạy lại ở commit này. Từ `8abc24894` tới `6d3ffdcbf` thư mục này không có commit nào; chỉ thêm phần "Còn hở" ở CAT-02.
+- Code đã đối chiếu ở commit `f77631dce9`. Tám commit sau đó của ba module Iceberg đã đọc tới `35ccd279af`, và test của ba module chạy lại ở commit này. Từ `8abc24894` tới `6d3ffdcbf` thư mục này không có commit nào; chỉ thêm phần "Còn hở" ở CAT-02. Từ `732758e71` tới `6d1da2b35` thư mục này có 27 commit: sửa CAT-01, CAT-02, CAT-12, CAT-17, và thêm CAT-25, CAT-26.
 - Phần lưu record, quyền và khoá: xem [s3tables.md](s3tables.md).
 - Nghĩa của "Mức tin cậy": xem [README](../README.md#mức-tin-cậy).
 
@@ -11,12 +11,13 @@ Phạm vi: `weed/s3api/iceberg`. Đây là lớp HTTP theo chuẩn Iceberg REST,
 `handleUpdateTable` làm theo thứ tự này, và thứ tự là một phần của thiết kế:
 
 1. Đọc bảng (`GetTable`).
-2. Hỏi quyền (`authorizeCommit`) **trước khi ghi bất cứ gì**.
+2. Hỏi quyền (`authorizeCommit`) cho đúng vị trí vừa đọc, **trước khi ghi bất cứ gì** và trước khi decode `updates` ([CAT-25](#cat-25-hỏi-quyền-trước-khi-decode-phần-tốn-kém-và-giới-hạn-phần-đó)).
 3. Kiểm tra vị trí nằm trong đúng bucket (`confineMetadataLocation`).
 4. Đọc metadata hiện tại, so `requirements`, áp `updates`.
-5. Ghi file metadata mới (`stageCommitMetadata`), tạo mới chứ không ghi đè.
-6. Đổi con trỏ (`UpdateTable`) với version token đã đọc ở bước 1.
-7. Thua đua thì xoá file vừa ghi, quay lại bước 1. Hết lượt thì trả 409.
+5. Manifest thiếu chuẩn chỉ được sửa sau khi biết `updates` áp được ([CAT-12](#cat-12-sửa-hộ-manifest-không-được-làm-hỏng-commit)).
+6. Ghi file metadata mới (`stageOwnedMetadata`), tạo mới chứ không ghi đè, kèm token của request.
+7. Đổi con trỏ (`UpdateTable`) với version token đã đọc ở bước 1.
+8. Catalog từ chối thì xoá file vừa ghi. Thua đua thì quay lại bước 1, hết lượt thì trả 409. Không rõ kết quả thì giữ file ([CAT-02](#cat-02-chỉ-xoá-file-metadata-của-chính-mình)).
 
 ## Commit và transaction
 
@@ -25,17 +26,17 @@ Phạm vi: `weed/s3api/iceberg`. Đây là lớp HTTP theo chuẩn Iceberg REST,
 - **Quy tắc:** file metadata tạo bằng exclusive create. Tên `v{N}` đã có thì dùng `v{N}-{uuid}`. Không bao giờ ghi đè.
 - **Lý do:** hai engine commit cùng lúc sinh cùng tên file. Trước đây bên thua ghi đè file của bên thắng, rồi dọn dẹp và xoá luôn nó. Còn nếu chỉ từ chối ghi đè mà không có tên dự phòng, một file mồ côi sẽ chặn mọi commit sau của bảng.
 - **Nguồn:** Chris Lu, `d044839ab2` (#10775). Ý thứ hai được bổ sung ngay trong lúc review PR đó.
-- **Test canh giữ:** `TestSaveMetadataFileExclusiveRefusesToOverwrite`, `TestStageCommitMetadataFallsBackToAUniqueName`, `TestUpdateTableRejectsLostUpdate`.
+- **Test canh giữ:** `TestSaveMetadataFileExclusiveRefusesToOverwrite`, `TestStageOwnedMetadataFallsBackToAUniqueName`, `TestUpdateTableRejectsLostUpdate`.
 - **Mức tin cậy:** đã chạy test.
 
 ### CAT-02: Chỉ xoá file metadata của chính mình
 
-- **Quy tắc:** khi tạo bảng hoặc view, file tạm mang một token riêng của request. Dọn dẹp chỉ xoá khi file còn mang token đó (`discardStagedMetadata`).
-- **Lý do:** đường dẫn có thể đã được dùng lại: bảng bị drop, request khác tạo lại đúng `v1.metadata.json`. Xoá theo tên là xoá file của người thắng.
-- **Nguồn:** `195f8156de` (#12474). Token được thêm ở commit thứ ba của PR, sau khi hai cách trước vẫn còn khe hở.
-- **Test canh giữ:** `TestConcurrentCreateTableHasOneWinner`, `TestOverlappingCreatesStageApart`, `TestCreateTableKeepsUnregisteredMetadataFile`.
+- **Quy tắc:** mọi file metadata mới mang một token riêng của request, kể cả ở commit, transaction và sửa view. Mọi chỗ dọn đi qua `discardStagedMetadata`, và chỉ gọi nó khi catalog đã **từ chối** thay đổi (`registrationRefused`). Hàm này giữ file khi token không còn khớp, khi record đang trỏ tới file, hoặc khi file bị Object Lock.
+- **Lý do:** đường dẫn có thể đã được dùng lại: bảng bị drop, request khác tạo lại đúng `v1.metadata.json`. Xoá theo tên là xoá file của người thắng. Còn khi mất câu trả lời, record có thể đã trỏ tới file đó.
+- **Cái giá:** commit không rõ kết quả để lại một file `v<N>.metadata.json` không ai dùng. Nó không chặn commit sau, và bộ dọn orphan sẽ dọn.
+- **Nguồn:** `195f8156de` (#12474) cho lúc tạo; token được thêm ở commit thứ ba của PR, sau khi hai cách trước vẫn còn khe hở. Chris Lu, `d02e3332c` (#15475) cho commit, transaction và view; trước đó ba đường này xoá theo tên. `d9d3dd7ef` (#15474): transaction tra lại bảng mất câu trả lời trước khi hoàn tác các bảng khác.
+- **Test canh giữ:** `TestConcurrentCreateTableHasOneWinner`, `TestOverlappingCreatesStageApart`, `TestCreateTableKeepsUnregisteredMetadataFile`, `TestFailedCommitRemovesOnlyItsOwnMetadataFile`, `TestUnansweredCommitKeepsItsMetadataFile`, `TestTransactionFindsAnUnansweredUpdateCommitted`.
 - **Mức tin cậy:** đã chạy test.
-- **Còn hở, hiếm, chưa đề xuất sửa:** commit và transaction vẫn xoá file vừa ghi sau **mọi** lỗi không phải xung đột, kể cả khi mất câu trả lời. Bảng chỉ thành không load được khi đủ ba điều kiện: filer chết giữa lúc đã đổi con trỏ và lúc trả lời, record không giữ bản sao metadata (request cập nhật lớn hơn 10 MB), và lệnh xoá ngay sau đó lại thành công. Client bỏ đi thì lệnh xoá cũng bị huỷ. Với transaction còn một hậu quả không cần điều kiện về kích thước: bảng mất câu trả lời có thể đã commit trong khi các bảng khác bị hoàn tác. Nguồn: đọc code ở `2fb0e6c0c` và `6d3ffdcbf`, chưa thấy báo cáo nào trên upstream. Phần xoá file của commit đã tái hiện bằng filer giả, phần transaction mới đọc code.
 
 ### CAT-03: Rollback của transaction không được đè commit đến sau
 
@@ -69,6 +70,15 @@ Phạm vi: `weed/s3api/iceberg`. Đây là lớp HTTP theo chuẩn Iceberg REST,
 - **Lý do:** hai request sửa hai khoá khác nhau cùng trả 200 nhưng chỉ một thay đổi còn lại.
 - **Nguồn:** `8046d5c78a` (#12890). Commit thứ hai của PR vá điều phát sinh: câu trả lời để lộ mọi thuộc tính cho người chỉ có quyền ghi.
 - **Test canh giữ:** `TestUpdateNamespacePropertiesKeepsConcurrentUpdate`, `TestUpdateNamespacePropertiesAsksForRetryWhenEveryAttemptLoses`.
+- **Mức tin cậy:** đã chạy test.
+
+### CAT-25: Hỏi quyền trước khi decode phần tốn kém, và giới hạn phần đó
+
+- **Quy tắc:** chỉ đọc tên và vị trí từ body để hỏi quyền. Schema, `updates` và `requirements` để sau. Body tối đa 10 MiB, `CheckMetadataNesting` chạy trước khi decode, tối đa 10.000 update, tối đa 1.000 bảng và 256 MiB metadata cho một transaction.
+- **Lý do:** iceberg-go giữ tên đầy đủ của mọi cột lồng nhau, nên một body nhỏ có schema lồng sâu tốn bộ nhớ gấp nhiều lần. Trước đây phần này chạy trước khi biết người gọi có quyền.
+- **Ngoại lệ phải giữ:** action `remove-*` không tính vào giới hạn, vì client cũ expire mỗi snapshot bằng một action riêng.
+- **Nguồn:** Chris Lu, `f9c3f3be1` (#15541), `170afc744` (#15542). Quy tắc chung: [PAT-34](../patterns.md).
+- **Test canh giữ:** `TestCommitUpdateLimit`, `TestCheckMetadataNesting`, `TestCommitTransactionLimits`.
 - **Mức tin cậy:** đã chạy test.
 
 ## Đọc metadata
@@ -117,11 +127,12 @@ Phạm vi: `weed/s3api/iceberg`. Đây là lớp HTTP theo chuẩn Iceberg REST,
 
 ### CAT-12: Sửa hộ manifest không được làm hỏng commit
 
-- **Quy tắc:** việc sửa manifest chưa đúng chuẩn chạy theo kiểu cố hết sức. Sửa xong mà không parse lại được thì bỏ bản sửa và dùng bản gốc.
-- **Lý do:** bản gốc đã parse được, nên thất bại của bước sửa là vấn đề của ta, không phải của client.
-- **Nguồn:** Chris Lu, `923d0bd20c` (#10641), và chú thích trong `handleUpdateTable`.
-- **Test canh giữ:** các test trong `manifest_repair_test.go`.
-- **Mức tin cậy:** đã đọc code.
+- **Quy tắc:** việc sửa manifest chưa đúng chuẩn chạy theo kiểu cố hết sức. Sửa xong mà không parse lại được thì bỏ bản sửa và dùng bản gốc. Bản sửa luôn là **file mới** (`repaired-<uuid>-<tên>`), không thay file có sẵn, và chỉ được ghi sau khi biết commit áp được.
+- **Lý do:** bản gốc đã parse được, nên thất bại của bước sửa là vấn đề của ta, không phải của client. Bản sửa từng mang tên cố định, nên sửa lại cùng một manifest đè lên bản mà snapshot trước đang dùng, mất cả retention đặt trên nó.
+- **Kiểm và đọc bằng cùng một thư viện:** từ `0c8a841a5` (#15497) bước sửa dùng twmb/avro như iceberg-go. Hai thư viện hiểu tên trong schema khác nhau thì phép kiểm bằng cái này không có giá trị với cái kia.
+- **Nguồn:** Chris Lu, `923d0bd20c` (#10641), `fed898995` (#15446), `0c8a841a5` (#15497), và chú thích trong `handleUpdateTable`.
+- **Test canh giữ:** `TestRepeatedRepairKeepsEarlierCopies`, `TestRefusedCreateOnCommitRepairsNothing`, và các test khác trong `manifest_repair_test.go`.
+- **Mức tin cậy:** đã chạy test.
 
 ### CAT-13: Spark đánh số cột từ 0
 
@@ -176,10 +187,11 @@ Phạm vi: `weed/s3api/iceberg`. Đây là lớp HTTP theo chuẩn Iceberg REST,
 
 ### CAT-17: Credential cấp ra chỉ bằng quyền của người gọi
 
-- **Quy tắc:** người chỉ có quyền đọc nhận phiên chỉ đọc. Phiên bị giới hạn trong prefix của bảng. Vị trí có `*` hoặc `?` thì không cấp. Bảng Lance không được cấp quyền ghi qua đường Iceberg.
+- **Quy tắc:** người chỉ có quyền đọc nhận phiên chỉ đọc. Phiên bị giới hạn trong prefix của bảng. Vị trí có `*` hoặc `?` thì không cấp. Bảng Lance không được cấp quyền ghi qua đường Iceberg. Có `Deny` cho `s3tables:GetTableData` thì không cấp gì, có `Deny` cho `s3tables:PutTableData` thì chỉ cấp quyền đọc.
 - **Lý do:** credential đi thẳng vào S3, không quay lại catalog để hỏi quyền nữa.
-- **Nguồn:** Chris Lu, `7522e17b6d` (#10777), `8d2b417c69` (#11859), `8f4663f516` (#13159).
-- **Test canh giữ:** `TestBuildFileIOConfigVendingReadOnlyUnlessCanWrite`, `TestTablePrefixSessionPolicyReadOnly`, `TestIcebergRESTKeepsOffLanceTables`.
+- **Nguồn:** Chris Lu, `7522e17b6d` (#10777), `8d2b417c69` (#11859), `8f4663f516` (#13159), `b7ba54385` (#15464).
+- **Chỉ `Deny` được tính, không đòi `Allow`:** policy đang dùng chỉ có `GetTable` và `UpdateTable`, nên đòi thêm hai quyền mới sẽ lấy mất credential của người đang dùng.
+- **Test canh giữ:** `TestVendedCredentialsFollowADenyOnTheData`, `TestBuildFileIOConfigVendingReadOnlyUnlessCanWrite`, `TestTablePrefixSessionPolicyReadOnly`, `TestIcebergRESTKeepsOffLanceTables`.
 - **Mức tin cậy:** đã chạy test.
 
 ### CAT-18: Câu trả lời có credential không được cache
@@ -198,6 +210,16 @@ Phạm vi: `weed/s3api/iceberg`. Đây là lớp HTTP theo chuẩn Iceberg REST,
 - **Kèm theo:** thao tác nội bộ của S3 Vectors không xin credential nữa, và khai báo bảng Lance vẫn thành công khi việc cấp credential bị từ chối.
 - **Nguồn:** Yip Leo và Chris Lu, `bb34cea1ad` (#14570).
 - **Test canh giữ:** `TestVendingFollowsTheConditionsOfTheTrustPolicy`, `TestCredentialsTrustPolicySeesTheRequestedDuration`, `TestDescribeTableInternalVendsNothing`, `TestDeclareAnswersWithoutCredentialsWhenTheVendIsRefused`.
+- **Mức tin cậy:** đã chạy test.
+
+### CAT-26: Credential chết cùng bảng mà nó được cấp cho
+
+- **Quy tắc:** phiên cấp cho client ghi tên, thời điểm tạo và vị trí của bảng hoặc view. Mỗi request S3 dùng phiên đó tra lại record. Bảng mất thì request bị từ chối, đổi tên thì phiên vẫn dùng được.
+- **Lý do:** phiên chỉ bị giới hạn theo prefix. Drop bảng rồi tạo bảng khác ở cùng chỗ thì credential cũ đọc ghi được bảng mới cho tới khi hết hạn.
+- **Ngoại lệ phải giữ:** GET và HEAD sau khi drop trả 404 `NoSuchKey`, không phải 403, vì `DROP TABLE ... PURGE` của Spark còn tìm file metadata sau khi drop.
+- **Chi phí:** mỗi request thêm một lần tra filer.
+- **Nguồn:** Chris Lu, `bf3994507` (#15482).
+- **Test canh giữ:** `TestVendedSessionEndsWithItsTable`, `TestVendedSessionOfAnUnreadableTable`.
 - **Mức tin cậy:** đã chạy test.
 
 ## Tạo và gỡ bảng, view

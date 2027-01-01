@@ -2,7 +2,7 @@
 
 Phạm vi: `weed/worker/tasks/iceberg`. Đây là code ghi lại và **xoá** file dữ liệu của người dùng, nên lỗi ở đây thường là mất dữ liệu, không chỉ là job hỏng.
 
-- Code đã đối chiếu ở commit `f77631dce9`. Tám commit sau đó của ba module Iceberg đã đọc tới `35ccd279af`, và test của ba module chạy lại ở commit này. Đọc lại ở `8abc24894`: thêm ICE-35, sửa ICE-14 và ICE-29. Đọc lại ở `6d3ffdcbf`: thêm ICE-36 đến ICE-41, sửa ICE-03, ICE-16, ICE-29 và ICE-31.
+- Code đã đối chiếu ở commit `f77631dce9`. Tám commit sau đó của ba module Iceberg đã đọc tới `35ccd279af`, và test của ba module chạy lại ở commit này. Đọc lại ở `8abc24894`: thêm ICE-35, sửa ICE-14 và ICE-29. Đọc lại ở `6d3ffdcbf`: thêm ICE-36 đến ICE-41, sửa ICE-03, ICE-16, ICE-29 và ICE-31. Từ `732758e71` tới `6d1da2b35` thư mục này có 12 commit, tính cả commit chỉ sửa test: thêm ICE-42 và ICE-43, sửa ICE-23, ICE-29 và ICE-38.
 - Vai trò từng file: xem knowledge graph, nhánh `claude/brave-carson-13bjg1`, thư mục `docs/code-graph/s3api/`.
 - Nghĩa của "Mức tin cậy": xem [README](../README.md#mức-tin-cậy).
 
@@ -142,6 +142,23 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 - **Test canh giữ:** `TestExpireSnapshotsKeepsTaggedSnapshot`, `TestExpireSnapshotsHonorsBranchRetention`, `TestExpireSnapshotsHonorsBranchMaxSnapshotAge`.
 - **Mức tin cậy:** đã chạy test.
 
+### ICE-42: Worker chỉ đụng tới file dưới thư mục của bảng
+
+- **Quy tắc:** mọi tham chiếu (metadata, manifest, data, delete) chỉ được đọc khi nằm dưới thư mục mà catalog ghi cho bảng, với mọi cách viết của đường dẫn (`belowTable`, `outsideTable`).
+- **Lý do:** đường dẫn trong metadata do client ghi, còn worker đọc bằng quyền của hệ thống. Metadata nêu file của bảng khác thì compaction chép dữ liệu đó vào bảng của người viết metadata.
+- **Hệ quả cho người dùng:** data file ở ngoài (thêm tại chỗ, hoặc `write.data.path`) ở lại nguyên và không được gộp. Bảng có file delete theo dòng ở ngoài thì không được gộp, và câu trả lời đó được lưu lại để không bị đề xuất mãi.
+- **Nguồn:** Chris Lu, `e6765dd91` (#15382). Phần lý do về quyền: suy ra từ code, mô tả PR không nói.
+- **Test canh giữ:** `TestLookupKeepsToTableDirectory`, `TestCompactLeavesFilesOutsideTable`, `TestDeleteFilesOutsideTable`.
+- **Mức tin cậy:** đã chạy test.
+
+### ICE-43: File đang bị Object Lock thì để lại cho lần sau
+
+- **Quy tắc:** expire snapshot và dọn orphan bỏ qua file còn retention hoặc legal hold. Bộ dọn orphan gỡ nó khi lock hết.
+- **Lý do:** worker xoá thẳng trên filer, nên không có gateway nào chặn giúp.
+- **Nguồn:** Chris Lu, `8d6f76e3c` (#15381). Phía catalog: [S3T-34](s3tables.md).
+- **Test canh giữ:** `TestRemoveOrphansKeepsLockedFiles`, `TestExpireSnapshotsKeepsLockedFiles`.
+- **Mức tin cậy:** đã chạy test.
+
 ## Gộp file (compaction)
 
 ### ICE-14: Equality delete chỉ áp cho file cũ hơn, trong đúng phạm vi
@@ -222,7 +239,7 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 - **Chỗ đã sót trong lúc làm:** bảng v1 có mọi sequence number bằng 0 nên phải xếp theo giờ của snapshot; nhóm có nhiều dòng đã xoá được đo theo phần còn lại, nên có thể đọc gấp nhiều lần giới hạn; detection không biết giới hạn nên lập kế hoạch khác với job (xem ICE-28).
 - **Nhóm không đọc được không tính vào giới hạn**, nếu không một file hỏng dùng hết cả job.
 - **Nguồn:** Javier de la Torre, `6e8a80899` (#15028), `3be0a5c95` (#15027).
-- **Test canh giữ:** `TestCompactMaxInput`, `TestCompactMaxInputTakesTheOldestFilesOfAV1Table`, `TestCompactMaxInputIsSeenByDetection`, `TestCompactFullBins`.
+- **Test canh giữ:** `TestCompactMaxInput`, `TestCompactMaxInputTakesTheOldestFilesOfAV1Table`, `TestCompactMaxInputLimitsDeleteHeavyBins`, `TestCompactFullBins`. Test riêng cho việc detection theo cùng giới hạn đã bị gỡ ở `33beab588` (#15251).
 - **Mức tin cậy:** đã chạy test.
 
 ## Đọc file
@@ -253,10 +270,10 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 
 ### ICE-23: Vị trí file lấy từ record, và ghi ra dạng tuyệt đối
 
-- **Quy tắc:** thư mục của bảng là `DataPath` suy từ metadata location, không phải đường dẫn catalog. Mọi vị trí ghi vào metadata đi qua `absoluteIcebergPath`. Tham chiếu ra ngoài bucket thì từ chối.
+- **Quy tắc:** thư mục của bảng là `DataPath` suy từ metadata location, không phải đường dẫn catalog. Mọi vị trí ghi vào metadata đi qua `absoluteIcebergPath`. Tham chiếu ra ngoài thư mục của bảng thì không đọc ([ICE-42](#ice-42-worker-chỉ-đụng-tới-file-dưới-thư-mục-của-bảng)). Bảng chưa có metadata file thì dùng `warehouseLocation` mà catalog đã cấp, bằng chính hàm của catalog (`bfbc7cf81`, #15386).
 - **Lý do:** bảng đổi tên hoặc đăng ký có file ở chỗ khác với tên của nó. SeaweedFS đọc được cả đường dẫn tương đối nên không tự thấy lỗi, nhưng Spark, Trino và PyIceberg báo lỗi và không đọc được cả bảng.
 - **Nguồn:** Chris Lu, `07c9e0db85` (#10363), `b4b0346f95` (#10418).
-- **Test canh giữ:** `TestMaintenanceOnExternalTableLocation`, `TestTableDataPath`.
+- **Test canh giữ:** `TestRowIngestFirstCommitStaysInTheWarehouseLocation`, `TestMaintenanceOnExternalTableLocation`, `TestTableDataPath`.
 - **Mức tin cậy:** đã chạy test.
 
 ## Ghi file
@@ -325,7 +342,7 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 - **Quy tắc:** cài đặt hoặc luật mới ảnh hưởng tới kế hoạch phải nằm trong `compactionPlanningConfigHash`. Khi cùng một bảng và cùng cài đặt mà câu trả lời đổi vì code mới, tăng `planningIndexVersion`.
 - **Lý do:** `planningIndex` nằm trong record và sống qua cả lần nâng cấp. Bảng từng bị trả lời "không cần" sẽ không bao giờ được xét lại nếu hash không đổi. Chiều ngược lại cũng hỏng: câu trả lời cũ nói "cần gộp" cho một bảng nay bị bỏ qua, nên job được đề xuất lại mãi.
 - **Chỉ lưu câu trả lời lên đúng record đã đọc:** `persistPlanningIndex` so `VersionToken`. Một commit chỉ đổi schema giữ nguyên snapshot, nên so snapshot là chưa đủ.
-- **Hai lần tăng gần đây:** `916c272d7` (#15025) và `d63a600bc` (#15156) đều đổi câu trả lời cho cùng một bảng, nên mỗi PR tăng `planningIndexVersion` một lần, nay là 3. Giới hạn của `compact_max_input_mb` chỉ vào hash khi được đặt, để cụm không dùng nó không phải tính lại.
+- **Hai lần tăng gần đây:** `916c272d7` (#15025) và `d63a600bc` (#15156) đều đổi câu trả lời cho cùng một bảng, nên mỗi PR tăng `planningIndexVersion` một lần. `e6765dd91` (#15382) tăng lên 4. Giới hạn của `compact_max_input_mb` chỉ vào hash khi được đặt, để cụm không dùng nó không phải tính lại.
 - **Nguồn:** `4294030c56` (#14320), và Javier de la Torre, `dcce38b4b5` (#14983), `6e8a80899` (#15028).
 - **Test canh giữ:** `TestDetectionIgnoresMixedSpecAnswerFromOlderVersion`, `TestCompactionPlanningConfigHashCoversApplyDeletes`, `TestDetectionIgnoresEligibleAnswerFromOlderVersion`, `TestPlanningIndexOfAnOlderRecordIsNotStored`.
 - **Mức tin cậy:** đã chạy test.
@@ -380,7 +397,8 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 | Gộp file theo thứ tự bound để reader bỏ qua được nhiều hơn | Không dùng cột geometry để xếp thứ tự; file không có bound giữ cách cũ | `0305e837fd` (#11654), `763e2a2090` (#11898) |
 | Gom geometry theo đường cong Hilbert, mặc định tắt | Khoá chỉ dùng để xếp thứ tự, không dùng để lọc: khoá tệ chỉ làm chậm, không làm sai | `81f9231e2f` (#13135) |
 | Tra cứu file một lần, trả luôn entry | Vẫn thử nguyên văn trước, giải mã sau (ICE-10) | `0d00e92178` (#11978) |
-| Một lần gộp có thể ghi ra nhiều file, mỗi lúc giữ một file trong RAM | Nhóm hỏng giữa chừng thì gỡ mọi file nó đã ghi. Chưa cấu hình nào dùng tới, nên file ghi ra vẫn như trước | `47648e60c` (#15153) |
+| Một lần gộp có thể ghi ra nhiều file, mỗi lúc giữ một file trong RAM | Nhóm hỏng giữa chừng thì gỡ mọi file nó đã ghi | `47648e60c` (#15153) |
+| Bảng có cột geometry: gộp lại cả file đã đủ lớn khi chúng chồng vùng lên nhau | Là một commit riêng, sau lần gộp file nhỏ. Partition có lần gộp thất bại phải nghỉ 6 đến 24 giờ, nếu không lần quét nào cũng đề xuất lại đúng việc đó | `97f314e77` (#15172), `33beab588` (#15251) |
 
 ## Cách viết test cho module này
 
