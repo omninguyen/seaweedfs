@@ -13,27 +13,32 @@ import (
 // part of the server has open.
 func TestFilerStoresOpenTheirOwnConnection(t *testing.T) {
 	ctx := context.Background()
-	filer := map[string]interface{}{"noCache": true}
 
-	for name, read := range map[string]func(*IAMManager) error{
-		"roles": func(m *IAMManager) error {
+	// One filer store at a time: another one's connection would be reused.
+	for _, tc := range []struct {
+		name          string
+		roles         string
+		oidcProviders string
+		read          func(*IAMManager) error
+	}{
+		{name: "roles", roles: "filer", oidcProviders: "memory", read: func(m *IAMManager) error {
 			_, err := m.ListRoles(ctx)
 			return err
-		},
-		"OIDC providers": func(m *IAMManager) error {
+		}},
+		{name: "OIDC providers", roles: "memory", oidcProviders: "filer", read: func(m *IAMManager) error {
 			_, err := m.ListOIDCProviders(ctx)
 			return err
-		},
+		}},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			m := NewIAMManager()
 			require.NoError(t, m.Initialize(&IAMConfig{
 				STS:           &sts.STSConfig{Issuer: "test-sts", SigningKey: []byte("test-signing-key-32-characters-long")},
 				Policy:        &policy.PolicyEngineConfig{DefaultEffect: "Deny", StoreType: "memory"},
-				Roles:         &RoleStoreConfig{StoreType: "filer", StoreConfig: filer},
-				OIDCProviders: &OIDCProviderStoreConfig{StoreType: "filer"},
+				Roles:         &RoleStoreConfig{StoreType: tc.roles},
+				OIDCProviders: &OIDCProviderStoreConfig{StoreType: tc.oidcProviders},
 			}, startTestFiler(t, newMemFiler())))
-			require.NoError(t, read(m))
+			require.NoError(t, tc.read(m))
 		})
 	}
 }
