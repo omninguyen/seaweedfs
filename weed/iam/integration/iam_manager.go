@@ -1387,6 +1387,14 @@ func (m *IAMManager) InvalidateRoleCache() {
 	}
 }
 
+// InvalidatePolicyCache drops any cached policies, so a change written to the
+// store is seen on the next evaluation rather than after the cache TTL.
+func (m *IAMManager) InvalidatePolicyCache() {
+	if m.policyEngine != nil {
+		m.policyEngine.ClearCache()
+	}
+}
+
 // RoleStoreDirectory is the filer directory the role store keeps roles in,
 // its configured basePath; empty when the store is not filer-backed. S3
 // servers watch it to drop cached roles when a peer changes one.

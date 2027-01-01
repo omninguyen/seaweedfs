@@ -71,9 +71,9 @@ func NewCachedStore[T any](
 
 // Get retrieves an item with caching
 func (c *CachedStore[T]) Get(ctx context.Context, filerAddress string, key string) (T, error) {
-	// Try cache first
+	// Try cache first; ccache also returns expired items
 	item := c.cache.Get(key)
-	if item != nil {
+	if item != nil && !item.Expired() {
 		// Cache hit - return cached item (DO NOT extend TTL)
 		value := item.Value().(T)
 		glog.V(4).Infof("Cache hit for key %s", key)
@@ -132,7 +132,7 @@ func (c *CachedStore[T]) List(ctx context.Context, filerAddress string) ([]strin
 
 	// Try list cache first
 	item := c.listCache.Get(listCacheKey)
-	if item != nil {
+	if item != nil && !item.Expired() {
 		// Cache hit - return cached list (DO NOT extend TTL)
 		items := item.Value().([]string)
 		glog.V(4).Infof("List cache hit, returning %d items", len(items))

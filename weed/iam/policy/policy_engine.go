@@ -502,6 +502,13 @@ func (e *PolicyEngine) DeletePolicy(ctx context.Context, filerAddress string, na
 	return e.store.DeletePolicy(ctx, filerAddress, name)
 }
 
+// ClearCache drops the policies that the store has cached.
+func (e *PolicyEngine) ClearCache() {
+	if cached, ok := e.store.(interface{ ClearCache() }); ok {
+		cached.ClearCache()
+	}
+}
+
 // StoreType returns the configured backend type for the policy store.
 func (e *PolicyEngine) StoreType() string {
 	if e.config == nil {

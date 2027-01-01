@@ -115,6 +115,12 @@ func (s3a *S3ApiServer) onIamConfigChange(dir string, oldEntry *filer_pb.Entry, 
 	isServiceAccountDir := dir == filer.IamConfigDirectory+"/service_accounts" || strings.HasPrefix(dir, filer.IamConfigDirectory+"/service_accounts/")
 	isGroupDir := dir == filer.IamConfigDirectory+"/groups" || strings.HasPrefix(dir, filer.IamConfigDirectory+"/groups/")
 
+	if isPolicyDir {
+		if s3iam, ok := s3a.iam.iamIntegration.(*S3IAMIntegration); ok && s3iam.iamManager != nil {
+			s3iam.iamManager.InvalidatePolicyCache()
+		}
+	}
+
 	if isIdentityDir || isPolicyDir || isServiceAccountDir || isGroupDir {
 		s3a.iam.scheduleReload(dir)
 	}
