@@ -45,9 +45,19 @@ func TestMapChunkedUploadErrorToS3Error(t *testing.T) {
 			want: s3err.ErrInternalError,
 		},
 		{
-			name: "payload checksum mismatch maps to InvalidDigest",
+			name: "payload checksum mismatch maps to BadDigest",
 			err:  errors.New(s3err.ErrMsgPayloadChecksumMismatch),
-			want: s3err.ErrInvalidDigest,
+			want: s3err.ErrBadDigest,
+		},
+		{
+			name: "malformed aws-chunked body maps to IncompleteBody",
+			err:  fmt.Errorf("read chunk at offset %d (got %d bytes): %w", 0, 0, errLineTooLong),
+			want: s3err.ErrIncompleteBody,
+		},
+		{
+			name: "trailer with another checksum than announced maps to InvalidRequest",
+			err:  fmt.Errorf("read chunk at offset %d (got %d bytes): %w", 0, 0, errors.New(s3err.ErrMsgChecksumAlgorithmMismatch)),
+			want: s3err.ErrInvalidRequest,
 		},
 		{
 			// A signed aws-chunked stream with a missing or wrong chunk or
@@ -323,6 +333,10 @@ func TestRefusedEntryInReadOnlyBucketIsAccessDenied(t *testing.T) {
 	writes := map[string]func(*S3ApiServer) s3err.ErrorCode{
 		"empty PutObject": func(s3a *S3ApiServer) s3err.ErrorCode {
 			r := httptest.NewRequest(http.MethodPut, "/b/o", nil)
+			if state, _ := s3a.getVersioningState("b"); state == s3_constants.VersioningEnabled {
+				_, _, code, _ := s3a.putVersionedObject(r, "b", "o", strings.NewReader(""), "")
+				return code
+			}
 			_, code, _ := s3a.putToFiler(r, s3a.bucketDir("b")+"/o", strings.NewReader(""), "b", "o", 1, 0, nil, false, "")
 			return code
 		},

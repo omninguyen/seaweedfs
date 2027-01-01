@@ -16,6 +16,7 @@ use crate::pb::filer_pb;
 use crate::pb::master_pb;
 use crate::pb::volume_server_pb;
 use crate::pb::volume_server_pb::volume_server_server::VolumeServer;
+use crate::security::remote_host;
 use crate::storage::erasure_coding::ec_bitrot;
 use crate::storage::erasure_coding::ec_shard::{ShardId, shard_id_try_from};
 use crate::storage::erasure_coding::ecj_merge::EcjIdDecoder;
@@ -270,7 +271,22 @@ fn save_state_file(
     }
     use prost::Message;
     let buf = state.encode_to_vec();
-    std::fs::write(path, buf)
+    // Written beside it first: a write in place that is cut short loses the state.
+    let tmp = format!("{}.tmp", path);
+    let saved = std::fs::File::create(&tmp)
+        .and_then(|mut f| {
+            std::io::Write::write_all(&mut f, &buf)?;
+            f.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if let Err(e) = saved {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = crate::storage::volume::fsync_dir(path) {
+        tracing::warn!("store state in {}: {}", path, e);
+    }
+    Ok(())
 }
 
 /// Load VolumeServerState from a state.pb file (matches Go's State.Load).
@@ -417,7 +433,8 @@ impl VolumeGrpcService {
                 return Err(Status::permission_denied("no peer info"));
             }
         };
-        let host = remote.ip().to_string();
+        // Without the zone, as in Go.
+        let host = remote_host(&std::net::SocketAddr::new(remote.ip(), 0));
         let guard = self.state.guard.read().unwrap();
         if !guard.check_whitelist(&host) {
             tracing::warn!(
@@ -586,6 +603,7 @@ impl VolumeGrpcService {
         let mut total_files: u64 = 0;
         let mut broken_volume_ids: Vec<u32> = Vec::new();
         let mut details: Vec<String> = Vec::new();
+        let mut broken_needles: Vec<volume_server_pb::BrokenNeedle> = Vec::new();
         let mut broken_vols: Vec<(Arc<Volume>, u64)> = Vec::new();
 
         // Scrub phase. The scan of a large volume takes minutes, so it runs on the
@@ -609,18 +627,45 @@ impl VolumeGrpcService {
             let scanned = vol.clone();
             let scan = tokio::task::spawn_blocking(move || {
                 // INDEX mode (1) calls scrub_index; FULL (2) and LOCAL (3) call scrub
-                let result = if mode == 1 {
+                let mut damaged = Vec::new();
+                let mut result = if mode == 1 {
                     scanned.scrub_index()
                 } else {
-                    scanned.scrub()
+                    scanned.scrub_needles().map(|(files, broken, needles)| {
+                        damaged = needles;
+                        (files, broken)
+                    })
                 };
-                // counted here, since it waits for a vacuum that reads its new index
-                let file_count = result.as_ref().map_or_else(|_| scanned.file_count(), |_| 0);
-                (result, file_count)
+                // why some or all needles may be damaged without being named
+                let mut unknown = None;
+                damaged.retain(|needle| {
+                    scanned.reads_record_of(needle).unwrap_or_else(|e| {
+                        unknown = Some(e);
+                        false
+                    })
+                });
+                if mode != 1
+                    && let Some(e) = scanned.unavailable_error()
+                {
+                    // Every read fails there, whatever the records are like: none is named
+                    // as damaged. This comes after the reads above.
+                    unknown = Some(e);
+                    damaged.clear();
+                }
+                if let Some(e) = unknown
+                    && let Ok((files, broken)) = &mut result
+                {
+                    *files = 0; // none counts as good
+                    broken.push(e.to_string());
+                }
+                (result, damaged)
             });
-            let (scrub_result, file_count) = match scan.await {
+            let (scrub_result, damaged) = match scan.await {
                 Ok(done) => done,
-                Err(e) if e.is_panic() => (Err(VolumeError::Io(std::io::Error::other(e))), 0),
+                Err(e) if e.is_panic() => {
+                    let e = VolumeError::Io(std::io::Error::other(e));
+                    (Err(e), Vec::new())
+                }
                 Err(_) => continue, // the runtime shuts down
             };
             if !matches!(&scrub_result, Ok((_, broken)) if broken.is_empty())
@@ -634,6 +679,11 @@ impl VolumeGrpcService {
                 continue;
             }
             total_volumes += 1;
+            broken_needles.extend(damaged.iter().map(|needle| volume_server_pb::BrokenNeedle {
+                volume_id: vid.0,
+                needle_id: needle.id.0,
+                size: needle.size.0,
+            }));
 
             match scrub_result {
                 Ok((files, broken)) => {
@@ -647,7 +697,7 @@ impl VolumeGrpcService {
                     }
                 }
                 Err(e) => {
-                    total_files += file_count.max(0) as u64;
+                    // no needle was read: total_files leaves them out, as in Go
                     broken_vols.push((vol.clone(), generation));
                     broken_volume_ids.push(vid.0);
                     details.push(format!("vol {}: scrub error: {}", vid.0, e));
@@ -712,6 +762,7 @@ impl VolumeGrpcService {
             total_files,
             broken_volume_ids,
             details,
+            broken_needles,
         }))
     }
 
@@ -1049,11 +1100,25 @@ impl VolumeGrpcService {
     }
 }
 
+/// The .dat of a tier-down until it is renamed into place. Dropping removes what
+/// a failed download left.
+struct StagedDat(String);
+
+impl Drop for StagedDat {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_file(&self.0)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("could not remove the incomplete download {}: {}", self.0, e);
+        }
+    }
+}
+
 /// Keeps `vid` in `tier_moves_in_flight` for one tier move, including the
 /// transfer the handler spawns. Dropping releases the claim; the handlers drop
 /// it before sending the result, which can wait on a slow reader. A copy of
 /// the volume refuses while the claim is held, and the claim refuses while a
-/// copy is in flight: a failed tier-down removes the .dat a copy would own.
+/// copy is in flight: a tier-down replaces the .dat a copy would own.
 struct TierMoveClaim {
     state: Arc<VolumeServerState>,
     vid: VolumeId,
@@ -1383,6 +1448,15 @@ impl VolumeGrpcService {
                         ),
                         Ok(Err(EcMiss::VolumeNotFound)) => {
                             Some(format!("ec shard {} not found", file_id.volume_id))
+                        }
+                        // Nothing of a damaged record is needed when skipping, so it
+                        // can go, as in a normal volume.
+                        Err(e)
+                            if req.skip_cookie_check
+                                && e.kind() == std::io::ErrorKind::InvalidData =>
+                        {
+                            tracing::warn!("delete damaged ec needle {fid_str}: {e}");
+                            None
                         }
                         Err(e) => Some(e.to_string()),
                     };
@@ -3351,14 +3425,22 @@ impl VolumeServer for VolumeGrpcService {
         };
 
         let disk = vol.disk();
-        let write = move || vol.write_needle_blob_and_index(needle_id, &req.needle_blob, size);
+        let write = move || match req.repair {
+            true => vol.repair_needle(needle_id, &req.needle_blob, size),
+            false => vol.write_needle_blob_and_index(needle_id, &req.needle_blob, size),
+        };
         let written = disk_io::append(disk, write).await;
-        written.unwrap_or_else(|e| Err(e.into())).map_err(|e| {
-            failed_write(Status::internal(format!(
-                "write blob needle {} size {}: {}",
-                needle_id.0, size.0, e
-            )))
-        })?;
+        written
+            .unwrap_or_else(|e| Err(e.into()))
+            .map_err(|e| match e {
+                VolumeError::NotRepaired(_) => {
+                    failed_write(Status::failed_precondition(e.to_string()))
+                }
+                e => failed_write(Status::internal(format!(
+                    "write blob needle {} size {}: {}",
+                    needle_id.0, size.0, e
+                ))),
+            })?;
 
         Ok(Response::new(volume_server_pb::WriteNeedleBlobResponse {}))
     }
@@ -4888,6 +4970,7 @@ impl VolumeServer for VolumeGrpcService {
             // the check above; collect concrete dirs for the decoder.
             EcDecodeJob {
                 vid,
+                version: layout.version,
                 dat_dir: ec_vol.dir.clone(),
                 ecx_dir: ec_vol.ecx_actual_dir().to_string(),
                 idx_dir: ec_vol.dir_idx.clone(),
@@ -5347,7 +5430,7 @@ impl VolumeServer for VolumeGrpcService {
         let claim = TierMoveClaim::try_new(&self.state, vid)?;
 
         // Validate volume and get remote storage info
-        let (dat_path, storage_name, storage_key, remote_modified_secs) = {
+        let (dat_path, storage_name, storage_key, remote_modified_secs, remote_size) = {
             let store = self.state.store.read().unwrap();
             let (_, vol) = store
                 .find_volume(vid)
@@ -5368,23 +5451,30 @@ impl VolumeServer for VolumeGrpcService {
                 )));
             }
 
-            // Check if the dat file already exists locally (matches Go's DataBackend DiskFile check)
-            let dat_path = vol.dat_path();
-            if std::path::Path::new(&dat_path).exists() {
+            // A .dat file beside a tiered volume is not its data: a crash or
+            // the upload left it there.
+            if vol.remote_dat_file().is_none() && vol.has_data_backend() {
                 return Err(Status::failed_precondition(format!(
                     "volume {} is already on local disk",
                     vid
                 )));
             }
 
-            let remote_modified_secs = vol
+            let dat_path = vol.dat_path();
+            let (remote_modified_secs, remote_size) = vol
                 .volume_info()
                 .files
                 .first()
-                .map(|f| f.modified_time)
-                .unwrap_or(0);
+                .map(|f| (f.modified_time, f.file_size))
+                .unwrap_or((0, 0));
 
-            (dat_path, storage_name, storage_key, remote_modified_secs)
+            (
+                dat_path,
+                storage_name,
+                storage_key,
+                remote_modified_secs,
+                remote_size,
+            )
         };
 
         // Look up the S3 tier backend
@@ -5410,8 +5500,7 @@ impl VolumeServer for VolumeGrpcService {
         tokio::spawn(async move {
             let result: Result<(), Status> = async {
                 // Nothing below is worth doing for a caller that has already
-                // gone, and the download would overwrite a .dat path the volume
-                // still reports as absent.
+                // gone.
                 if tx.is_closed() {
                     return Err(Status::cancelled(format!(
                         "volume {} tier move from remote cancelled by caller",
@@ -5419,12 +5508,14 @@ impl VolumeServer for VolumeGrpcService {
                     )));
                 }
 
-                // Download the .dat file from S3 with progress
+                // Download beside the .dat: a file left by a crash or kept by the
+                // upload is only replaced by a complete one.
+                let staged = StagedDat(format!("{dat_path}.tmp"));
                 let tx_progress = tx.clone();
                 let mut last_report = std::time::Instant::now();
                 let storage_name_clone = storage_name.clone();
-                let _size = backend
-                    .download_file(&dat_path, &storage_key, move |processed, percentage| {
+                let size = backend
+                    .download_file(&staged.0, &storage_key, move |processed, percentage| {
                         // Checked on every part, not only where progress is
                         // reported: the report is rate-limited to one a second,
                         // so its result alone would miss a caller that left in
@@ -5459,42 +5550,32 @@ impl VolumeServer for VolumeGrpcService {
                     })
                     .await
                     .map_err(|e| {
-                        // download_file pre-allocates the destination to the
-                        // object's full size, so an aborted download leaves a
-                        // .dat that is the right length and the wrong content.
-                        // It has to go: this handler refuses to run at all when
-                        // a local .dat exists, so leaving one wedges every
-                        // retry on "already on local disk", and a restart would
-                        // load the sparse file as the volume's data.
-                        if let Err(rm) = std::fs::remove_file(&dat_path)
-                            && rm.kind() != std::io::ErrorKind::NotFound
-                        {
-                            tracing::warn!(
-                                "volume {} could not remove the incomplete download {}: {}",
-                                vid,
-                                dat_path,
-                                rm
-                            );
-                        }
                         crate::server::status_with_context(
                             &format!("backend {} copy file {}", storage_name_clone, dat_path),
                             e.into(),
                         )
                     })?;
 
+                if remote_size > 0 && size != remote_size {
+                    return Err(Status::failed_precondition(format!(
+                        "volume {}: {} on {} has {} bytes, the volume has {}",
+                        vid, storage_key, storage_name, size, remote_size
+                    )));
+                }
+
                 // Restore the .dat mtime so a reload computes TTL from real data age,
                 // not download time (matches Go VolumeTierMoveDatFromRemote).
                 if remote_modified_secs > 0 {
                     let modified_ts_ns =
                         (remote_modified_secs as i64).saturating_mul(1_000_000_000);
-                    if let Err(e) = set_file_mtime(&dat_path, modified_ts_ns) {
+                    if let Err(e) = set_file_mtime(&staged.0, modified_ts_ns) {
                         tracing::warn!(
                             "volume {} restore data file {} modified time: {}",
                             vid,
                             dat_path,
                             e
                         );
-                    } else if let Ok(dat_file) = tokio::fs::File::open(&dat_path).await {
+                    } else if let Ok(dat_file) = tokio::fs::File::open(&staged.0).await {
                         // Persist the restored mtime past the download's content fsync;
                         // best-effort, only TTL accuracy depends on it surviving a crash.
                         if let Err(e) = dat_file.sync_all().await {
@@ -5506,15 +5587,6 @@ impl VolumeServer for VolumeGrpcService {
                             );
                         }
                     }
-                }
-
-                // fsync the directory so the freshly downloaded .dat is durably linked
-                // before we rewrite the .vif and (later) delete the shared remote object.
-                if let Err(e) = crate::storage::volume::fsync_dir(&dat_path) {
-                    return Err(Status::internal(format!(
-                        "volume {} fsync dir for {}: {}",
-                        vid, dat_path, e
-                    )));
                 }
 
                 // Trim the remote reference, persist the .vif, and swap to the local
@@ -5565,6 +5637,18 @@ impl VolumeServer for VolumeGrpcService {
                             vid
                         )));
                     }
+
+                    // Put the .dat in place and fsync the directory, so that it is
+                    // durably linked before we rewrite the .vif and (later) delete
+                    // the shared remote object.
+                    std::fs::rename(&staged.0, &dat_path)
+                        .and_then(|()| crate::storage::volume::fsync_dir(&dat_path))
+                        .map_err(|e| {
+                            Status::internal(format!(
+                                "volume {} put {} in place: {}",
+                                vid, dat_path, e
+                            ))
+                        })?;
 
                     // Snapshot the remote reference before dropping it: the
                     // refresh it triggers can fail, and a half-applied transition
@@ -5750,13 +5834,16 @@ impl VolumeServer for VolumeGrpcService {
                 .ok_or_else(|| Status::not_found(format!("not found volume id {}", vid)))?;
         }
 
-        if req.offset < 0
-            || req.size <= 0
-            || req.size > crate::storage::needle::needle::MAX_NEEDLE_DATA_SIZE as i64
-        {
+        // The data is held in memory. Mirrors Go's FetchAndWriteNeedle.
+        let size_limit = self
+            .state
+            .file_size_limit_bytes
+            .max(MAX_REMOTE_CACHE_CHUNK_SIZE)
+            .min(crate::storage::needle::needle::MAX_NEEDLE_DATA_SIZE as i64);
+        if req.offset < 0 || req.size <= 0 || req.size > size_limit {
             return Err(Status::invalid_argument(format!(
-                "invalid read range: offset {} size {}",
-                req.offset, req.size
+                "invalid read range: offset {} size {}, limit {}",
+                req.offset, req.size, size_limit
             )));
         }
         let remote_location = req
@@ -9182,6 +9269,7 @@ fn get_disk_usage(path: &str) -> (u64, u64) {
 /// under the store lock so the decode itself runs without it.
 struct EcDecodeJob {
     vid: VolumeId,
+    version: Version,
     dat_dir: String,
     ecx_dir: String,
     idx_dir: String,
@@ -9195,10 +9283,11 @@ struct EcDecodeJob {
 }
 
 impl EcDecodeJob {
-    fn run(self, state: &VolumeServerState) -> Result<(), Status> {
+    fn run(self, state: &Arc<VolumeServerState>) -> Result<(), Status> {
         use crate::storage::erasure_coding::{ec_bitrot, ec_decoder};
         let EcDecodeJob {
             vid,
+            version,
             dat_dir,
             ecx_dir,
             idx_dir,
@@ -9321,6 +9410,27 @@ impl EcDecodeJob {
         ec_decoder::verify_decoded_dat_file(&dat_dir, &collection, vid, dat_file_size)
             .map_err(|e| Status::internal(format!("VerifyDecodedDatFile: {}", e)))?;
 
+        // Without the checksums of a sidecar nobody has looked at the data
+        // shards yet.
+        if bitrot_status == ec_bitrot::BitrotStatus::Off {
+            let file_name = |dir: &str, ext: &str| {
+                crate::storage::volume::volume_file_name(dir, &collection, vid) + ext
+            };
+            let dat_path = file_name(&dat_dir, ".dat");
+            let ecx_path = file_name(&ecx_dir, ".ecx");
+            if let Err(e) = super::store_ec::restore_decoded_needles(
+                state,
+                vid,
+                version,
+                &dat_path,
+                &ecx_path,
+                &deleted.ids,
+            ) {
+                let _ = std::fs::remove_file(&dat_path);
+                return Err(Status::internal(format!("ec volume {}: {}", vid, e)));
+            }
+        }
+
         // Publishing phase: local .ecj appends for this vid wait on
         // ec_decode_tail_notify until the .idx is written and compaction
         // done, so a delete committed mid-tail can never slip between
@@ -9410,6 +9520,10 @@ impl EcDecodeJob {
         Ok(())
     }
 }
+
+/// The largest chunk that the filer caches a remote object in. Mirrors Go's
+/// maxRemoteCacheChunkSize.
+const MAX_REMOTE_CACHE_CHUNK_SIZE: i64 = 256 << 20;
 
 /// The base bound on one `fetch_and_write_needle` replica write, from connect to
 /// the response status. Mirrors the Go volume server's fetchAndWriteReplicaTimeout.
@@ -9530,6 +9644,15 @@ impl CompactionPause {
         }
     }
 
+    /// How long a pause that starts at `now` may last.
+    fn bound(&self, now: std::time::Instant) -> std::time::Duration {
+        let remaining = self.remaining.get();
+        match self.caller_deadline {
+            Some(deadline) => remaining.min(deadline.saturating_duration_since(now) / 2),
+            None => remaining,
+        }
+    }
+
     /// Blocks the compaction thread while the container is near its memory
     /// limit, until the allowance is spent. It returns false only when
     /// `cancelled` reports that the caller went away first. Go's
@@ -9542,19 +9665,13 @@ impl CompactionPause {
         if !pressure.refusing() {
             return true;
         }
-        let remaining = self.remaining.get();
-        let wait = match self.caller_deadline {
-            Some(deadline) => {
-                remaining.min(deadline.saturating_duration_since(std::time::Instant::now()) / 2)
-            }
-            None => remaining,
-        };
+        let start = std::time::Instant::now();
+        let wait = self.bound(start);
         if wait.is_zero() {
             return true;
         }
         crate::memory_pressure::MemoryPressure::refused(crate::memory_pressure::KIND_COMPACT);
         tracing::info!("compaction paused: container memory is near its limit");
-        let start = std::time::Instant::now();
         let deadline = start + wait;
         let resumed = loop {
             if !pressure.refusing() {
@@ -9572,7 +9689,7 @@ impl CompactionPause {
             std::thread::sleep(self.poll.min(deadline - now));
         };
         self.remaining
-            .set(remaining.saturating_sub(start.elapsed()));
+            .set(self.remaining.get().saturating_sub(start.elapsed()));
         resumed
     }
 }
@@ -10233,6 +10350,75 @@ mod tests {
         http.abort();
     }
 
+    /// A chunk over the limit is refused before the remote is asked for it, and
+    /// a store that answers with more than the range is not read to the end.
+    #[tokio::test]
+    async fn fetch_and_write_needle_bounds_what_it_reads() {
+        use crate::pb::remote_pb::{RemoteConf, RemoteStorageLocation};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const PART: usize = 64 * 1024;
+        const PARTS: usize = 4096;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(AtomicUsize::new(0));
+        let sent = Arc::new(AtomicUsize::new(0));
+        let (asked, parts_sent) = (requests.clone(), sent.clone());
+        let http = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move || {
+                asked.fetch_add(1, Ordering::SeqCst);
+                let parts_sent = parts_sent.clone();
+                async move {
+                    axum::body::Body::from_stream(futures::stream::iter((0..PARTS).map(
+                        move |_| {
+                            parts_sent.fetch_add(1, Ordering::SeqCst);
+                            Ok::<_, std::io::Error>(bytes::Bytes::from_static(&[0u8; PART]))
+                        },
+                    )))
+                }
+            });
+            axum::serve(listener, app).await.unwrap();
+        });
+        let (service, _tmp) = make_local_service_with_volume("", None);
+        let fetch = async |size: i64| {
+            service
+                .fetch_and_write_needle(Request::new(
+                    volume_server_pb::FetchAndWriteNeedleRequest {
+                        volume_id: 1,
+                        needle_id: 777,
+                        cookie: 0xaa,
+                        size,
+                        remote_conf: Some(RemoteConf {
+                            r#type: "s3".into(),
+                            name: "bounded".into(),
+                            s3_endpoint: endpoint.clone(),
+                            s3_force_path_style: true,
+                            s3_access_key: "fixture".into(),
+                            s3_secret_key: "fixture".into(),
+                            ..Default::default()
+                        }),
+                        remote_location: Some(RemoteStorageLocation {
+                            bucket: "bucket".into(),
+                            path: "object".into(),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                ))
+                .await
+                .unwrap_err()
+        };
+
+        let err = fetch(MAX_REMOTE_CACHE_CHUNK_SIZE + 1).await;
+        assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
+        assert_eq!(requests.load(Ordering::SeqCst), 0, "the remote was asked");
+
+        let err = fetch(10).await;
+        assert!(err.message().contains("bytes, want 10"), "{err}");
+        let sent = sent.load(Ordering::SeqCst);
+        assert!(sent < PARTS, "all {sent} parts were read");
+        http.abort();
+    }
+
     /// A replica that says another needle has the file id is reported over a
     /// local failure, so the filer leaves that needle alone.
     #[tokio::test]
@@ -10529,6 +10715,71 @@ mod tests {
         });
         let status = service.volume_ec_shards_copy(ec_req).await.err().unwrap();
         assert_eq!(status.code(), tonic::Code::InvalidArgument, "{}", status);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_whitelist_matches_peer_addresses_like_go() {
+        let (service, _tmp) = make_local_service_with_volume("whitelist_peers", None);
+        #[cfg(unix)]
+        let loopback = if cfg!(target_os = "macos") {
+            "fe80::1%lo0"
+        } else {
+            "fe80::1%lo"
+        };
+        // TestWhiteListPeerAddresses in weed/server holds the same table.
+        for (entry, peer, grpc, http) in [
+            ("fd00::/64", "[fd00::5]:1", true, true),
+            ("fd00::/64", "[fd00::a:b:c:d]:1", true, true),
+            ("fd00::/64", "[fd00:0:0:0:1:2:3:4]:1", true, true),
+            ("fd00::/64", "[fd00::5:1:2:3:4]:1", false, false),
+            ("fd00:1::/96", "[fd00:1::5:a:b]:1", false, false),
+            ("fd00::10", "[fd00::10]:1", true, true),
+            ("fd00::10", "[fd00::10:1]:1", false, false),
+            ("10.0.0.0/8", "10.1.2.3:1", true, true),
+            ("10.0.0.0/8", "[::ffff:10.1.2.3]:1", true, true),
+            ("10.1.2.3", "[::ffff:10.1.2.3]:1", true, true),
+            ("10.1.2.3", "[::ffff:10.1.2.4]:1", false, false),
+            ("::ffff:10.0.0.0/104", "[::ffff:10.1.2.3]:1", true, true),
+            ("::ffff:10.0.0.0/104", "10.1.2.3:1", true, true),
+            ("::ffff:10.0.0.0/104", "11.1.2.3:1", false, false),
+            ("::/0", "10.1.2.3:1", false, false),
+            // Only HTTP looks at the zone.
+            ("fe80::/10", "[fe80::1%1]:1", true, false),
+            ("fe80::1", "[fe80::1%1]:1", true, false),
+            #[cfg(unix)]
+            (loopback, "[fe80::1%1]:1", false, true),
+        ] {
+            let remote: std::net::SocketAddr = peer.parse().unwrap();
+            service
+                .state
+                .guard
+                .write()
+                .unwrap()
+                .update_whitelist(&[entry.to_string()]);
+
+            let mut request = Request::new(());
+            request
+                .extensions_mut()
+                .insert(tonic::transport::server::TcpConnectInfo {
+                    local_addr: None,
+                    remote_addr: Some(remote),
+                });
+            assert_eq!(
+                service.check_grpc_admin_auth(&request).is_ok(),
+                grpc,
+                "gRPC: {entry} {peer}"
+            );
+
+            let mut request = axum::extract::Request::new(axum::body::Body::empty());
+            request
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo(remote));
+            assert_eq!(
+                crate::server::volume_server::request_is_whitelisted(&service.state, &request),
+                http,
+                "HTTP: {entry} {peer}"
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -11057,8 +11308,11 @@ mod tests {
             .remove("s3.tier_down_delete");
     }
 
-    /// An S3 endpoint that answers every request 404 with no body.
-    fn spawn_s3_not_found_server() -> (String, tokio::sync::oneshot::Sender<()>) {
+    /// An S3 endpoint that answers every request 404 with no body, except a HEAD
+    /// when `head_size` is the size to report.
+    fn spawn_s3_not_found_server(
+        head_size: Option<usize>,
+    ) -> (String, tokio::sync::oneshot::Sender<()>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -11070,9 +11324,19 @@ mod tests {
                 .build()
                 .unwrap();
             runtime.block_on(async move {
-                let app = axum::Router::new().fallback(axum::routing::any(|| async {
-                    axum::http::StatusCode::NOT_FOUND
-                }));
+                use axum::response::IntoResponse;
+                let app = axum::Router::new().fallback(axum::routing::any(
+                    move |method: axum::http::Method| async move {
+                        match head_size {
+                            Some(size) if method == axum::http::Method::HEAD => (
+                                axum::http::StatusCode::OK,
+                                [(axum::http::header::CONTENT_LENGTH, size.to_string())],
+                            )
+                                .into_response(),
+                            _ => axum::http::StatusCode::NOT_FOUND.into_response(),
+                        }
+                    },
+                ));
                 let listener = tokio::net::TcpListener::from_std(listener).unwrap();
                 let _ = ready_tx.send(());
                 axum::serve(listener, app)
@@ -11091,7 +11355,7 @@ mod tests {
     async fn test_tier_move_from_remote_missing_object_is_not_found() {
         let (service, tmp, shutdown_tx, _dat_bytes, _super_block_size, _delete_count) =
             make_remote_only_service("tier_down_missing");
-        let (endpoint, missing_shutdown_tx) = spawn_s3_not_found_server();
+        let (endpoint, missing_shutdown_tx) = spawn_s3_not_found_server(None);
         global_s3_tier_registry().write().unwrap().register(
             "s3.tier_down_missing".to_string(),
             S3TierBackend::new(&S3TierConfig {
@@ -11173,12 +11437,8 @@ mod tests {
             .remove("s3.tier_progress_abort");
     }
 
-    // An abandoned tier-down must leave the volume exactly as it found it. The
-    // partial .dat matters most: download_file pre-allocates the destination to
-    // the object's full size, this handler refuses to run while a local .dat
-    // exists, and a restart would load that file as the volume's data -- so a
-    // leftover wedges every retry on "already on local disk" and corrupts the
-    // volume on the way.
+    // An abandoned tier-down must leave the volume exactly as it found it,
+    // without the partial download.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn test_tier_move_from_remote_cancelled_leaves_the_volume_untouched() {
         let (service, tmp, shutdown_tx, _dat_bytes, _super_block_size, delete_count) =
@@ -11208,6 +11468,7 @@ mod tests {
                 "abandoned tier-down left a local .dat behind"
             );
         }
+        assert!(!std::path::Path::new(&format!("{dat_path}.tmp")).exists());
 
         {
             let store = service.state.store.read().unwrap();
@@ -11229,6 +11490,168 @@ mod tests {
             .write()
             .unwrap()
             .remove("s3.tier_down_cancel");
+    }
+
+    // A crash during a tier-down, or an upload that kept the local file, leaves
+    // a .dat beside a volume that still reads the remote object.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_tier_move_from_remote_replaces_a_leftover_dat() {
+        let (service, tmp, shutdown_tx, dat_bytes, _super_block_size, delete_count) =
+            make_remote_only_service("tier_down_leftover");
+        let dat_path = format!("{}/1.dat", tmp.path().to_str().unwrap());
+        // as long as the object, with a hole where the last parts belong
+        let mut partial = vec![0u8; dat_bytes.len()];
+        partial[..8].copy_from_slice(&dat_bytes[..8]);
+        std::fs::write(&dat_path, &partial).unwrap();
+
+        let mut stream = service
+            .volume_tier_move_dat_from_remote(Request::new(
+                volume_server_pb::VolumeTierMoveDatFromRemoteRequest {
+                    volume_id: 1,
+                    collection: String::new(),
+                    keep_remote_dat_file: true,
+                },
+            ))
+            .await
+            .expect("a leftover .dat must not pass for the downloaded volume")
+            .into_inner();
+        while let Some(message) = stream.next().await {
+            message.unwrap();
+        }
+
+        assert_eq!(std::fs::read(&dat_path).unwrap(), dat_bytes);
+        assert!(!std::path::Path::new(&format!("{dat_path}.tmp")).exists());
+        {
+            let store = service.state.store.read().unwrap();
+            let (_, vol) = store.find_volume(VolumeId(1)).unwrap();
+            assert!(!vol.has_remote_file());
+        }
+        assert_eq!(delete_count.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // now it is local, and a second download is refused
+        let err = service
+            .volume_tier_move_dat_from_remote(Request::new(
+                volume_server_pb::VolumeTierMoveDatFromRemoteRequest {
+                    volume_id: 1,
+                    collection: String::new(),
+                    keep_remote_dat_file: true,
+                },
+            ))
+            .await
+            .err()
+            .expect("a local volume was downloaded again");
+        assert!(err.message().contains("already on local disk"), "{err:?}");
+
+        let _ = shutdown_tx.send(());
+        global_s3_tier_registry()
+            .write()
+            .unwrap()
+            .remove("s3.tier_down_leftover");
+    }
+
+    // Another object took the key: it is shorter than what was uploaded.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_tier_move_from_remote_refuses_an_object_of_another_size() {
+        let (service, tmp, shutdown_tx, dat_bytes, _super_block_size, _delete_count) =
+            make_remote_only_service("tier_down_shorter");
+        let (endpoint, short_shutdown_tx, delete_count) =
+            spawn_fake_s3_server(dat_bytes[..dat_bytes.len() - 8].to_vec());
+        global_s3_tier_registry().write().unwrap().register(
+            "s3.tier_down_shorter".to_string(),
+            S3TierBackend::new(&S3TierConfig {
+                access_key: "access".to_string(),
+                secret_key: "secret".to_string(),
+                region: "us-east-1".to_string(),
+                bucket: "bucket-a".to_string(),
+                endpoint,
+                storage_class: "STANDARD".to_string(),
+                force_path_style: true,
+            }),
+        );
+        let dat_path = format!("{}/1.dat", tmp.path().to_str().unwrap());
+        std::fs::write(&dat_path, &dat_bytes).unwrap();
+
+        let mut stream = service
+            .volume_tier_move_dat_from_remote(Request::new(
+                volume_server_pb::VolumeTierMoveDatFromRemoteRequest {
+                    volume_id: 1,
+                    collection: String::new(),
+                    keep_remote_dat_file: false,
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        let err = stream
+            .next()
+            .await
+            .expect("the stream must carry the failure")
+            .expect_err("an object of another size must fail the tier-down");
+        assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err:?}");
+        assert_eq!(std::fs::read(&dat_path).unwrap(), dat_bytes);
+        assert!(!std::path::Path::new(&format!("{dat_path}.tmp")).exists());
+        {
+            let store = service.state.store.read().unwrap();
+            let (_, vol) = store.find_volume(VolumeId(1)).unwrap();
+            assert!(vol.has_remote_file());
+        }
+        assert_eq!(delete_count.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let _ = shutdown_tx.send(());
+        let _ = short_shutdown_tx.send(());
+        global_s3_tier_registry()
+            .write()
+            .unwrap()
+            .remove("s3.tier_down_shorter");
+    }
+
+    // The file that an upload kept can be the last good copy when the object is gone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_failed_tier_move_from_remote_keeps_a_leftover_dat() {
+        let (service, tmp, shutdown_tx, dat_bytes, _super_block_size, _delete_count) =
+            make_remote_only_service("tier_down_kept");
+        let (endpoint, missing_shutdown_tx) = spawn_s3_not_found_server(Some(dat_bytes.len()));
+        global_s3_tier_registry().write().unwrap().register(
+            "s3.tier_down_kept".to_string(),
+            S3TierBackend::new(&S3TierConfig {
+                access_key: "access".to_string(),
+                secret_key: "secret".to_string(),
+                region: "us-east-1".to_string(),
+                bucket: "bucket-a".to_string(),
+                endpoint,
+                storage_class: "STANDARD".to_string(),
+                force_path_style: true,
+            }),
+        );
+        let dat_path = format!("{}/1.dat", tmp.path().to_str().unwrap());
+        std::fs::write(&dat_path, &dat_bytes).unwrap();
+
+        let mut stream = service
+            .volume_tier_move_dat_from_remote(Request::new(
+                volume_server_pb::VolumeTierMoveDatFromRemoteRequest {
+                    volume_id: 1,
+                    collection: String::new(),
+                    keep_remote_dat_file: false,
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        let err = stream
+            .next()
+            .await
+            .expect("the stream must carry the failure")
+            .expect_err("a failed GET must fail the tier-down");
+        assert!(err.message().contains("failed to get object"), "{err:?}");
+        assert_eq!(std::fs::read(&dat_path).unwrap(), dat_bytes);
+        assert!(!std::path::Path::new(&format!("{dat_path}.tmp")).exists());
+
+        let _ = shutdown_tx.send(());
+        let _ = missing_shutdown_tx.send(());
+        global_s3_tier_registry()
+            .write()
+            .unwrap()
+            .remove("s3.tier_down_kept");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -16726,7 +17149,7 @@ mod tests {
                 volume_id: 1,
                 needle_id: 11,
                 size: -100,
-                needle_blob: vec![],
+                ..Default::default()
             }))
             .await
             .expect_err("negative size must be rejected");
@@ -16861,19 +17284,35 @@ mod tests {
         use std::time::{Duration, Instant};
         let poll = Duration::from_millis(5);
         let never = || false;
+        let minute = Duration::from_secs(60);
         let fresh = move |pause| CompactionPause::new(pause, poll, None);
+        // No upper bound on a measured time: a busy machine exceeds any.
+        let pause_briefly = |pause: &CompactionPause| {
+            let pressure = Arc::new(crate::memory_pressure::MemoryPressure::default());
+            let lift = crate::memory_pressure::under_memory_pressure(&pressure);
+            let lift = std::cell::Cell::new(Some(lift));
+            let polls = std::cell::Cell::new(0);
+            let start = Instant::now();
+            assert!(pause.wait_out(&pressure, || {
+                if polls.replace(polls.get() + 1) == 10 {
+                    lift.take().unwrap()();
+                }
+                false
+            }));
+            start.elapsed()
+        };
 
         // No pressure does not wait.
         let pressure = Arc::new(crate::memory_pressure::MemoryPressure::default());
-        let start = Instant::now();
-        assert!(fresh(Duration::from_secs(60)).wait_out(&pressure, never));
-        assert!(start.elapsed() < Duration::from_millis(50));
+        let pause = fresh(minute);
+        assert!(pause.wait_out(&pressure, never));
+        assert_eq!(pause.remaining.get(), minute, "waited without pressure");
 
         // Waits until memory falls.
         let lift = crate::memory_pressure::under_memory_pressure(&pressure);
         let waiter = {
             let pressure = pressure.clone();
-            std::thread::spawn(move || fresh(Duration::from_secs(60)).wait_out(&pressure, never))
+            std::thread::spawn(move || fresh(minute).wait_out(&pressure, never))
         };
         std::thread::sleep(Duration::from_millis(60));
         assert!(
@@ -16891,104 +17330,58 @@ mod tests {
         let start = Instant::now();
         assert!(pause.wait_out(&pressure, never));
         assert!(start.elapsed() >= Duration::from_millis(40));
-        let start = Instant::now();
-        for _ in 0..10 {
-            assert!(pause.wait_out(&pressure, never));
-        }
         assert!(
-            start.elapsed() < Duration::from_millis(20),
-            "a later needle paused again"
+            pause.bound(Instant::now()).is_zero(),
+            "a later needle pauses again"
         );
+        assert!(pause.wait_out(&pressure, never));
 
         // Stops when the caller goes away.
         let deadline = Instant::now() + Duration::from_millis(30);
-        assert!(!fresh(Duration::from_secs(60)).wait_out(&pressure, || Instant::now() >= deadline));
+        assert!(!fresh(minute).wait_out(&pressure, || Instant::now() >= deadline));
 
         // A caller with a deadline shorter than twice the allowance (the
         // master and the vacuum worker give a small volume three minutes)
         // gets half its time left as the allowance, so the compaction goes
         // on and can finish before the caller gives up on it.
-        let caller_deadline = Instant::now() + Duration::from_millis(400);
-        let pause = CompactionPause::new(Duration::from_secs(60), poll, Some(caller_deadline));
-        let start = Instant::now();
+        let now = Instant::now();
+        let pause = CompactionPause::new(minute, poll, Some(now + Duration::from_millis(400)));
+        assert_eq!(pause.bound(now), Duration::from_millis(200));
         assert!(pause.wait_out(&pressure, never));
-        let waited = start.elapsed();
-        assert!(waited >= Duration::from_millis(150), "{waited:?}");
-        assert!(waited < Duration::from_millis(300), "{waited:?}");
-        assert!(
-            Instant::now() < caller_deadline,
-            "no time was left for the compaction"
-        );
+        assert!(now.elapsed() >= Duration::from_millis(200), "did not pause");
+        // That pause reached its bound under pressure that did not lift: the
+        // copy gets the rest of the time, not half of it again.
+        assert!(pause.bound(now).is_zero());
 
         // The bound holds at every pause, not only the first: a compaction
         // that paused briefly and then copied for most of the caller's time
         // still leaves half of what is left to the copy at its second pause.
-        let pressure = Arc::new(crate::memory_pressure::MemoryPressure::default());
-        let caller_deadline = Instant::now() + Duration::from_millis(600);
-        let pause = CompactionPause::new(Duration::from_secs(60), poll, Some(caller_deadline));
-        let lift = crate::memory_pressure::under_memory_pressure(&pressure);
-        let lifter = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            lift();
-        });
-        assert!(pause.wait_out(&pressure, never));
-        lifter.join().unwrap();
-        std::thread::sleep(Duration::from_millis(300)); // copying, under no pressure
-        let _lift = crate::memory_pressure::under_memory_pressure(&pressure);
-        let left = caller_deadline.saturating_duration_since(Instant::now());
-        let start = Instant::now();
-        assert!(pause.wait_out(&pressure, never));
-        let waited = start.elapsed();
-        assert!(
-            waited + Duration::from_millis(20) >= left / 2,
-            "{waited:?} of {left:?}"
-        );
-        assert!(
-            waited < left / 2 + Duration::from_millis(60),
-            "the second pause took more than half the time left: {waited:?} of {left:?}"
-        );
-        assert!(
-            Instant::now() < caller_deadline,
-            "no time was left for the compaction"
-        );
-        // That pause reached its bound under pressure that did not lift: the
-        // copy gets the rest of the time, not half of it again.
-        let start = Instant::now();
-        assert!(pause.wait_out(&pressure, never));
-        assert!(
-            start.elapsed() < Duration::from_millis(20),
-            "a pause after one that reached its bound"
-        );
+        let caller_deadline = Instant::now() + minute;
+        let pause = CompactionPause::new(minute, poll, Some(caller_deadline));
+        pause_briefly(&pause);
+        let later = caller_deadline - Duration::from_secs(20);
+        assert_eq!(pause.bound(later), Duration::from_secs(10));
 
-        // Only time spent paused counts: a compaction that copied for longer
-        // than the allowance between two pauses can still pause again.
-        let pressure = Arc::new(crate::memory_pressure::MemoryPressure::default());
-        let pause = fresh(Duration::from_millis(200));
-        let lift = crate::memory_pressure::under_memory_pressure(&pressure);
-        let lifter = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            lift();
-        });
-        assert!(pause.wait_out(&pressure, never));
-        lifter.join().unwrap();
+        // Only time spent paused counts: what a compaction copies between two
+        // pauses is not charged to the allowance.
+        let pause = fresh(minute);
+        let mut waited = pause_briefly(&pause);
         std::thread::sleep(Duration::from_millis(250)); // copying, under no pressure
-        let _lift = crate::memory_pressure::under_memory_pressure(&pressure);
-        let start = Instant::now();
-        assert!(pause.wait_out(&pressure, never));
-        let waited = start.elapsed();
+        waited += pause_briefly(&pause);
+        let charged = minute - pause.bound(Instant::now());
         assert!(
-            waited >= Duration::from_millis(100),
-            "the copying time was charged to the allowance: {waited:?}"
+            charged <= waited,
+            "the copying time was charged to the allowance: {charged:?} of {waited:?}"
         );
         assert!(
-            waited < Duration::from_millis(190),
-            "the first pause was not charged: {waited:?}"
+            charged >= 20 * poll,
+            "a pause was not charged: {charged:?}"
         );
     }
 
     /// The pause is bounded by the caller's `grpc-timeout`, as Go bounds it by
     /// the stream context's deadline: under pressure that does not lift, a
-    /// compaction whose caller allows it 600 ms pauses for about half of that
+    /// compaction whose caller allows it 4 seconds pauses for about half of that
     /// and then completes, rather than for the 5-minute allowance.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_vacuum_compact_pause_follows_the_caller_deadline() {
@@ -17016,14 +17409,14 @@ mod tests {
         });
         request
             .metadata_mut()
-            .insert("grpc-timeout", "600m".parse().unwrap());
+            .insert("grpc-timeout", "4S".parse().unwrap());
         let start = std::time::Instant::now();
         let mut stream = service
             .vacuum_volume_compact(request)
             .await
             .unwrap()
             .into_inner();
-        let finished = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let finished = tokio::time::timeout(std::time::Duration::from_secs(60), async {
             while let Some(message) = stream.next().await {
                 message.expect("the compaction must succeed");
             }
@@ -17035,11 +17428,11 @@ mod tests {
         );
         let elapsed = start.elapsed();
         assert!(
-            elapsed >= std::time::Duration::from_millis(250),
+            elapsed >= std::time::Duration::from_millis(1900),
             "the compaction did not pause: {elapsed:?}"
         );
         assert!(
-            elapsed < std::time::Duration::from_millis(600),
+            elapsed < std::time::Duration::from_secs(4),
             "the compaction ran past the caller's deadline: {elapsed:?}"
         );
     }
@@ -18216,6 +18609,85 @@ mod tests {
         }
     }
 
+    /// No needle can be read from an unavailable volume, so its scrub must not look like
+    /// that of an intact one.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn test_scrub_of_an_unavailable_volume() {
+        const ID: u64 = 0x6e7a_2141;
+        let (service, tmp) = make_local_service_with_volume("", None);
+        let found = service.state.store.read().unwrap().find_volume(VolumeId(1));
+        let vol = found.unwrap().1;
+        let (offset, _, _) = vol
+            .write_needle(&mut scrub_test_needle(ID), true, false)
+            .unwrap();
+        damage_scrub_test_needle(tmp.path(), offset);
+        for unavailable in [false, true] {
+            if unavailable {
+                vol.mark_unavailable("disk failed".to_string());
+            }
+            let req = volume_server_pb::ScrubVolumeRequest {
+                mode: 2,
+                volume_ids: vec![1],
+                ..Default::default()
+            };
+            let resp = service.scrub_volumes(&req, vec![VolumeId(1)], true).await;
+            let resp = resp.unwrap().into_inner();
+            assert_eq!(resp.broken_volume_ids, vec![1]);
+            // the volume has another needle, which is intact
+            let read = if unavailable { (0, 0) } else { (2, 1) };
+            assert_eq!((resp.total_files, resp.broken_needles.len()), read);
+            let details = resp.details.join("; ");
+            assert_eq!(details.contains("disk failed"), unavailable, "{details}");
+        }
+    }
+
+    /// A lookup that fails does not tell whether reads get the damaged record, so this
+    /// must not look like an intact volume either.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn test_scrub_of_an_index_that_cannot_be_read() {
+        const ID: u64 = 0x6e7a_2151;
+        let (service, tmp) = make_local_service_with_volume("", None);
+        let state = &service.state;
+        let volume = || {
+            let found = state.store.read().unwrap().find_volume(VolumeId(1));
+            found.unwrap().1
+        };
+        let (offset, _, _) = volume()
+            .write_needle(&mut scrub_test_needle(ID), true, false)
+            .unwrap();
+        damage_scrub_test_needle(tmp.path(), offset);
+        // mounted read-only, it looks needles up in the .sdx
+        volume().set_read_only_persist(false, true).unwrap();
+        {
+            let mut store = state.store.write().unwrap();
+            store.unmount_volume(VolumeId(1)).unwrap();
+            store.mount_volume_by_id(VolumeId(1), None).unwrap();
+        }
+        for unreadable in [false, true] {
+            if unreadable {
+                std::fs::write(volume().file_name(".sdx"), b"").unwrap();
+            }
+            let req = volume_server_pb::ScrubVolumeRequest {
+                mode: 2,
+                volume_ids: vec![1],
+                ..Default::default()
+            };
+            let resp = service.scrub_volumes(&req, vec![VolumeId(1)], true).await;
+            let resp = resp.unwrap().into_inner();
+            assert_eq!(resp.broken_volume_ids, vec![1]);
+            // the volume has another needle, which is intact
+            let read = if unreadable { (0, 0) } else { (2, 1) };
+            let details = resp.details.join("; ");
+            assert_eq!(
+                (resp.total_files, resp.broken_needles.len()),
+                read,
+                "{details}"
+            );
+        }
+    }
+
     /// The same for a scan that panics.
     #[cfg(not(windows))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -18864,6 +19336,43 @@ mod tests {
         let read = read_ec_shard_needle_or_miss(&service.state, VolumeId(1), NeedleId(11));
         let e = read.await.unwrap_err();
         assert!(is_refused(&e), "{e}");
+    }
+
+    /// The shards that make up for a damaged one are looked up also for a needle
+    /// whose bytes are all here.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_ec_read_of_a_damaged_local_shard_looks_the_others_up() {
+        use crate::server::store_ec::read_ec_shard_needle_distributed;
+        use master_pb::lookup_ec_volume_response::EcShardIdLocation;
+        let (service, tmp) = make_local_service_with_volume("", None);
+        generate_and_mount_ec_1(&service, vec![0]).await;
+        let (peer, _peer_tmp, _shutdown) =
+            serve_ec_1_shards_from_a_peer(&tmp, (1..14).collect(), false).await;
+        {
+            let mut store = service.state.store.write().unwrap();
+            store.unmount_volume(VolumeId(1)).unwrap();
+        }
+        let port: u32 = peer.rsplit('.').next().unwrap().parse().unwrap();
+        let holders = (1..14).map(|shard_id| EcShardIdLocation {
+            shard_id,
+            locations: vec![master_pb::Location {
+                url: format!("127.0.0.1:{port}"),
+                grpc_port: port,
+                ..Default::default()
+            }],
+        });
+        *service.state.current_master_url.write().await =
+            crate::server::handlers::tests::spawn_ec_lookup_master(holders.collect()).await;
+
+        let shard = tmp.path().join("1.ec00");
+        let mut bytes = std::fs::read(&shard).unwrap();
+        let body = b"ec-generate";
+        let at = bytes.windows(body.len()).position(|w| w == body).unwrap();
+        bytes[at] ^= 0xff;
+        std::fs::write(&shard, bytes).unwrap();
+
+        let read = read_ec_shard_needle_distributed(&service.state, VolumeId(1), NeedleId(11));
+        assert_eq!(read.await.unwrap().unwrap().data, body);
     }
 
     /// Needle meta answers carry the crc in Go's form, so callers comparing a
@@ -19786,30 +20295,62 @@ mod tests {
         assert_eq!(state.state_version.load(Ordering::Relaxed), 0);
         std::fs::remove_dir(&path).unwrap();
 
-        // Opening a FIFO to write waits for a reader, as a slow disk would.
-        let fifo = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // Opening a FIFO to write waits for a reader, as a slow disk would. It
+        // cannot be synced, so this save then fails.
+        let tmp_path = tmp.path().join("state.pb.tmp");
+        let fifo = std::ffi::CString::new(tmp_path.to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
         let (finish, finished) = std::sync::mpsc::channel::<()>();
         let disk = std::thread::spawn(move || {
             let held = finished.recv_timeout(std::time::Duration::from_secs(10));
-            std::fs::read(&path).unwrap();
+            std::fs::read(&tmp_path).unwrap();
             held.is_ok()
         });
-        let saving = tokio::spawn(async move { service.set_state(enter()).await });
+        let service = Arc::new(service);
+        let saver = service.clone();
+        let saving = tokio::spawn(async move { saver.set_state(enter()).await });
         let mut published_early = false;
         for _ in 0..100 {
             published_early |= state.maintenance.load(Ordering::Relaxed);
             tokio::time::sleep(std::time::Duration::from_millis(2)).await;
         }
         let _ = finish.send(());
-        let saved = saving.await.unwrap().unwrap().into_inner().state.unwrap();
+        saving.await.unwrap().unwrap_err();
         assert!(disk.join().unwrap(), "the save held the runtime worker");
         assert!(
-            !published_early,
+            !published_early && !state.maintenance.load(Ordering::Relaxed),
             "in maintenance before the state was saved"
         );
+        assert!(!path.exists() && !tmp.path().join("state.pb.tmp").exists());
+
+        let saved = service.set_state(enter()).await.unwrap();
+        let saved = saved.into_inner().state.unwrap();
+        assert_eq!(load_state_file(path.to_str().unwrap()), Some(saved.clone()));
         assert!(saved.maintenance && state.maintenance.load(Ordering::Relaxed));
         assert_eq!(state.state_version.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn test_save_replaces_the_state_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("state.pb");
+        let path = path.to_str().unwrap();
+        let old = volume_server_pb::VolumeServerState {
+            maintenance: true,
+            version: 1,
+        };
+        let new = volume_server_pb::VolumeServerState {
+            maintenance: false,
+            version: 2,
+        };
+        save_state_file(path, &old).unwrap();
+        let before = tmp.path().join("before");
+        std::fs::hard_link(path, &before).unwrap();
+        save_state_file(path, &new).unwrap();
+
+        assert_eq!(load_state_file(before.to_str().unwrap()), Some(old));
+        assert_eq!(load_state_file(path), Some(new));
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 2);
     }
 
     /// A shard that fails to mount stops the batch, but the shards mounted
@@ -20399,6 +20940,51 @@ mod tests {
             (400, "File Random Cookie does not match.".to_string())
         );
         let (status, error) = batch_delete_1(&service, 11, 0x9999, true).await;
+        assert_eq!((status, error.as_str()), (202, ""));
+        assert_eq!(
+            batch_delete_1(&service, 11, 0x3344, true).await,
+            (304, String::new())
+        );
+    }
+
+    /// Writes other garbage to each shard at `body` of `ec_1_with_a_manifest_needle`,
+    /// moved by `offset`, so that none can make up for it.
+    fn damage_ec_1(tmp: &TempDir, body: &[u8], offset: isize, length: usize) {
+        let ec00 = std::fs::read(tmp.path().join("1.ec00")).unwrap();
+        let at = ec00.windows(body.len()).position(|w| w == body).unwrap();
+        let at = at.checked_add_signed(offset).unwrap();
+        for id in 0..14u8 {
+            let path = tmp.path().join(format!("1.ec{id:02}"));
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes[at..at + length].fill(0x51u8.wrapping_add(id.wrapping_mul(id).wrapping_mul(7)));
+            std::fs::write(path, bytes).unwrap();
+        }
+    }
+
+    /// A damaged id in the header must not send the delete to another needle.
+    #[tokio::test]
+    async fn test_batch_delete_ec_needle_with_a_damaged_id() {
+        let (service, tmp) = ec_1_with_a_manifest_needle().await;
+        // before the sizes of the record and of the data
+        let id_at = -8 - NEEDLE_ID_SIZE as isize;
+        damage_ec_1(&tmp, b"ec-generate", id_at, NEEDLE_ID_SIZE);
+
+        let (status, error) = batch_delete_1(&service, 11, 0x3344, false).await;
+        assert_eq!((status, error.as_str()), (202, ""));
+        assert_eq!(
+            batch_delete_1(&service, 11, 0x3344, true).await,
+            (304, String::new())
+        );
+    }
+
+    /// A damaged needle can be deleted when its cookie is not asked for.
+    #[tokio::test]
+    async fn test_batch_delete_damaged_ec_needle() {
+        let (service, tmp) = ec_1_with_a_manifest_needle().await;
+        damage_ec_1(&tmp, b"ec-generate", 0, b"ec-generate".len());
+
+        assert_eq!(batch_delete_1(&service, 11, 0x3344, false).await.0, 404);
+        let (status, error) = batch_delete_1(&service, 11, 0x3344, true).await;
         assert_eq!((status, error.as_str()), (202, ""));
         assert_eq!(
             batch_delete_1(&service, 11, 0x3344, true).await,
@@ -22163,6 +22749,113 @@ mod tests {
         assert_decoded_volume(&service, (2, 2), &[2], &[1, 3]);
     }
 
+    /// The shards are deleted after a decode. A needle that the parity shards still
+    /// make up for, as reads do, must not be lost then. This volume has no checksum
+    /// sidecar. Mirrors Go's TestVolumeEcShardsToVolumeWithADamagedDataShard.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_volume_ec_shards_to_volume_with_a_damaged_data_shard() {
+        let missing_shards = "needle 2 is damaged, and shards [10, 11, 12, 13] cannot be read";
+        let damaged_shards = "needle 2 is damaged, and its shards do not match each other";
+        // the shards that are damaged where needle 2 is, whether that is only its
+        // id in the header, whether they were encoded like that, the shards that
+        // are missing, whether the needle is restored, and why the decode is refused
+        for (damaged, only_id, encoded, missing, restored, refused) in [
+            (vec![0u8], false, false, vec![], true, ""),
+            (vec![0], false, false, vec![11u8, 12, 13], true, ""),
+            (
+                vec![0],
+                false,
+                false,
+                vec![10, 11, 12, 13],
+                false,
+                missing_shards,
+            ),
+            (
+                vec![0, 1, 2, 10, 11, 12],
+                false,
+                false,
+                vec![],
+                false,
+                damaged_shards,
+            ),
+            (vec![0], false, true, vec![], false, ""),
+            (vec![0], true, false, vec![], true, ""),
+            (
+                vec![0],
+                true,
+                false,
+                vec![10, 11, 12, 13],
+                false,
+                missing_shards,
+            ),
+            (vec![0], true, true, vec![], true, ""),
+        ] {
+            let (service, _tmp, data, _idx, _) = make_split_idx_ec_decode_service(&[], true).await;
+            std::fs::remove_file(format!("{data}/1.ecsum")).unwrap();
+            let shard = |id: u8| format!("{data}/1.ec{id:02}");
+            let body = b"split idx decode needle 2";
+            let mut shards: Vec<_> = (0..14)
+                .map(|id| std::fs::read(shard(id)).unwrap())
+                .collect();
+            let at = shards[0]
+                .windows(body.len())
+                .position(|w| w == body)
+                .unwrap();
+            let place = match only_id {
+                // before the sizes of the record and of the data
+                true => at - 8 - NEEDLE_ID_SIZE..at - 8,
+                false => at..at + body.len(),
+            };
+            for &id in &damaged {
+                for (i, byte) in shards[id as usize][place.clone()].iter_mut().enumerate() {
+                    *byte ^= id * 7 + i as u8 + 1;
+                }
+            }
+            if encoded {
+                let rs = reed_solomon_erasure::galois_8::ReedSolomon::new(10, 4).unwrap();
+                rs.encode(&mut shards).unwrap();
+            }
+            for (id, bytes) in shards.iter().enumerate() {
+                std::fs::write(shard(id as u8), bytes).unwrap();
+            }
+            {
+                let mut store = service.state.store.write().unwrap();
+                store.unmount_ec_shards(VolumeId(1), &missing);
+            }
+            for &id in &missing {
+                std::fs::remove_file(shard(id)).unwrap();
+            }
+
+            let request = ec_shards_to_volume_request();
+            let decoded = service.volume_ec_shards_to_volume(request).await;
+            if !refused.is_empty() {
+                let err = decoded.unwrap_err();
+                assert!(err.message().contains(refused), "{}", err.message());
+                assert!(!std::path::Path::new(&format!("{data}/1.dat")).exists());
+                continue;
+            }
+            decoded.unwrap();
+
+            let mut store = service.state.store.write().unwrap();
+            let all_shards: Vec<ShardId> = (0..14).collect();
+            store.unmount_ec_shards(VolumeId(1), &all_shards);
+            store.mount_volume(VolumeId(1), "", 0).unwrap();
+            for id in 1..=3 {
+                let mut n = Needle {
+                    id: NeedleId(id),
+                    ..Needle::default()
+                };
+                let read = store.read_volume_needle(VolumeId(1), &mut n);
+                if id == 2 && !restored {
+                    assert!(read.is_err(), "{damaged:?} {missing:?}");
+                    continue;
+                }
+                read.unwrap();
+                assert_eq!(n.data, format!("split idx decode needle {id}").into_bytes());
+            }
+        }
+    }
+
     /// Collected journals land in the idx dir even when the .ecx is beside the
     /// shards, so the decode reads deletions from both.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -22440,6 +23133,7 @@ mod tests {
             let data_shards = ec_vol.data_shards as usize;
             EcDecodeJob {
                 vid: VolumeId(1),
+                version: ec_vol.version,
                 dat_dir: ec_vol.dir.clone(),
                 ecx_dir: ec_vol.ecx_actual_dir().to_string(),
                 idx_dir: ec_vol.dir_idx.clone(),

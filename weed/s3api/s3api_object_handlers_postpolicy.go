@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/dustin/go-humanize"
 	"github.com/gorilla/mux"
@@ -59,28 +59,20 @@ func (s3a *S3ApiServer) PostPolicyBucketHandler(w http.ResponseWriter, r *http.R
 	defer fileBody.Close()
 
 	formValues.Set("Bucket", bucket)
-	// An unsigned form, which passes with auth off, has no s3:authType, like any other unsigned request.
-	if formValues.Get("Signature") != "" || formValues.Get("X-Amz-Signature") != "" {
-		r = r.WithContext(policy_engine.WithFormUpload(r.Context()))
-	}
 
-	if fileName != "" && strings.Contains(formValues.Get("Key"), "${filename}") {
-		formValues.Set("Key", strings.Replace(formValues.Get("Key"), "${filename}", fileName, -1))
+	rawObject, fits := postObjectKey(formValues.Get("Key"), fileName)
+	if !fits {
+		s3err.WriteErrorResponse(w, r, s3err.ErrKeyTooLongError)
+		return
 	}
-	rawObject := formValues.Get("Key")
+	if rawObject != formValues.Get("Key") {
+		formValues.Set("Key", rawObject)
+	}
 	if rawObject == "" || !s3_constants.IsValidObjectKey(rawObject) {
 		s3err.WriteErrorResponse(w, r, s3err.ErrInvalidRequest)
 		return
 	}
 	object := s3_constants.NormalizeObjectKey(rawObject)
-	if err := s3a.validateTableBucketObjectPath(bucket, object); err != nil {
-		s3err.WriteErrorResponse(w, r, s3err.ErrAccessDenied)
-		return
-	}
-	if errCode := s3a.checkVersionFileWrite(bucket, object, "PostPolicyBucketHandler"); errCode != s3err.ErrNone {
-		s3err.WriteErrorResponse(w, r, errCode)
-		return
-	}
 
 	successRedirect := formValues.Get("success_action_redirect")
 	successStatus := formValues.Get("success_action_status")
@@ -117,9 +109,10 @@ func (s3a *S3ApiServer) PostPolicyBucketHandler(w http.ResponseWriter, r *http.R
 	}
 
 	// Handle policy if it is set.
+	var postPolicyForm policy.PostPolicyForm
 	if len(policyBytes) > 0 {
 
-		postPolicyForm, err := policy.ParsePostPolicyForm(string(policyBytes))
+		postPolicyForm, err = policy.ParsePostPolicyForm(string(policyBytes))
 		if err != nil {
 			s3err.WriteErrorResponse(w, r, s3err.ErrInvalidPolicyDocument)
 			return
@@ -146,6 +139,11 @@ func (s3a *S3ApiServer) PostPolicyBucketHandler(w http.ResponseWriter, r *http.R
 				return
 			}
 		}
+	}
+
+	// An unsigned form, which passes with auth off, has no s3:authType, like any other unsigned request.
+	if formValues.Get("Signature") != "" || formValues.Get("X-Amz-Signature") != "" {
+		r = r.WithContext(policy_engine.WithFormUpload(r.Context(), formSignedAt(formValues, postPolicyForm)))
 	}
 
 	// Get ContentType from post formData
@@ -179,20 +177,37 @@ func (s3a *S3ApiServer) PostPolicyBucketHandler(w http.ResponseWriter, r *http.R
 		s3err.WriteErrorResponse(w, r, errCode)
 		return
 	}
+	// The checks at the commit look at the tags again if a policy of the identity does.
+	tagUseCtx, _ := policy_engine.WithObjectTagUse(policyReq.Context())
+	policyReq = policyReq.WithContext(tagUseCtx)
 	if errCode := s3a.iam.AuthorizeObjectWrite(policyReq, identity, bucket, object); errCode != s3err.ErrNone {
 		s3err.WriteErrorResponse(w, r, s3a.iam.refineDenialForBucketName(r, identity, errCode))
 		return
 	}
 	// An acl or x-amz-grant-* form field rides onto the upload as ACL headers,
 	// which the PUT path only applies under s3:PutObjectAcl.
-	if postRequestsAcl(r) {
+	if requestsAcl(r) {
 		if errCode := s3a.iam.AuthorizeObjectAclWrite(policyReq, identity, bucket, object); errCode != s3err.ErrNone {
 			s3err.WriteErrorResponse(w, r, s3a.iam.refineDenialForBucketName(r, identity, errCode))
 			return
 		}
 	}
 
+	// After the authorization, as the answers tell what the bucket holds.
+	if err := s3a.validateTableBucketObjectPath(bucket, object); err != nil {
+		s3err.WriteErrorResponse(w, r, s3err.ErrAccessDenied)
+		return
+	}
+	if errCode := s3a.checkVersionFileWrite(bucket, object, "PostPolicyBucketHandler"); errCode != s3err.ErrNone {
+		s3err.WriteErrorResponse(w, r, errCode)
+		return
+	}
+
 	// Refuse the forwarded fields before a missing bucket is auto-created.
+	if errCode := ValidateRequestEncryption(r.Header); errCode != s3err.ErrNone {
+		s3err.WriteErrorResponse(w, r, errCode)
+		return
+	}
 	if _, errCode := validatePutHeaders(r); errCode != s3err.ErrNone {
 		s3err.WriteErrorResponse(w, r, errCode)
 		return
@@ -220,7 +235,7 @@ func (s3a *S3ApiServer) PostPolicyBucketHandler(w http.ResponseWriter, r *http.R
 		s3err.WriteErrorResponse(w, r, errCode)
 		return
 	}
-	if !s3a.iam.isEnabled() && postRequestsAcl(r) {
+	if requestsAcl(r) {
 		if errCode := s3a.checkPutObjectACLPolicy(policyReq, bucket, object); errCode != s3err.ErrNone {
 			s3err.WriteErrorResponse(w, r, errCode)
 			return
@@ -231,6 +246,7 @@ func (s3a *S3ApiServer) PostPolicyBucketHandler(w http.ResponseWriter, r *http.R
 		s3err.WriteErrorResponse(w, r, errCode)
 		return
 	}
+	r = withPolicyRequest(r, policyReq)
 	objectLockEnabled, err := s3a.isObjectLockEnabled(bucket)
 	if err != nil && !errors.Is(err, filer_pb.ErrNotFound) {
 		glog.Errorf("PostPolicyBucketHandler: object lock state for bucket %s: %v", bucket, err)
@@ -255,7 +271,7 @@ func (s3a *S3ApiServer) PostPolicyBucketHandler(w http.ResponseWriter, r *http.R
 	case isDirectoryMarker:
 		var tagSet map[string]string
 		if tagSet, errCode = validatePutHeaders(r); errCode == s3err.ErrNone {
-			etag, errCode, sseMetadata = s3a.putDirectoryMarker(r, bucket, object, fileBody, tagSet, objectLockEnabled)
+			etag, errCode, sseMetadata = s3a.putDirectoryMarker(r, bucket, object, fileBody, tagSet)
 		}
 	case versioningState == s3_constants.VersioningEnabled:
 		versionId, etag, errCode, sseMetadata = s3a.putVersionedObject(r, bucket, object, fileBody, contentType)
@@ -388,7 +404,7 @@ func applyPostPolicyFormHeaders(r *http.Request, formValues http.Header) s3err.E
 		tags := url.Values{}
 		if value := formValues.Get("Tagging"); value != "" {
 			tagging := &Tagging{}
-			if err := xml.Unmarshal([]byte(value), tagging); err != nil {
+			if err := unmarshalXML([]byte(value), tagging); err != nil {
 				return s3err.ErrMalformedXML
 			}
 			// Add keeps a repeated key, which the upload then rejects.
@@ -410,10 +426,14 @@ func applyPostPolicyFormHeaders(r *http.Request, formValues http.Header) s3err.E
 // postObjectHeaders are the standard headers the upload stores on the object.
 var postObjectHeaders = []string{"Cache-Control", "Expires", "Content-Disposition", "Content-Encoding", "Content-Language"}
 
-// validHeaderValues rejects form values carrying control characters, which a
-// real PUT could not send and which would corrupt the volume upload framing.
+// validHeaderValues rejects form fields that a real PUT could not send: values
+// with control characters would corrupt the volume upload framing, and a name
+// can turn into that of another header once it is in lower case.
 func validHeaderValues(h http.Header) bool {
-	for _, values := range h {
+	for name, values := range h {
+		if !httpguts.ValidHeaderFieldName(name) {
+			return false
+		}
 		for _, v := range values {
 			if !httpguts.ValidHeaderFieldValue(v) {
 				return false
@@ -425,8 +445,8 @@ func validHeaderValues(h http.Header) bool {
 
 var postAclHeaders = []string{s3_constants.AmzCannedAcl, s3_constants.AmzAclFullControl, s3_constants.AmzAclRead, s3_constants.AmzAclReadAcp, s3_constants.AmzAclWrite, s3_constants.AmzAclWriteAcp}
 
-// postRequestsAcl reports whether the POST form fields promoted an ACL.
-func postRequestsAcl(r *http.Request) bool {
+// requestsAcl reports whether the headers, or the form fields promoted to them, set an ACL.
+func requestsAcl(r *http.Request) bool {
 	for _, header := range postAclHeaders {
 		if r.Header.Get(header) != "" {
 			return true
@@ -524,6 +544,23 @@ const (
 	maxPostFileFieldsSize = int64(10 * humanize.MiByte)
 )
 
+// postObjectKey puts fileName in the place of each ${filename} in key, unless
+// that makes the key longer than one can be.
+func postObjectKey(key, fileName string) (object string, fits bool) {
+	const variable = "${filename}"
+	size := int64(len(key))
+	if fileName != "" {
+		size += int64(strings.Count(key, variable)) * int64(len(fileName)-len(variable))
+	}
+	if size > s3_constants.MaxS3ObjectKeyLength {
+		return "", false
+	}
+	if fileName != "" {
+		key = strings.ReplaceAll(key, variable, fileName)
+	}
+	return key, true
+}
+
 func readPostFormPart(header *multipart.FileHeader) (string, error) {
 	part, err := header.Open()
 	if err != nil {
@@ -559,6 +596,24 @@ func getRedirectPostRawQuery(rawQuery, bucket, key, etag string) string {
 		return redirectValues.Encode()
 	}
 	return rawQuery + "&" + redirectValues.Encode()
+}
+
+// formSignedAt returns when a form was signed, or zero for signature V2, which does not
+// tell. The date field is as the signer had it only if the signed policy has it, too.
+// Otherwise it is the day of the signing key, which the signature proves.
+func formSignedAt(formValues http.Header, form policy.PostPolicyForm) time.Time {
+	if _, v2 := formValues["Signature"]; v2 {
+		return time.Time{}
+	}
+	for _, condition := range form.Conditions.Policies {
+		if condition.Operator == "eq" && strings.EqualFold(condition.Key, "$x-amz-date") {
+			if signedAt, err := time.Parse(iso8601Format, condition.Value); err == nil {
+				return signedAt
+			}
+		}
+	}
+	credential, _ := parseCredentialHeader("Credential=" + formValues.Get("X-Amz-Credential"))
+	return credential.scope.date
 }
 
 // Check to see if Policy is signed correctly, returning the signing identity.

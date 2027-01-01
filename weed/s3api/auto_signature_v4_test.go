@@ -26,6 +26,7 @@ import (
 
 	"github.com/seaweedfs/seaweedfs/weed/s3api/s3err"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestIsRequestPresignedSignatureV4 - Test validates the logic for presign signature version v4 detection.
@@ -241,8 +242,11 @@ func mustNewPresignedRequest(iam *IdentityAccessManagement, method string, urlSt
 
 // preSignV4 adds presigned URL parameters to the request
 func preSignV4(iam *IdentityAccessManagement, req *http.Request, accessKey, secretKey string, expires int64) error {
+	return preSignV4At(iam, req, accessKey, secretKey, expires, time.Now().UTC())
+}
+
+func preSignV4At(iam *IdentityAccessManagement, req *http.Request, accessKey, secretKey string, expires int64, now time.Time) error {
 	// Create credential scope
-	now := time.Now().UTC()
 	dateStr := now.Format(iso8601Format)
 
 	// Create credential header
@@ -775,6 +779,36 @@ func TestPresignedSignatureV4Basic(t *testing.T) {
 	_, _, errCode := iam.doesPresignedSignatureMatch(r)
 	if errCode != s3err.ErrNone {
 		t.Errorf("Expected successful presigned signature validation, got error: %v (code: %d)", errCode, int(errCode))
+	}
+}
+
+// A URL is good for X-Amz-Expires, seven days at most, from its date on. The clock of
+// the client may be ahead a little.
+func TestPresignedSignatureV4Date(t *testing.T) {
+	iam := newTestIAM()
+	const week = 7 * 24 * 3600
+	for _, tc := range []struct {
+		name    string
+		ahead   time.Duration
+		expires int64
+		want    s3err.ErrorCode
+	}{
+		{"now", 0, week, s3err.ErrNone},
+		{"a clock that is ahead", 14 * time.Minute, 60, s3err.ErrNone},
+		{"in an hour", time.Hour, 60, s3err.ErrRequestNotReadyYet},
+		{"in a year", 365 * 24 * time.Hour, week, s3err.ErrRequestNotReadyYet},
+		{"still good", -6 * 24 * time.Hour, week, s3err.ErrNone},
+		{"expired", -8 * 24 * time.Hour, week, s3err.ErrExpiredPresignRequest},
+		{"for too long", 0, week + 1, s3err.ErrMaximumExpires},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := newTestRequest("GET", "https://example.com/test-bucket/test-object", 0, nil)
+			require.NoError(t, err)
+			r = mux.SetURLVars(r, map[string]string{"bucket": "test-bucket", "object": "test-object"})
+			require.NoError(t, preSignV4At(iam, r, "AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", tc.expires, time.Now().UTC().Add(tc.ahead)))
+			_, _, got := iam.doesPresignedSignatureMatch(r)
+			require.Equal(t, tc.want, got)
+		})
 	}
 }
 
@@ -2057,6 +2091,12 @@ func newVirtualHostTestIAM(domain string) *IdentityAccessManagement {
 	return iam
 }
 
+// asVirtualHostRoute returns r as the handlers of a virtual-host route see it.
+func asVirtualHostRoute(r *http.Request) (routed *http.Request) {
+	markVirtualHostRoute(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { routed = r })).ServeHTTP(nil, r)
+	return routed
+}
+
 func TestPresignedVirtualHostRetargetRejected(t *testing.T) {
 	iam := newVirtualHostTestIAM("s3.test")
 
@@ -2073,7 +2113,7 @@ func TestPresignedVirtualHostRetargetRejected(t *testing.T) {
 	r.Host = "beta-bkt.s3.test"
 	r.Header.Set("X-Forwarded-Host", "alpha-bkt.s3.test")
 
-	r = mux.SetURLVars(r, map[string]string{
+	r = mux.SetURLVars(asVirtualHostRoute(r), map[string]string{
 		"bucket": "beta-bkt",
 		"object": "shared.txt",
 	})
@@ -2098,7 +2138,7 @@ func TestSignedVirtualHostRetargetRejected(t *testing.T) {
 	r.Host = "beta-bkt.s3.test"
 	r.Header.Set("X-Forwarded-Host", "alpha-bkt.s3.test")
 
-	r = mux.SetURLVars(r, map[string]string{
+	r = mux.SetURLVars(asVirtualHostRoute(r), map[string]string{
 		"bucket": "beta-bkt",
 		"object": "shared.txt",
 	})
@@ -2122,7 +2162,7 @@ func TestPresignedVirtualHostNoRetarget(t *testing.T) {
 		t.Fatalf("Failed to presign request: %v", err)
 	}
 
-	r = mux.SetURLVars(r, map[string]string{
+	r = mux.SetURLVars(asVirtualHostRoute(r), map[string]string{
 		"bucket": "alpha-bkt",
 		"object": "shared.txt",
 	})
@@ -2205,7 +2245,9 @@ func TestSignedHostRetargetThroughRouter(t *testing.T) {
 					buckets = append(buckets, router.Host(domain).PathPrefix("/{bucket}").Subrouter())
 				}
 				for _, domain := range virtualHostDomains {
-					buckets = append(buckets, router.Host("{bucket:.+}."+domain).Subrouter())
+					bucket := router.Host("{bucket:.+}." + domain).Subrouter()
+					bucket.Use(markVirtualHostRoute)
+					buckets = append(buckets, bucket)
 				}
 				buckets = append(buckets, router.PathPrefix("/{bucket}").Subrouter())
 				for _, bucket := range buckets {

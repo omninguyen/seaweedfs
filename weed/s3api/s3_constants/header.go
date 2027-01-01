@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 
@@ -61,8 +62,10 @@ const (
 	AmzDeleteMarker     = "X-Amz-Delete-Marker"
 
 	SeaweedFSUploadId                = "X-Seaweedfs-Upload-Id"
+	SeaweedFSUploadHeaders           = "X-Seaweedfs-Upload-Headers" // of CreateMultipartUpload, for the policies on its parts
 	SeaweedFSExtract                 = "X-Seaweedfs-Extract"
 	SeaweedFSExtractedCount          = "X-Seaweedfs-Extracted-Count"
+	IcebergAccessDelegation          = "X-Iceberg-Access-Delegation"
 	AmzMetaSnowballAutoExtract       = "X-Amz-Meta-Snowball-Auto-Extract"
 	AmzMetaSnowballPrefix            = "X-Amz-Meta-Minio-Snowball-Prefix"
 	AmzMetaSnowballIgnoreDirs        = "X-Amz-Meta-Minio-Snowball-Ignore-Dirs"
@@ -263,7 +266,9 @@ func SetAllowBackslashInObjectKey(allow bool) {
 // segment, or embed a NUL byte. Such keys are collapsed by filepath.Join
 // inside the filer and would escape the bucket directory, so they must not
 // reach the gRPC layer. Keys inside the bucket's multipart staging folder
-// are rejected too: its parts belong to the multipart APIs.
+// are rejected too: its parts belong to the multipart APIs. So is a key of
+// slashes alone. Normalization leaves nothing of it, and the path of the bucket
+// itself would stand for the object.
 // Gorilla mux URL-decodes captured vars before this runs, so `%2e%2e` is
 // already `..` here.
 func IsValidObjectKey(object string) bool {
@@ -276,7 +281,11 @@ func IsValidObjectKey(object string) bool {
 	if !allowBackslashInObjectKey.Load() {
 		object = strings.ReplaceAll(object, "\\", "/")
 	}
-	segments := strings.Split(strings.TrimLeft(object, "/"), "/")
+	object = strings.TrimLeft(object, "/")
+	if object == "" {
+		return false
+	}
+	segments := strings.Split(object, "/")
 	if segments[0] == MultipartUploadsFolder {
 		return false
 	}
@@ -335,6 +344,24 @@ func NormalizeObjectKey(object string) string {
 	}
 
 	return object
+}
+
+// ParseCopySource returns the object that an X-Amz-Copy-Source header names, and
+// its version if it names one.
+func ParseCopySource(header string) (bucket, object, versionId string) {
+	path := header
+	if beforeQuery, query, found := strings.Cut(header, "?"); found {
+		if values, err := url.ParseQuery(query); err == nil && values.Has("versionId") {
+			path, versionId = beforeQuery, values.Get("versionId")
+		}
+	}
+	// A path, where a plus sign is no space. One that cannot be decoded is taken
+	// as it is.
+	if decoded, err := url.PathUnescape(path); err == nil {
+		path = decoded
+	}
+	bucket, object, _ = strings.Cut(strings.TrimPrefix(path, "/"), "/")
+	return bucket, NormalizeObjectKey(object), versionId
 }
 
 // removeDuplicateSlashes removes consecutive slashes from a path
@@ -410,6 +437,7 @@ type identityHolder struct {
 	accessKeyId      atomic.Pointer[string]
 	storedCredential atomic.Pointer[storedCredential]
 	credentialExpiry atomic.Int64
+	unsignedBody     atomic.Bool
 }
 
 // storedCredential is the stored-identity credential a request authenticated
@@ -652,6 +680,19 @@ func RecordCredentialExpiration(ctx context.Context, expiresAtUnix int64) {
 	}
 }
 
+// RecordUnsignedBody notes that the request's signature does not cover its body.
+func RecordUnsignedBody(ctx context.Context) {
+	if h, ok := ctx.Value(contextKeyIdentityHolder).(*identityHolder); ok && h != nil {
+		h.unsignedBody.Store(true)
+	}
+}
+
+// IsBodyUnsigned reports what RecordUnsignedBody noted.
+func IsBodyUnsigned(ctx context.Context) bool {
+	h, ok := ctx.Value(contextKeyIdentityHolder).(*identityHolder)
+	return ok && h != nil && h.unsignedBody.Load()
+}
+
 // CredentialExpirationFromContext returns the Unix second the request's
 // credential expires, or 0 when it has no known expiry.
 func CredentialExpirationFromContext(ctx context.Context) int64 {
@@ -756,5 +797,10 @@ func SetIdentityInContext(ctx context.Context, identity interface{}) context.Con
 // GetIdentityFromContext retrieves the full identity object from the request context
 // Returns nil if no identity is set (unauthenticated request)
 func GetIdentityFromContext(r *http.Request) interface{} {
-	return r.Context().Value(contextKeyIdentityObject)
+	return IdentityFromContext(r.Context())
+}
+
+// IdentityFromContext is GetIdentityFromContext where there is no request at hand.
+func IdentityFromContext(ctx context.Context) interface{} {
+	return ctx.Value(contextKeyIdentityObject)
 }

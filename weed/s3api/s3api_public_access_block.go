@@ -29,7 +29,7 @@ type PublicAccessBlockConfiguration struct {
 
 func parsePublicAccessBlock(data []byte) (*PublicAccessBlockConfiguration, error) {
 	var config PublicAccessBlockConfiguration
-	if err := xml.Unmarshal(data, &config); err != nil {
+	if err := unmarshalXML(data, &config); err != nil {
 		return nil, err
 	}
 	if len(config.Unknown) > 0 {
@@ -183,6 +183,10 @@ func fixedConditionValues(operator, key string, values []string) bool {
 		}
 		if !strings.HasPrefix(operator, "string") && !strings.HasPrefix(operator, "arn") {
 			return false
+		}
+		if key == "aws:userid" {
+			// <role id>:* is every session of one role.
+			value = strings.TrimSuffix(value, ":*")
 		}
 		if value == "" || (strings.ContainsAny(value, "*?$") && !hasFixedAccount(value)) {
 			return false

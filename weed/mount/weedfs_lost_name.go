@@ -1,6 +1,7 @@
 package mount
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -117,7 +118,7 @@ func (wfs *WFS) awaitTakenName(fh *FileHandle, name util.FullPath) bool {
 	deadline := start.Add(lostNameWait)
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
-	if start.Sub(time.Unix(0, fh.openedToWrite.Load())) < lostNameWait || !wfs.lostNameOnFiler(ctx, fh, name, nil) {
+	if fh.openedLately() || !wfs.lostNameOnFiler(ctx, fh, name, nil) {
 		return false
 	}
 	// It ends as well when the event leaves the handle at a name which another
@@ -139,8 +140,11 @@ func (wfs *WFS) awaitTakenName(fh *FileHandle, name util.FullPath) bool {
 			// that a change here took the name from (see noteTakenName).
 			_, named := wfs.inodeToPath.GetPath(fh.inode)
 			toCome := len(fh.baseEntry.Load().GetHardLinkId()) > 0 || slices.Contains(wfs.fhMap.NotedAt(name), fh) && !wfs.handleDeleted(fh)
-			if named == fuse.OK || fh.FullPath() != name || !toCome {
+			if named == fuse.OK || fh.FullPath() != name {
 				return true
+			}
+			if !toCome {
+				return wfs.handleDeleted(fh) // or left to be refused, see endHandle
 			}
 		}
 		if !time.Now().Before(deadline) {
@@ -149,6 +153,112 @@ func (wfs *WFS) awaitTakenName(fh *FileHandle, name util.FullPath) bool {
 		time.Sleep(poll)
 	}
 	return false
+}
+
+// noteOpenToWrite notes an open for writing of the file that fh stands for, see
+// openedToWrite. After an open that is noted, a close does not wait for the event of
+// another client's change, and what is written after the event is refused as well. So
+// where others take names from files, the filer is asked whether it still has the file
+// there: then the open is meant for that file, and needs no note. If not, it is meant
+// for what has the name now, and starts over.
+func (wfs *WFS) noteOpenToWrite(ctx context.Context, fh *FileHandle, name util.FullPath) (lost bool) {
+	opened := fh.openedToWrite.Load()
+	byPath := wfs.opensByPath() && fh.takenName.Load() != name
+	if byPath && wfs.inodeToPath.NamesTakenLately(name) && wfs.hasName(fh, name) {
+		if left, known := wfs.leftName(ctx, fh, name); known {
+			if !left {
+				fh.openedToWrite.CompareAndSwap(opened, 0)
+			}
+			return left
+		}
+	}
+	noted := time.Now().UnixNano()
+	opened = fh.openedToWrite.Swap(noted)
+	if byPath && !wfs.hasName(fh, name) {
+		// The event has come meanwhile. Writes to a handle that it ended before
+		// the note are dropped.
+		fh.openedToWrite.CompareAndSwap(noted, opened)
+		return true
+	}
+	return false
+}
+
+// hasName reports whether name leads to the handle's file here.
+func (wfs *WFS) hasName(fh *FileHandle, name util.FullPath) bool {
+	inode, found := wfs.inodeToPath.GetInode(name)
+	return found && inode == fh.inode
+}
+
+// endHandle is for the handle of a file that another client's change removed from name,
+// or replaced there: it is marked deleted, and what is written to it from then on is
+// dropped, as on any file without a name. But a program that opened the file for
+// writing only shortly before the change, or after it and before its event, may mean
+// what has the name now. The handle then keeps what is written, and a flush of that is
+// refused: the program is told. Caller holds the handle's lock.
+func (wfs *WFS) endHandle(fh *FileHandle, name util.FullPath, change meta_cache.EntryInvalidation) {
+	wfs.dropNameLease(fh)
+	if !wfs.ownEvent(change) && fh.openedAround(change) {
+		fh.RememberPath(name)
+		// A deferred flush is sent too, see savedPathOwned. No later event is about
+		// this file: one that found it by a note would end the handle after all.
+		fh.followedRename = followedRename{to: name}
+		wfs.fhMap.DropRenamedTo(fh)
+		return
+	}
+	fh.isDeleted = true
+	fh.deleteEpoch++
+}
+
+// openedAround reports whether the file was opened for writing after the change, or less
+// than lostNameWait before, as far as the clocks of the filer and of this machine tell,
+// and not stored since.
+func (fh *FileHandle) openedAround(change meta_cache.EntryInvalidation) bool {
+	opened, at := fh.openedToWrite.Load(), cmp.Or(change.MutationTsNs, change.TsNs)
+	return opened != 0 && opened > min(at, time.Now().UnixNano())-int64(lostNameWait)
+}
+
+// foundKey is the context key for the number of the file that the filer had at the
+// name of an open, see withFound.
+type foundKey struct{}
+
+// withFound is for the context of an open for writing: when the open has to look the
+// file up on the filer, leftName need not ask again.
+func withFound(ctx context.Context) context.Context {
+	return context.WithValue(ctx, foundKey{}, new(uint64))
+}
+
+// noteFound notes the filer's answer to the lookup of an open.
+func noteFound(ctx context.Context, entry *filer_pb.Entry) {
+	if number, ok := ctx.Value(foundKey{}).(*uint64); ok {
+		*number = entry.GetAttributes().GetInode()
+	}
+}
+
+// leftName asks the filer whether the handle's file, which it has had, is no longer
+// at name: another client has renamed, removed or replaced it. known is false if the
+// filer does not answer, does not have the file yet, or cannot tell it from another,
+// as with a hard link.
+func (wfs *WFS) leftName(ctx context.Context, fh *FileHandle, name util.FullPath) (left, known bool) {
+	base := fh.baseEntry.Load()
+	if !noteFindable(base) || len(base.HardLinkId) > 0 || wfs.sendingCreate(base.Attributes.Inode) {
+		return false, false
+	}
+	if number, ok := ctx.Value(foundKey{}).(*uint64); ok && *number == base.Attributes.Inode {
+		return false, true
+	}
+	ctx, cancel := context.WithTimeout(ctx, wfs.filerRPCWait())
+	defer cancel()
+	stored, _, _, err := filer_pb.GetEntry(ctx, wfs, name)
+	if errors.Is(err, filer_pb.ErrNotFound) {
+		return true, true
+	}
+	return replacedByAnotherFile(stored, base), err == nil && stored.GetAttributes().GetInode() != 0
+}
+
+// openedLately reports whether what is written to the handle may be meant for
+// another file, one that had taken the name when it was opened: see openedToWrite.
+func (fh *FileHandle) openedLately() bool {
+	return time.Since(time.Unix(0, fh.openedToWrite.Load())) < lostNameWait
 }
 
 // noteTakenName is for an open file that a change made here takes path from, but
@@ -213,18 +323,49 @@ func (wfs *WFS) leftBeforeRename(ctx context.Context, inode uint64, path util.Fu
 	}
 	lock := wfs.fhLockTable.AcquireLock("leftBeforeRename", fh.fh, util.ExclusiveLock)
 	defer wfs.fhLockTable.ReleaseLock(fh.fh, lock)
-	base := fh.baseEntry.Load()
-	if fh.isDeleted || !noteFindable(base) || len(base.HardLinkId) > 0 {
+	if fh.isDeleted {
 		return false
+	}
+	left, _ := wfs.leftName(ctx, fh, path)
+	if left {
+		wfs.noteTakenName(fh, path)
+	}
+	return left
+}
+
+// releaseReplacedName takes path off the inode of an open file if another client has
+// put the file stored as entry there, and the event is still to come. A create that
+// found entry then opens it by an inode of its own. A handle that no event finds by a
+// note (see noteFindable) is not marked deleted: its flush fails, as the file may live on.
+func (wfs *WFS) releaseReplacedName(ctx context.Context, path util.FullPath, entry *filer_pb.Entry) {
+	inode, found := wfs.inodeToPath.GetInode(path)
+	if !found {
+		return
+	}
+	fh, open := wfs.fhMap.FindFileHandle(inode)
+	if !open || !replacedByAnotherFile(entry, fh.baseEntry.Load()) {
+		return
+	}
+	lock := wfs.fhLockTable.AcquireLock("releaseReplacedName", fh.fh, util.ExclusiveLock)
+	defer wfs.fhLockTable.ReleaseLock(fh.fh, lock)
+	base := fh.baseEntry.Load()
+	if fh.isDeleted || wfs.sendingCreate(base.GetAttributes().GetInode()) {
+		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, wfs.filerRPCWait())
 	defer cancel()
 	stored, _, _, err := filer_pb.GetEntry(ctx, wfs, path)
-	if err != nil && !errors.Is(err, filer_pb.ErrNotFound) || stored != nil && !replacedByAnotherFile(stored, base) {
-		return false
+	if err != nil || !replacedByAnotherFile(stored, base) {
+		return
 	}
-	wfs.noteTakenName(fh, path)
-	return true
+	if len(base.HardLinkId) > 0 && wfs.followSurvivingLink(fh, inode, path) {
+		fh.linkRefresh = base.HardLinkId
+		return
+	}
+	if !wfs.leaveLastName(fh, base.HardLinkId) && noteFindable(base) {
+		wfs.noteTakenName(fh, path)
+	}
+	wfs.inodeToPath.RemovePathOf(inode, path)
 }
 
 type flushNameKey struct{}
