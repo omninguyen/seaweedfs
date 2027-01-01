@@ -361,3 +361,14 @@ Client ngắt kết nối làm context bị huỷ, và lời gọi tới filer t
 - Bước hoàn tác không được phụ thuộc vào deadline hoặc phiên của request: cả hai có thể đã hết.
 
 Nguồn: Chris Lu, `d9d3dd7ef` (#15474), `9c5f05fef` (#15246) áp cùng ý cho filer client và mount. Test: `TestRenameTableUnansweredWriteKeepsTheTable`, `TestTransactionFinishesWithoutItsClient`, `TestRollbackRunsPastTheDeadlineOfTheRequest`. Mức tin cậy: đã chạy test. Phần mount: đã đọc mô tả. Cùng họ với PAT-08, PAT-21 và PAT-27.
+
+### PAT-38: Vòng lặp ngủ tới giờ hẹn thì mọi nhánh bỏ qua việc phải dời giờ hẹn
+
+Vòng lặp của lane trong admin server không ngủ khi còn việc đã đến giờ. Một nhánh bỏ qua việc đó mà giữ nguyên giờ hẹn làm vòng lặp quay liên tục: admin server tốn khoảng 120% một nhân CPU và ghi hàng chục nghìn cảnh báo mỗi giây.
+
+- Liệt kê mọi lối ra của bước chọn việc: chưa đến giờ, bị tắt, **lỗi khi đọc**, không có worker. Mỗi lối ra phải dời giờ hẹn, xoá nó, hoặc cho vòng lặp ngủ.
+- Chỉ dời việc **đã đến giờ**. Việc chưa đến giờ phải giữ nguyên giờ.
+- Một hàm đọc nhiều file thì thử làm hỏng **từng file**. Lần kiểm tra đầu chỉ thử `config.pb`, và sót `descriptor.pb` đi vào đúng nhánh đó.
+- Cách khôi phục cũng phải thử cho từng file: worker kết nối lại thì `descriptor.pb` được ghi lại, còn `config.pb` thì không, và admin server không khởi động được khi `config.pb` của vacuum bị hỏng.
+
+Nguồn: PR 108 ở fork (chưa merge). Lỗi cùng loại đã sửa ở `918c40aff` (#15058): lane không có worker, xem [fix-regressions.md](fix-regressions.md). Test trên nhánh của PR 108: `TestLaneRestsWhenAJobTypeCannotBeRead`. Mức tin cậy: đã chạy test và đã thử trên cụm thật.
