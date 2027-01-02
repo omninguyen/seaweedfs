@@ -276,6 +276,15 @@ Record trong catalog là nguồn sự thật duy nhất. File trên filer và t�
 - **Test canh giữ:** `TestRowIngestFirstCommitStaysInTheWarehouseLocation`, `TestMaintenanceOnExternalTableLocation`, `TestTableDataPath`.
 - **Mức tin cậy:** đã chạy test.
 
+### ICE-44: Chỉ cần danh sách file thì đọc từng entry, nhưng vẫn giải mã đủ cột
+
+- **Quy tắc:** bước chỉ cần đường dẫn, loại file và kích thước thì dùng `ManifestReader.VisitFiles`, không dùng `ReadManifest`. Khi có lỗi thì bỏ toàn bộ danh sách đã gom. Không dùng `NewManifestReaderWithProjection` của iceberg-go cho quyết định xoá file.
+- **Lý do:** `ReadManifest` giữ mọi entry kèm thống kê cột cùng lúc. Với manifest 7,8 MiB có 18.000 file và 50 cột, đỉnh bộ nhớ là 143 MiB, còn đọc từng entry là 7 MiB. Cách đọc bỏ qua cột thống kê chỉ giảm thêm khoảng 1 MiB, và nhận một số manifest hỏng mà cách đọc đủ cột từ chối: thử 60.000 file hỏng thì có 397 file như vậy, 11 file trong đó thiếu đường dẫn đúng. Thiếu một đường dẫn ở phía snapshot được giữ thì file đang dùng có thể bị xoá.
+- **Còn hở:** `readEntryContent` vẫn tải cả manifest vào RAM mà không xem kích thước trước.
+- **Nguồn:** `0e93c3086` (#15936). Số liệu đo khi làm PR này, không nằm trong test.
+- **Test canh giữ:** `TestVisitFilesListsWhatReadManifestReturns`, `TestCollectSnapshotFilesRefusesAManifestDamagedAfterItsFirstEntry`, `TestReadManifestsRefuseRecordFlood`.
+- **Mức tin cậy:** đã chạy test.
+
 ## Ghi file
 
 ### ICE-24: File do worker ghi phải theo cấu hình của filer
