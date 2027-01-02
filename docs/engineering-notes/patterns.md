@@ -371,4 +371,4 @@ Vòng lặp của lane trong admin server không ngủ khi còn việc đã đ�
 - Một hàm đọc nhiều file thì thử làm hỏng **từng file**. Lần kiểm tra đầu chỉ thử `config.pb`, và sót `descriptor.pb` đi vào đúng nhánh đó.
 - Cách khôi phục cũng phải thử cho từng file: worker kết nối lại thì `descriptor.pb` được ghi lại, còn `config.pb` thì không, và admin server không khởi động được khi `config.pb` của vacuum bị hỏng.
 
-Nguồn: PR 108 ở fork (chưa merge). Lỗi cùng loại đã sửa ở `918c40aff` (#15058): lane không có worker, xem [fix-regressions.md](fix-regressions.md). Test trên nhánh của PR 108: `TestLaneRestsWhenAJobTypeCannotBeRead`. Mức tin cậy: đã chạy test và đã thử trên cụm thật.
+Nguồn: PR 108 ở fork, PR upstream #15807 (chưa merge). Lỗi cùng loại đã sửa ở `918c40aff` (#15058): lane không có worker, xem [fix-regressions.md](fix-regressions.md). Test trên nhánh của PR 108: `TestLaneRestsWhenAJobTypeCannotBeRead`. Mức tin cậy: đã chạy test và đã thử trên cụm thật.
